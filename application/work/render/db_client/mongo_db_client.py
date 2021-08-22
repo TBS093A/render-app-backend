@@ -1,3 +1,4 @@
+from os import pipe
 import pymongo
 from work.settings import (
     MONGO_DB_ADDRESS,
@@ -10,79 +11,6 @@ class MongoDbClient():
     """
         MongoDb client class
         This configuration used a one table for cache / storage of products.
-        
-        PrimaryKey has been declare as two colums like - `PK`, `SK`, `DT`
-        `PK` - is a group for products - sorting by PHRASE / LINK
-        `SK` - is a subgroup identities single product in group defined by `PK`
-        `DT` - is a unique value identities single product in time (PHRASE) or links (LINK)
-        collection structure for documents saving as word phrase: 
-        
-            # By `product_id`:
-            
-                {
-                    # Shard Key ( `PK` + `SK` + `DT` )
-                        
-                        'PK': '$PHRASE#{ product_phrase }$TYPE#PRODUCT_ID', 
-                        'SK': '$PRODUCT_ID#{ product_id }',
-                        'DT': '$DATE#{ date( yyyy-mm-dd ) }'
-                    # Other Fields
-                        ...
-                }
-            # By `asin`:
-                {
-                    # Shard Key ( `PK` + `SK` + `DT` )
-                        
-                        'PK': '$PHRASE#{ product_phrase }$TYPE#ASIN', 
-                        'SK': '$ASIN#{ product_id }',
-                        'DT': '$DATE#{ date( yyyy-mm-dd ) }'
-                    # Other Fields
-                        ...
-                }
-        collection structure for documents saving as link:
-            # By `gtin`:
-                {
-                    # Shard Key ( `PK` + `SK` + `DT` )
-                        
-                            'PK': '$LINK$TYPE#GTIN', 
-                            'SK': '$GTIN#{ product_gtin }',
-                            'DT': '$PRODUCT_ID#{ product_id }'
-                        # or
-                            'PK': '$LINK$TYPE#GTIN', 
-                            'SK': '$GTIN#{ product_gtin }',
-                            'DT': '$SEMBOT_LINK'
-                    # Other Fields
-                        ...
-                }
-            # By `asin`:
-                {
-                    # Shard Key ( `PK` + `SK` + `DT` )
-                        
-                        'PK': '$LINK$TYPE#ASIN', 
-                        'SK': '$ASIN#{ product_asin }',
-                        'DT': <empty>
-                    # Other Fields
-                        ...
-                }
-            # By `mpn`:
-                {
-                    # Shard Key ( `PK` + `SK` + `DT` )
-                        
-                        'PK': '$LINK$TYPE#MPN', 
-                        'SK': '$MPN#{ product_mpn }',
-                        'DT': <empty>
-                    # Other Fields
-                        ...
-                }
-        
-        init this shard collection in db:
-            sh.shardCollection(
-                "google-monitor.products", 
-                { 
-                    'PK': 1,
-                    'SK': 1,
-                    'DT': 1 
-                }
-            )
     """
 
     def __init__(self):
@@ -95,47 +23,19 @@ class MongoDbClient():
     def check_that_the_document_or_documents_exist(self, params: dict, operator: str = None) -> bool:
         """
             `params` - params for query. Query has been checked that the response is not empty ( length > 0 ) as boolean value
-                # PHRASE
                 
-                    # `product_id`:
-                
-                        {
-                            'PK': '$PHRASE#{ products_phrase }$TYPE#GTIN'
-                        }
-                    # `asin`:
-                        {
-                            'PK': '$PHRASE#{ products_phrase }$TYPE#ASIN'
-                        }
-                # LINK
-                    # `product_id` / `gtin`:
-                        # if `gtin` exist
-                            { 
-                                'PK': '$LINK$TYPE#GTIN', 
-                                ‘SK’: ‘$GTIN#{ product_gtin }’ 
-                            }
-                        # else
-                            {
-                                'PK': '$LINK$TYPE#GTIN', 
-                                ‘SK’: ‘$GTIN#UNKNOWN’ 
-                                ‘DT’: ‘$PRODUCT_ID#{ product_id }’ 
-                            }
-                    
-                    # `asin`
-                        {
-                            'PK': '$LINK$TYPE#ASIN', 
-                            ‘SK’: ‘$ASIN#{ product_asin }’ 
-                        }
-                    # `mpn`
-                        {
-                            'PK': '$LINK$TYPE#MPN', 
-                            ‘SK’: ‘$MPN#{ product_mpn }’ 
-                        }
             `operator` - default value is `None`, choose one option from this list:
+            
                 `None` - does nothing - normal query
+            
                 `$in` - find all products for criterias in list (list in params value, must be)
+            
                 `$gt` - start cursor finding from element initialized as `$gt`
+            
                 & more on https://docs.mongodb.com/manual/reference/operator/
+            
             returned values:
+            
                 `True` / `False`
         """
         try:
@@ -151,81 +51,19 @@ class MongoDbClient():
     def get(self, params: dict, operator: str = None) -> list:
         """
             `params` - for example:
-                
-                # list of all products by phrase:
-                    
-                    {
-                        'PK': '$PHRASE#{ product_name }$TYPE#PRODUCT_ID'
-                    }
-                
-                # one product from phrase:
-                
-                    {
-                        'PK': '$PHRASE#{ product_name }$TYPE#PRODUCT_ID'
-                        'SK': '$PRODUCT_ID#{ product_id }',
-                    }
-                
-                # single product information:
-                    {
-                        'PK': '$PHRASE#{ product_name }$TYPE#PRODUCT_ID',
-                        'SK': '$PRODUCT_ID#{ product_id }',
-                        'DT': '$DATE#{ date( yyyy-mm-dd ) }'
-                    }
-                
-                # many products from different phrases:
-                
-                    {
-                        'SK': '$PRODUCT_ID#{ product_id }'
-                    }
-                
-                # one product details
-                
-                    # `gtin` / `product_id`:
-                        # if gtin exist:
-                        
-                            {
-                                'PK': '$LINK$TYPE#GTIN',
-                                'SK': '$GTIN#{ product_gtin }',
-                            }
-                        # else
-                            {
-                                'PK': '$LINK$TYPE#GTIN',
-                                'DT': '$PRODUCT_ID#{ product_id }'
-                            }
-                    # `asin`:
-                
-                        {
-                            'PK': '$LINK$TYPE#ASIN',
-                            'SK': '$ASIN#{ product_asin }',
-                        }
-                
-                    # `mpn`:
-                
-                        {
-                            'PK': '$LINK$TYPE#MPN',
-                            'SK': '$MPN#{ product_MPN }',
-                        }
             
             `operator` - default value is `None`, choose one option from this list:
+            
                 `None` - does nothing - normal query
+            
                 `$in` - find all products for criterias in list (list in params value, must be)
+            
                 `$gt` - start cursor finding from element initialized as `$gt`
+            
                 & more on https://docs.mongodb.com/manual/reference/operator/
+            
             returned value
             
-                [
-                    ... ,
-                    { 
-                        'PK': '$PHRASE#materace', 
-                        'SK': '$GTIN#4017807387889$DATE#2021-04-02',
-                        'DT': '$DATE#{ date( yyyy-mm-dd ) }',
-                        'title': ... ,
-                        'price': ... ,
-                        'currency': ... ,
-                        'domain': ... 
-                    },
-                    ...
-                ]
         """
         try:
             all_phrase_products = self.table.find(
@@ -445,6 +283,14 @@ class MongoDbClient():
         try:
             return self.table.insert_one(
                 item
+            )
+        except Exception as error:
+            print(error)
+
+    def aggregation_pipeline(self, pipeline: list):
+        try:
+            return self.table.aggregate(
+                pipeline = pipeline
             )
         except Exception as error:
             print(error)

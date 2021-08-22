@@ -12,6 +12,9 @@ from .models import *
 from .serializers import *
 from .scripts.render import *
 
+from .db_client.mongo_db_manager import (
+    MongoDbRequestManager
+)
 
 from work.settings import (
     MODEL_DIR,
@@ -61,9 +64,7 @@ class AbstractDirsOrFilesAnalyzer():
         return list_dirs
 
     def listing(self):
-        return Response(
-            self.get_list()
-        )
+        return self.get_list()
 
     def get_from_listing(self, index):
         """
@@ -91,12 +92,23 @@ class RenderViewSet(
 
     DIRECTORY = RENDER_DIR
 
+    db_manager = MongoDbRequestManager()
+
 
     def list(self, request):
         """
         get render dir renders listing
         """
-        return self.listing()
+        print(
+            self.db_manager.get_render_info(
+                uuid = self.listing()
+            )
+        )
+        return Response(
+            self.db_manager.get_render_info(
+                uuid = self.listing()
+            )
+        )
 
     def retrieve(self, request, **kwargs):
         """
@@ -134,7 +146,9 @@ class ModelViewSet(
         """
         get model dir files listing
         """
-        return self.listing()
+        return Response(
+            self.listing()
+        )
 
     def retrieve(self, request, **kwargs):
         """

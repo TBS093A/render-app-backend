@@ -83,7 +83,7 @@ class AbstractConsumer(AsyncWebsocketConsumer, ABC):
             base64_image = base64.b64encode(image.read())
         return base64_image.decode('utf-8')
 
-    def insert_render_info_into_db(self, render_type: str, uuid: str = str(self.group_name) ):
+    def insert_render_info_into_db(self, render_type: str, uuid: str = None ):
         """
             `render_type` - choice from:
 
@@ -97,6 +97,8 @@ class AbstractConsumer(AsyncWebsocketConsumer, ABC):
 
             `uuid` - render directory (default - room / group uuid)
         """
+        if uuid == None:
+            uuid = str( self.group_name )
         self.db_manager.insert_render_info(
             info = self.params,
             render_type = render_type,
@@ -133,7 +135,7 @@ class RenderSingleImageConsumer(AbstractConsumer):
 
     async def render(self):
         self.insert_render_info_into_db(
-            render_type = f'$SINGLE_IMG$KEYFRAME#{ self.params['setID'] }'
+            render_type = f'SINGLE_IMG$KEYFRAME#{ self.params["setID"] }'
         )
         renderSingleImage = RenderSingleImage(
             self.params['fileName'] + '.blend'
@@ -181,7 +183,7 @@ class RenderSingleSetConsumer(AbstractConsumer):
 
     async def render(self):
         self.insert_render_info_into_db(
-            render_type = f'$SINGLE_SET$KEYFRAME#{ self.params['setID'] }'
+            render_type = f'SINGLE_SET$KEYFRAME#{ self.params["setID"] }'
         )
         renderSingleSet = RenderSingleSet(
             self.params['fileName'] + '.blend'
@@ -293,7 +295,7 @@ class RenderSingleImageByVectorConsumer(AbstractConsumer):
 
     async def render(self):
         self.insert_render_info_into_db(
-            render_type = f'$SINGLE_VECTOR_IMG'
+            render_type = f'SINGLE_VECTOR_IMG'
         )
         renderSingleImage = RenderSingleImageByVector(
             self.params['fileName'] + '.blend'
@@ -366,7 +368,7 @@ class RenderSingleSetByVectorConsumer(AbstractConsumer):
 
     async def render(self):
         self.insert_render_info_into_db(
-            render_type = f'$SINGLE_VECTOR_SET'
+            render_type = f'SINGLE_VECTOR_SET'
         )
         renderSingleSet = RenderSingleSetByVector(
             self.params['fileName'] + '.blend'

@@ -8,9 +8,13 @@
     sudo docker-compose up -d
     sudo docker-compose ps
 
-    # collect static for backend
+    # generate database & collect static for backend
 
-        sudo docker exec -it render-app-backend python3 manage.py collectstatic --no-input
+        sleep 5
+
+        sudo docker exec -it render-app-backend /bin/bash -c "python3 manage.py migrate --no-input"
+        sudo docker exec -it render-app-backend /bin/bash -c "python3 manage.py makemigrations --no-input"
+        sudo docker exec -it render-app-backend /bin/bash -c "python3 manage.py collectstatic --no-input"
 
     # sleep for complete deploy all services
 

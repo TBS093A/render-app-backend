@@ -4,7 +4,7 @@
 
 # run mongo cluster
 
-    ./micro-services/up.mongo.cluster.sh
+    ./up.mongo.cluster.sh
 
 # run render-app-frontend & render-app-backend & nginx
     # if cannot build use this:

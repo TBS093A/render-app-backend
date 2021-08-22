@@ -46,26 +46,28 @@ DEBUG = False
 
 # env access control
 
-ALLOWED_HOSTS = os.environ.get('ALLOWED_HOSTS', default='').split(';')
+ALLOWED_HOSTS = os.environ.get('ALLOWED_HOSTS', default='*').split(';')
 
 CORS_ALLOWED_ORIGINS = os.environ.get('CORS_ALLOWED_ORIGINS', default='http://localhost').split(';')
 
-# CORS_ALLOW_HEADERS = [
-#     'accept',
-#     'accept-encoding',
-#     'content-type',
-#     'authorization',
-#     'content-type',
-#     'dnt',
-#     'origin',
-#     'user-agent',
-#     'x-csrftoken',
-#     'x-requested-with',
-# ] 
+CORS_ALLOW_HEADERS = [
+    'accept',
+    'accept-encoding',
+    'content-type',
+    'authorization',
+    'content-type',
+    'dnt',
+    'origin',
+    'user-agent',
+    'x-csrftoken',
+    'x-requested-with',
+] 
 
-CORS_ALLOW_HEADERS = list(default_headers) + os.environ.get('CORS_ALLOWED_HEADERS', default='').split(';')
+# CORS_ALLOW_HEADERS = list(default_headers) + os.environ.get('CORS_ALLOWED_HEADERS', default='').split(';')
 
 CORS_ORIGIN_WHITELIST = os.environ.get('CORS_ORIGIN_WHITELIST', default='http://localhost').split(';')
+
+print(ALLOWED_HOSTS)
 
 # env MONGO access
 
@@ -74,6 +76,10 @@ MONGO_DB_ADDRESS = os.environ.get('MONGO_DB_ADDRESS', default='missed')
 MONGO_SHARD_DB_NAME = os.environ.get('MONGO_SHARD_DB_NAME', default='missed')
 
 MONGO_SHARD_COLLECTION_NAME = os.environ.get('MONGO_SHARD_COLLECTION_NAME', default='missed')
+
+print(MONGO_DB_ADDRESS)
+print(MONGO_SHARD_DB_NAME)
+print(MONGO_SHARD_COLLECTION_NAME)
 
 # max data size upload
 

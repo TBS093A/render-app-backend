@@ -6,14 +6,14 @@
         docker network create config-servers_mongo-config-and-shards
 
     # run mongo config node
-        docker-compose -f ./mongodb/config-servers/docker-compose.yml up -d
+        docker-compose -f ./micro-services/mongodb/config-servers/docker-compose.yml up -d
 
     # run mongo shard node
-        docker-compose -f ./mongodb/shard-servers/docker-compose.yml up -d
+        docker-compose -f ./micro-services/mongodb/shard-servers/docker-compose.yml up -d
 
 # ps sequence
-    docker-compose -f ./mongodb/config-servers/docker-compose.yml ps
-    docker-compose -f ./mongodb/shard-servers/docker-compose.yml ps
+    docker-compose -f ./micro-services/mongodb/config-servers/docker-compose.yml ps
+    docker-compose -f ./micro-services/mongodb/shard-servers/docker-compose.yml ps
 
 sleep 5
 
@@ -49,10 +49,10 @@ sleep 5
         mongo mongodb://localhost:60000 --eval "rs.status()"
 
 # run mongo cluser router
-    docker-compose -f ./mongodb/router-server/docker-compose.yml up -d
+    docker-compose -f ./micro-services/mongodb/router-server/docker-compose.yml up -d
 
 # ps sequence
-    docker-compose -f ./mongodb/router-server/docker-compose.yml ps
+    docker-compose -f ./micro-services/mongodb/router-server/docker-compose.yml ps
 
 # configuration
     # config router

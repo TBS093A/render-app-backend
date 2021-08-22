@@ -22,20 +22,19 @@ services:
 
   render-app-backend:
     container_name: render-app-backend
-    build: .
+    build: ./application
     ports:
       - 9090
     environment:
-      ALLOWED_HOSTS: '*'
+      ALLOWED_HOSTS: '0.0.0.0;localhost'
       CORS_ALLOWED_ORIGINS: 'http://unknown'
-      CORS_ALLOWED_HEADERS: 'http://unknown'
-      CORS_ORIGIN_WHITELIST: 'http://0.0.0.0;http://nginx;http://render-app-frontend;http://render-app-backend'
+      CORS_ORIGIN_WHITELIST: 'http://0.0.0.0;http://localhost'
       MONGO_DB_ADDRESS: 'mongodb://mongo-router:27017'
       MONGO_SHARD_DB_NAME: 'render-app'
       MONGO_SHARD_COLLECTION_NAME: 'meta-data'
     volumes:
       - ./application/static/:/app/static
-      - ./application/db.sqlite3:/app/db.sqlite3
+      - ./application/:/app/
     networks:
       - general
       - router-server_mongo-router
