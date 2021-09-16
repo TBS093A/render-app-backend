@@ -4,7 +4,8 @@ services:
   
   render-app-frontend:
     container_name: render-app-frontend
-    build: ../render-app-frontend
+    # build: ../render-app-frontend
+    image: 00x097/render-app-frontend
     command:
       - /bin/sh
       - -c
@@ -22,7 +23,8 @@ services:
 
   render-app-backend:
     container_name: render-app-backend
-    build: ./application
+    # build: ./application
+    image: 00x097/render-app-backend
     ports:
       - 9090
     environment:
