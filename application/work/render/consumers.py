@@ -196,7 +196,7 @@ class RenderSingleSetConsumer(AbstractConsumer):
                 int(self.params['resolutionY'])
             ),
             angle=float(self.params['angle']),
-            renderDir=str(self.group_name)
+            generalDir=str(self.group_name)
         ):
             await asyncio.sleep(0.5)
             await self.send_json(
@@ -213,6 +213,7 @@ class RenderSingleSetConsumer(AbstractConsumer):
 #     "fileName": "testHand",
 #     "resolutionX": 1920, 
 #     "resolutionY": 1080,
+#     "angle": 15
 # }
 
 class RenderAllConsumer(AbstractConsumer):
@@ -220,7 +221,8 @@ class RenderAllConsumer(AbstractConsumer):
     schema = {
         'fileName': 'fileName',
         'resolutionX': 0,
-        'resolutionY': 0
+        'resolutionY': 0,
+        'angle': 0
     }
 
     async def render(self):
