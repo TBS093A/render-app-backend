@@ -35,7 +35,7 @@ class MongoDbRequestManager():
                 pipeline = [
                     { "$match": { "SK": { "$in": self.__serialize_ids_list( prefix = 'DIR', ids_list = uuid ) } } },
                     { "$project": { "_id" : 0, "PK": { "$split": [ "$PK", '#' ] }, "SK": { "$split": [ "$SK", '#' ] }, "data": "$data" } },
-                    { "$project": { "render": { "$arrayElemAt": [ "$PK", 1 ] }, "uuid": { "$arrayElemAt": [ "$SK", 1 ] }, "data": "$data" } }
+                    { "$project": { "keyframe": { "$arrayElemAt": [ "$PK", 1 ] }, "uuid": { "$arrayElemAt": [ "$SK", 1 ] }, "data": "$data" } }
                 ]
             )
         
