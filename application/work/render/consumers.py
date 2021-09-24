@@ -196,7 +196,7 @@ class RenderSingleSetConsumer(AbstractConsumer):
                 int(self.params['resolutionY'])
             ),
             angle=float(self.params['angle']),
-            renderDir=str(self.group_name)
+            generalDir=str(self.group_name)
         ):
             await asyncio.sleep(0.5)
             await self.send_json(
