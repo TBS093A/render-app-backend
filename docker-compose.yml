@@ -4,8 +4,8 @@ services:
   
   render-app-frontend:
     container_name: render-app-frontend
-    # build: ../render-app-frontend
-    image: 00x097/render-app-frontend
+    build: ../render-app-frontend
+    # image: 00x097/render-app-frontend
     command:
       - /bin/sh
       - -c
@@ -17,14 +17,14 @@ services:
       HOST: '0.0.0.0'
       PORT: 8000
     volumes:
-      - ./../render-app-frontend/public:/app/public
+      - ./../render-app-frontend/src:/app/src
     networks:
       - general
 
   render-app-backend:
     container_name: render-app-backend
-    # build: ./application
-    image: 00x097/render-app-backend
+    build: ./application
+    # image: 00x097/render-app-backend
     ports:
       - 9090
     environment:

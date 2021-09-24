@@ -20,7 +20,7 @@ class MongoDbRequestManager():
         """
             `uuid` - id as render directory (string) or list of strings
         """
-        data = {}
+        data = None
 
         if type(uuid) == str:
 
@@ -34,14 +34,19 @@ class MongoDbRequestManager():
             data = self.client.aggregation_pipeline(
                 pipeline = [
                     { "$match": { "SK": { "$in": self.__serialize_ids_list( prefix = 'DIR', ids_list = uuid ) } } },
-                    { "$project": { "_id" : 0, "PK": { "$split": [ "$PK", '$' ] }, "SK": { "$split": [ "$SK", '#' ] }, "data": "$data" } },
-                    { "$project": { "render": { "$arrayElemAt": [ "$SK", 1 ] }, "uuid": { "$arrayElemAt": [ "$SK", 1 ] }, "data": "$data" } }
+                    { "$project": { "_id" : 0, "PK": { "$split": [ "$PK", '#' ] }, "SK": { "$split": [ "$SK", '#' ] }, "data": "$data" } },
+                    { "$project": { "render": { "$arrayElemAt": [ "$PK", 1 ] }, "uuid": { "$arrayElemAt": [ "$SK", 1 ] }, "data": "$data" } }
                 ]
             )
-
-        return list(
-            data
-        )
+        
+        if data == None:
+            return [
+                'empty'
+            ]
+        else:
+            return list(
+                data
+            )
 
     def get_model_info(self, name: str, date: str = None) -> dict:
         """
@@ -60,13 +65,31 @@ class MongoDbRequestManager():
                 }
             )
 
-        data = self.client.get(
-            params = params
-        )
+        data = None
 
-        return list(
-            data
-        )
+        if type(name) == str:
+
+            data = self.client.get(
+                params = params
+            )
+
+        elif type(name) == list:
+            data = self.client.aggregation_pipeline(
+                pipeline = [
+                    { "$match": { "PK": { "$in": self.__serialize_ids_list( prefix = 'MODEL', ids_list = name ) } } },
+                    { "$project": { "_id" : 0, "PK": { "$split": [ "$PK", '#' ] }, "SK": { "$split": [ "$SK", '#' ] }, "data": "$data" } },
+                    { "$project": { "model": { "$arrayElemAt": [ "$PK", 1 ] }, "date": { "$arrayElemAt": [ "$SK", 1 ] }, "data": "$data" } }
+                ]
+            )
+
+        if data == None:
+            return [
+                'empty'
+            ]
+        else:
+            return list(
+                data
+            )
 
     def insert_render_info(self, info: dict, render_type: str, uuid: str):
         """
@@ -87,7 +110,7 @@ class MongoDbRequestManager():
             `uuid` - id as render directory
         """
         return self.client.post_one(
-            Item = {
+            item = {
                 'PK': f'$RENDER${ render_type }',
                 'SK': f'$DIR#{ uuid }',
                 'data': info
@@ -99,8 +122,8 @@ class MongoDbRequestManager():
             `name` - model name
         """
         return self.client.post_one(
-            Item = {
-                'PK': f'$MODEL#{ name }.blend',
+            item = {
+                'PK': f'$MODEL#{ name }',
                 'SK': f'$DATE#{ date.today() }',
                 'data': {
                     'path': f'./static/models/{ name }'

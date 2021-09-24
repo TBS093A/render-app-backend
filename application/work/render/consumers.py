@@ -375,9 +375,9 @@ class RenderSingleSetByVectorConsumer(AbstractConsumer):
         )
         date = str(datetime.now()).replace(' ','_')
         for renderImage in renderSingleSet.render(
-            int(self.params['cameraID']),
-            self.params['vectors'],
-            date,
+            cameraID = int(self.params['cameraID']),
+            vectors = self.params['vectors'],
+            date = date,
             resolution=(
                 int(self.params['resolutionX']), 
                 int(self.params['resolutionY'])
@@ -386,6 +386,13 @@ class RenderSingleSetByVectorConsumer(AbstractConsumer):
             generalDir=str(self.group_name)
         ):
             await asyncio.sleep(0.5)
+            print(
+                {
+                    'info': renderImage,
+                    'details': self.params,
+                    'group': self.group_name
+                }
+            )
             await self.send_json(
                 {
                     'info': renderImage,

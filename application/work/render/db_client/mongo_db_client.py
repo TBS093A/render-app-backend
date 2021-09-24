@@ -86,14 +86,13 @@ class MongoDbClient():
             
                 # for `None` operator: (does nothing)
                     {
-                        'PK': '$PHRASE#{ product_name }$TYPE#PRODUCT_ID'
+                        'PK': ...
                     }
                 # for `$in` operator:
                 
                     {
                         'SK': [
-                            '$PRODUCT_ID#{ product_id_0 }',
-                            '$PRODUCT_ID#{ product_id_1 }',
+                            <elements>
                             ...
                         ]
                     }
@@ -104,15 +103,14 @@ class MongoDbClient():
             returned value:
                 # for `None` operator: (does nothing)
                     {
-                        'PK': '$PHRASE#{ product_name }$TYPE#PRODUCT_ID'
+                        'PK': ...
                     }
             
                 # for `$in` operator:
                     {
                         'SK': { 
                             '$in': [
-                                '$PRODUCT_ID#{ product_id_0 }',
-                                '$PRODUCT_ID#{ product_id_1 }',
+                                <elements>
                                 ...
                             ] 
                         }
@@ -133,7 +131,7 @@ class MongoDbClient():
         """
             `params` - params dict, looks like:
                 {
-                    'PK': '$PHRASE#{ product_name }$TYPE#PRODUCT_ID'
+                    'PK': ...
                 }
             `pagination` - dict with pagination details, looks like:
                 {
@@ -150,13 +148,7 @@ class MongoDbClient():
                     'list': [
                         ... ,
                         { 
-                            'PK': '$PHRASE#{ product_name }$TYPE#PRODUCT_ID', 
-                            'SK': '$PRODUCT_ID#{ product_id }',
-                            'DT': '$DATE#{ date( yyyy-mm-dd ) }',
-                            'title': ... ,
-                            'price': ... ,
-                            'currency': ... ,
-                            'domain': ... 
+                            
                         },
                         ...
                     ],
@@ -177,14 +169,19 @@ class MongoDbClient():
     def __paginate(self, pagination: dict, params: dict, params_operator: str = None):
         """
             `pagination` - dict with pagination details, looks like:
+                
                 {
                     'elements_per_page': ... ,
                     'page': ...
                 }
+
             `params` - params dict, looks like:
+                
                 {
-                    'PK': '$PHRASE#{ product_name }$TYPE#PRODUCT_ID'
+                    'PK': ... ,
+                    'SK': ...
                 }
+
             `params_operator` - mongodb operator looks like:
              
                 '$in' / '$gt' / '$regex'
@@ -247,13 +244,7 @@ class MongoDbClient():
                 [
                     ... ,
                     { 
-                        'PK': '$PHRASE#materace', 
-                        'SK': '$GTIN#4017807387889$DATE#2021-04-02',
-                        'title': ... ,
-                        'price': ... ,
-                        'currency': ... ,
-                        'domain': ... ,
-                        'details': ...
+                        ...
                     },
                     ...
                 ]
@@ -269,16 +260,7 @@ class MongoDbClient():
         """
             insert one dict value.
             
-            `item` - looks just like this:
-                {
-                    'PK': ... , 
-                    'SK': ... ,
-                    'title': ... ,
-                    'price': ... ,
-                    'currency': ... ,
-                    'domain': ... ,
-                    'details': ...
-                }
+            `item` - inserted dict
         """
         try:
             return self.table.insert_one(

@@ -7,6 +7,8 @@ RUN apt-get update
 RUN apt-get install python3.9 python3-pip -y \
     && pip3 install --upgrade pip setuptools
 
+COPY asound.conf /etc/asound.conf
+
 WORKDIR /app
 COPY . /app/
 

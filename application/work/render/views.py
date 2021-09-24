@@ -140,14 +140,23 @@ class ModelViewSet(
     queryset = Model.objects.all()
     serializer_class = ModelSerializer
 
+    db_manager = MongoDbRequestManager()
+
     DIRECTORY = MODEL_DIR
 
     def list(self, request):
         """
         get model dir files listing
         """
+        print(
+            self.db_manager.get_model_info(
+                name = self.listing()
+            )
+        )
         return Response(
-            self.listing()
+            self.db_manager.get_model_info(
+                name = self.listing()
+            )
         )
 
     def retrieve(self, request, **kwargs):
@@ -185,6 +194,10 @@ class ModelViewSet(
         
         result = serializer.create(
             **validated_data
+        )
+
+        self.db_manager.insert_model_info(
+            name = str(blend_file)
         )
         
         return Response(
