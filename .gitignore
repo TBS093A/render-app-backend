@@ -2,7 +2,7 @@
 
 static/
 
-static/
+__pycache__/
 database/
 
 # blender files
