@@ -3,6 +3,15 @@ version: '3.9'
 
 services:
   # mongo cluster
+  mongo-cluster-setup:
+    image: 'mongo:4.4.5'
+    container_name: mongo-cluster-setup
+    expose: 
+      - "27017"
+    networks: 
+      - mongo-router
+      - config-servers_mongo-config-and-shards
+      
   # mongo router
   mongo-router:
     image: 'mongo:4.4.5'

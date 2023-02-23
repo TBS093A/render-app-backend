@@ -4,7 +4,16 @@
 
 # run mongo cluster
 
-    ./up.mongo.cluster.sh
+    if [ -z "${DOCKER_PATH}" ]; 
+    then
+    
+        ./up.mongo.cluster.sh
+
+    else 
+    
+        DOCKER_PATH=${DOCKER_PATH} ./up.mongo.cluster.sh
+    
+    fi
 
 # run render-app-frontend & render-app-backend & nginx
     # if cannot build use this:
