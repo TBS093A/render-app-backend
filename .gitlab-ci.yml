@@ -12,6 +12,8 @@ sonarqube-check:
   script: 
     - |
       sonar-scanner \
+        -Dsonar.projectKey=private_webapp_render-app-backend_AYblxpM60iVU07RsvlkA \
+        -Dsonar.sources=. \
         -Dsonar.host.url=$SONAR_HOST_URL \
         -Dsonar.login=$SONAR_TOKEN
   allow_failure: true
