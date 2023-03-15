@@ -12,6 +12,8 @@ sonarqube-check:
     paths:
       - .sonar/cache
   script: 
+    - echo "${SONAR_HOST_URL}"
+    - echo "${SONAR_TOKEN}"
     - |
       sonar-scanner \
         -Dsonar.projectKey=private_webapp_render-app-backend_AYblxpM60iVU07RsvlkA \
