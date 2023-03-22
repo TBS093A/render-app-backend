@@ -20,7 +20,7 @@ migrations:
 sonarqube-check:
   allow_failure:
     exit_codes:
-      - !!int ${ALLOW_SONARQUBE_FAILURE}
+      - !!int "${ALLOW_SONARQUBE_FAILURE}"
   only:
     - develop
   # rules:
