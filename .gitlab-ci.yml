@@ -3,8 +3,8 @@ include:
     ref: 'develop'
     file: 'configs/tools/generic.pipelines/sonarqube.check.task.yml'
 
-variables:
-  ALLOW_SONARQUBE_FAILURE: 200
+# variables:
+#   ALLOW_SONARQUBE_FAILURE: 200
 
 stages:
   - migartions
@@ -20,7 +20,7 @@ migrations:
 sonarqube-check:
   allow_failure:
     exit_codes:
-      - ${ALLOW_SONARQUBE_FAILURE}
+      - 200
   only:
     - develop
   # rules:
