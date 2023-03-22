@@ -4,7 +4,7 @@ include:
     file: 'configs/tools/generic.pipelines/sonarqube.check.task.yml'
 
 variables:
-  ALLOW_SONARQUBE_FAILURE: !!int 200
+  ALLOW_SONARQUBE_FAILURE: 200
 
 stages:
   - migartions
