@@ -1,6 +1,6 @@
 include:
   - project: 'work/sii/configuration.tower'
-    ref: 'feature/tools_init'
+    ref: 'develop'
     file: 'configs/tools/generic.pipelines/sonarqube.check.task.yml'
 
 variables:
@@ -16,6 +16,13 @@ migrations:
   script:
     - |
       echo "######## migartions ########"
+
+sonarqube-check:
+  only:
+    - develop
+  # rules:
+  #   - if: $CI_PIPELINE_SOURCE == 'merge_request_event'
+    
 
 tests:
   stage: tests
