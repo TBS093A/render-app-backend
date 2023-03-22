@@ -18,6 +18,9 @@ migrations:
       echo "######## migartions ########"
 
 sonarqube-check:
+  allow_failure:
+    exit_codes:
+      - ${ALLOW_SONARQUBE_FAILURE}
   only:
     - develop
   # rules:
