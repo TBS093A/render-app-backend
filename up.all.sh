@@ -4,6 +4,8 @@
 
 # run mongo cluster
 
+    echo "### run mongo cluster"
+
     if [ -z "${DOCKER_PATH}" ]; 
     then
     
@@ -19,9 +21,13 @@
     # if cannot build use this:
         # docker-compose build --no-cache   
 
+    echo "### run application pod"
+
     docker-compose -f ./docker-compose.yml up -d
     docker-compose -f ./docker-compose.yml ps
 
 # generate swagger static files (render-app-backend)
+
+    echo "### collect app-backend static"
 
     docker exec -it render-app-backend python manage.py collectstatic --no-input
