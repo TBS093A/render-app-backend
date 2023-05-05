@@ -56,6 +56,10 @@ user management  │            │                           │               
 
 ```
 
+table source: 
+ - https://dev.to/coderallan/how-to-spice-up-your-markdown-documents-2pjg
+ - https://asciiflow.com/#/
+
 ### Master Nodes
 
 Master Nodes communication duties:
