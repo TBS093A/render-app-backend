@@ -1,70 +1,98 @@
-# Render App
-Python / Django REST Framework / Django Channels REST Framework / Asyncio / Blender
+# Render App Backend Microservices
 
-## Basic informations
-
-Application for rendering images of hand gestures in cycles (blender) like in photogrammetry. You can use rendered sets for ML algorithm training - sign language recognize for example
-
-## Install
-
-### Install blender package
-
-Install blender for server functionality
+## Structure
 
 ```bash
 
-sudo apt-get install blender
+    ┌──────────────────────────────────────────────────────────────────────────────┐
+    │                               db.engine.nodes                                │
+    │ ┌──────────────────────┐                                                     │
+    │ │                      │                                                     │
+    │ │  node.db.engine.000  │  ┌──────────────────────┐                           │
+    │ │                      │  │                      │                           │
+    │ └──────────────────────┘  │  node.db.engine.001  │  ┌──────────────────────┐ │
+    │                           │                      │  │                      │ │
+    │                           └──────────────────────┘  │  node.db.engine.00X  │ │
+    │                                                     │                      │ │
+    │                                                     └──────────────────────┘ │
+    │                                                                              │
+    └────────────┬────────────────────────────────────────────────────┬────────────┘
+                 │                                                    │
+                 │                               renders registration │
+                 │                                models registration │
+                 │                                                    │
+                 │                                                    │
+                 │            ┌───────────────────────────────────────┴──────────────────────────────────────┐
+                 │            │                                 worker.nodes                                 │
+                 │            │ ┌──────────────────────┐                                                     │
+                 │            │ │                      │                                                     │
+                 │            │ │   node.worker.000    │  ┌──────────────────────┐                           │
+ authentication  │            │ │                      │  │                      │                           │
+  authorization  │            │ └──────────────────────┘  │    node.worker.001   │  ┌──────────────────────┐ │
+user management  │            │                           │                      │  │                      │ │
+                 │            │                           └──────────────────────┘  │    node.worker.00X   │ │
+                 │            │                                                     │                      │ │
+                 │            │                                                     └──────────────────────┘ │
+                 │            │                                                                              │
+                 │            └───────────────────────────────────────┬──────────────────────────────────────┘
+                 │                                                    │
+                 │                                                    │
+                 │                                task initialization │
+                 │                                                    │
+                 │                                                    │
+    ┌────────────┴────────────────────────────────────────────────────┴────────────┐
+    │                                 master.nodes                                 │
+    │ ┌──────────────────────┐                                                     │
+    │ │                      │                                                     │
+    │ │    node.master.000   │  ┌──────────────────────┐                           │
+    │ │                      │  │                      │                           │
+    │ └──────────────────────┘  │    node.master.001   │  ┌──────────────────────┐ │
+    │                           │                      │  │                      │ │
+    │                           └──────────────────────┘  │    node.master.00X   │ │
+    │                                                     │                      │ │
+    │                                                     └──────────────────────┘ │
+    │                                                                              │
+    └──────────────────────────────────────────────────────────────────────────────┘
 
 ```
 
-### Create Python Environment and install requirment packages
+### Master Nodes
 
-Create envirionment
+Master Nodes communication duties:
+ - from `Client` (REST) to `DB Engine Nodes` (gRPC): 
+  - authentication
+  - authorization
+  - user management (CRUD)
+  - models management (Upload + Download + Deletion)
+  - renders management (Download + Deletion)
+ - from `Client` (REST) to `Worker Nodes` (gRPC):
+  - rendering:
+   - initialization
+   - monitoring
 
-```bash
+### Worker Nodes
 
-python3 -m venv venv
+Worker Nodes has shared volume with DB Engine Nodes where all of renders and models will be located.
 
-```
+Worker Nodes communication duties:
+ - from `Master Nodes` (gRPC):
+  - performing initialized task (from Master Nodes)
+ - to `DB Engine Nodes` (gRPC):
+  - stream information about progress / errors / warnings / utilization resources (metrics)
+  - renders initialization (rendering with save effects on shared volume)
 
-Install packages automatically
+### DB Engine Nodes
 
-```bash
+DB Engine Nodes has shared volume with Worker Nodes.
 
-./packages.sh
+DB Engine communication duties:
+ - from `Master Nodes` (gRPC):
+  - user management (CRUD)
+  - models management (Save + Download + Delete)
+  - renders management (Registering Tasks + Download + Delete)
+ - from `Worker Nodes` (gRPC):
+  - collect tasks metrics
+ - to `Master Nodes` (gRPC):
+  - stream tasks metrics
 
-```
 
-## Usage
-
-### Migrate All Application Tables
-
-```bash
-
-./migrate.sh
-
-```
-
-### Run Tests
-
-```bash
-
-./test.sh
-
-```
-
-### Run Server
-
-```bash
-
-./run.sh
-
-```
-
-### Show Celery Workers / Tasks
-
-```bash
-
-./celery.sh
-
-```
