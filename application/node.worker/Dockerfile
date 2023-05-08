@@ -1,3 +1,6 @@
+# try to use this:
+# https://docs.linuxserver.io/images/docker-blender
+# https://hub.docker.com/r/linuxserver/blender
 FROM 00x097/blender:2.91
 
 ENV PYTHONUNBUFFERED=1

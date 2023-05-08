@@ -27,7 +27,7 @@ async def get_single_user(user_id: int):
     return
 
 
-@router.get("/{user_id}")
+@router.delete("/{user_id}")
 async def delete_single_user(user_id: int):
     # make gRPC request to DB Engine nodes instances
     return

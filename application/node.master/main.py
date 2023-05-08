@@ -13,6 +13,8 @@ from .routers import (
     authentication,
     authorization,
     users,
+    models,
+    renders
 )
 
 
@@ -21,11 +23,24 @@ def map_routers(
     modules: list = [
         authentication,
         authorization,
-        users
+        users,
+        models,
+        renders
     ]
 ):
     for module in modules:
         app.include_router(module.router)
+
+def map_websockets(
+    app: FastAPI,
+    websockets: dict = {
+        
+    }
+):
+    for endpoint, module in websockets.items():
+        app.mount(
+            endpoint, module
+        )
 
 
 app = FastAPI()

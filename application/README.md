@@ -69,10 +69,10 @@ Master Nodes communication duties:
    - user management (CRUD)
    - models management (Upload + Download + Deletion)
    - renders management (Download + Deletion)
+   - monitoring performed tasks (metrics)
  - from `Client` (REST) to `Worker Nodes` (gRPC):
    - rendering:
      - initialization
-     - monitoring
 
 ### Worker Nodes
 
