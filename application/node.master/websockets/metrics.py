@@ -12,6 +12,9 @@ from ..functionality.utils.metrics import (
     MetricsUtils
 )
 
+from .abstract_consumer import (
+    abstract_consumer
+)
 
 ws = FastAPI()
 
@@ -22,47 +25,25 @@ ws.add_middleware(
     allow_headers=security_cors_settings.allow_headers,
 )
 
-async def abstract_nodes_metrics(
-    websocket: Websocket,
-    nodes_addresses: list[str]
-):
-    await websocket.accept()
 
-    nodes_metrics = MetricsUtils(
-        nodes_addresses=nodes_addresses
-    )
-
-    metrics_json = {}
-
-    while True:
-        metrics_json = {}
-        await for node_metrics in nodes_metrics.get_nodes_metrics_via_websocket(self):
-            metrics_json = {
-                **node_metrics
-            }
-        await websocket.send_text(
-            f"{ metrics_json }"
-        )
-
-
-@ws.websocket("/ws/nodes/metrics/masters")
+@ws.websocket("/masters/")
 async def master_nodes_metrics(websocket: WebSocket):
-    await abstract_nodes_metrics(
+    await abstract_consumer.abstract_nodes_metrics(
         websocket=websocket,
         nodes_addresses=general_settings.master_nodes_dns
     )
 
-@ws.websocket("/ws/nodes/metrics/workers")
+@ws.websocket("/workers/")
 async def worker_nodes_metrics(websocket: WebSocket):
-    await abstract_nodes_metrics(
+    await abstract_consumer.abstract_nodes_metrics(
         websocket=websocket,
         nodes_addresses=general_settings.worker_nodes_dns
     )
 
 
-@ws.websocket("/ws/nodes/metrics/db-engines")
+@ws.websocket("/db-engines/")
 async def db_engine_nodes_metrics(websocket: WebSocket):
-    await abstract_nodes_metrics(
+    await abstract_consumer.abstract_nodes_metrics(
         websocket=websocket,
         nodes_addresses=general_settings.db_engine_nodes_dns
     )

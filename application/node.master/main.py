@@ -17,6 +17,11 @@ from .routers import (
     renders
 )
 
+from .websockets import (
+    metrics,
+    tasks_rendering
+)
+
 
 def map_routers(
     app: FastAPI, 
@@ -34,12 +39,13 @@ def map_routers(
 def map_websockets(
     app: FastAPI,
     websockets: dict = {
-        
+       "/ws/nodes/metrics": metrics.ws,
+       "/ws/render/tasks": tasks_rendering.ws 
     }
 ):
-    for endpoint, module in websockets.items():
+    for path, websocket in websockets.items():
         app.mount(
-            endpoint, module
+            endpoint, websocket
         )
 
 
