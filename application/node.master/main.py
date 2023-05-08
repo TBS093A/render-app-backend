@@ -51,6 +51,13 @@ def map_websockets(
 
 app = FastAPI()
 
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=security_cors_settings.allow_origins,
+    allow_methods=security_cors_settings.allow_methods,
+    allow_headers=security_cors_settings.allow_headers,
+)
+
 map_routers(
     app=app
 )
