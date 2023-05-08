@@ -1,5 +1,9 @@
 from fastapi import WebSocket
 
+from ..functionality.utils.metrics import (
+    MetricsUtils
+)
+
 
 class AbstractConsumer:
 

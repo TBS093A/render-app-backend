@@ -8,10 +8,6 @@ from ..config import (
     security_cors_settings
 )
 
-from ..functionality.utils.metrics import (
-    MetricsUtils
-)
-
 from .abstract_consumer import (
     abstract_consumer
 )
