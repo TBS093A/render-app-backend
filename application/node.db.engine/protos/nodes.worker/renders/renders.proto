@@ -1,0 +1,60 @@
+syntax = "proto3";
+package renders_worker;
+
+service RendersWorker {
+
+    // stream-single_response render tasks progress
+    rpc SetTasksProgressList(stream SetTasksProgressListRequest) returns (SetTasksProgressListReply) {}
+    
+    // request-response for new renders creation
+    rpc CreateRender(CreateRenderRequest) returns (CreateRenderReply) {}
+
+}
+
+// render tasks monitoring - Worker Node -> Db Engine Node
+message RenderTaskProgress {
+    string name = 1;
+    string type = 2;
+    map<string, string> params = 3;
+    int32 user_id = 4;
+    float progress = 5;  
+}
+
+// render initialization - Worker Node -> Db Engine Node
+message InitRender {
+    string name = 1;
+    string type = 2;
+    map<string,string> params = 3;
+    int32 user_id = 4;
+    string path_to_renders = 5;
+}
+
+// --"--
+message InitRenderWithoutPath {
+    int32 id = 1;
+    string name = 2;
+    string type = 3;
+    map<string,string> params = 4;
+    int32 user_id = 5;
+}
+
+
+//
+// Requests / Replies defs
+//
+
+
+message SetTasksProgressListRequest {
+    repeated RenderTaskProgress node_tasks = 1;
+}
+
+message SetTasksProgressListReply {}
+
+
+message CreateRenderRequest {
+    InitRender render = 1;
+}
+
+message CreateRenderReply {
+    InitRenderWithoutPath render = 1;
+}

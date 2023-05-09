@@ -1,0 +1,20 @@
+syntax = "proto3"
+package metrics_master
+
+service MetricsMaster {
+
+    // single_request-stream utilization metrics
+    rpc StreamNodeMetrics(EmptyRequest) returns (stream Utilization) {}
+    
+    // single_request-single_response utilization metrics
+    rpc GetNodeMetrics(EmptyRequest) returns (Utilization) {}
+
+}
+
+message EmptyRequest {}
+
+message Utilization {
+    float CPU = 1;
+    float RAM = 2;
+    float DISK = 3;
+}

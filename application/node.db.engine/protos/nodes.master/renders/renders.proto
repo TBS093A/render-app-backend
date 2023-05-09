@@ -1,0 +1,83 @@
+// file download code source: https://betterprogramming.pub/grpc-file-upload-and-download-in-python-910cc645bcf0 
+
+syntax = "proto3";
+package renders_master;
+
+service RendersMaster {
+    
+    // single_request-stream render tasks progress
+    rpc GetTasksProgressList(GetTasksProgressListRequest) returns (stream GetTasksProgressListReply) {}
+    
+    // request-response endpoints
+    rpc GetAllReadyRendersList(GetAllReadyRendersListRequest) returns (GetAllReadyRendersReply) {}
+    rpc GetRenderById(GetRenderByIdRequest) returns (GetRenderByIdReply) {}
+    rpc DownloadRenderById(DownloadRenderByIdRequest) returns (stream DownloadRenderByIdReply) {}
+    rpc DeleteRender(DeleteRenderRequest) returns (DeleteRenderReply) {}
+
+}
+
+// render tasks monitoring - Db Engine Node -> Master Node
+message RenderTaskProgress {
+    string name = 1;
+    string type = 2;
+    map<string, string> params = 3;
+    int32 user_id = 4;
+    float progress = 5;  
+}
+
+// ready render management - Db Engine Node -> Master Node
+message ReadyRender {
+    int32 id = 1;
+    int32 user_id = 2;
+    string name = 3;
+    string type = 4;
+    map<string,string> params = 5;
+}
+
+
+//
+// Requests / Replies defs
+//
+
+
+message GetTasksProgressListRequest {}
+
+message GetTasksProgressListReply {
+    repeated RenderTaskProgress node_tasks = 1;
+}
+
+
+message GetAllReadyRendersListRequest {}
+
+message GetAllReadyRendersListReply {
+    repeated ReadyRender renders = 1;
+}
+
+
+message GetRenderByIdRequest {
+    int32 render_id = 1;
+}
+
+message GetRenderByIdRequest {
+    ReadyRender render = 1;
+}
+
+
+message DownloadRenderByIdRequest {
+    int32 render_id = 1;
+}
+
+message DownloadRenderByIdRequest {
+    bytes chunk_data = 1;
+}
+
+
+message DeleteRenderRequest {
+    int32 render_id = 1;
+}
+
+message DeleteRenderReply {
+    string string_message = 1;
+}
+
+

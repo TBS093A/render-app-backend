@@ -23,6 +23,11 @@ message UserWithoutPassword {
 }
 
 
+//
+// Requests / Replies defs
+//
+
+
 message GetUsersRequest {}
 
 message GetUsersReply {
