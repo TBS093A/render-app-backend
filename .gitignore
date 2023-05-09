@@ -1,5 +1,4 @@
 # static files
-
 static/
 
 __pycache__/
@@ -16,3 +15,6 @@ database/
 # every render effects
 *.png
 *.jpg
+
+# venvs
+.venv/
