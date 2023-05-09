@@ -9,7 +9,7 @@ service RendersMaster {
     rpc GetTasksProgressList(GetTasksProgressListRequest) returns (stream GetTasksProgressListReply) {}
     
     // request-response endpoints
-    rpc GetAllReadyRendersList(GetAllReadyRendersListRequest) returns (GetAllReadyRendersReply) {}
+    rpc GetAllReadyRendersList(GetAllReadyRendersListRequest) returns (GetAllReadyRendersListReply) {}
     rpc GetRenderById(GetRenderByIdRequest) returns (GetRenderByIdReply) {}
     rpc DownloadRenderById(DownloadRenderByIdRequest) returns (stream DownloadRenderByIdReply) {}
     rpc DeleteRender(DeleteRenderRequest) returns (DeleteRenderReply) {}
@@ -58,7 +58,7 @@ message GetRenderByIdRequest {
     int32 render_id = 1;
 }
 
-message GetRenderByIdRequest {
+message GetRenderByIdReply {
     ReadyRender render = 1;
 }
 
@@ -67,7 +67,7 @@ message DownloadRenderByIdRequest {
     int32 render_id = 1;
 }
 
-message DownloadRenderByIdRequest {
+message DownloadRenderByIdReply {
     bytes chunk_data = 1;
 }
 

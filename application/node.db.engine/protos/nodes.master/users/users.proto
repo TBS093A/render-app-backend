@@ -3,9 +3,9 @@ package users;
 
 service Users {
     rpc GetUsers(GetUsersRequest) returns (GetUsersReply) {}
-    rpc GetUserById(GetUserByIdRequest) returns (GetUSerByIdReply) {}
+    rpc GetUserById(GetUserByIdRequest) returns (GetUserByIdReply) {}
     rpc CreateUser(CreateUserRequest) returns (CreateUserReply) {}
-    rpc UpdateUser(UpdateUSerRequest) returns (UpdateUserReply) {}
+    rpc UpdateUser(UpdateUserRequest) returns (UpdateUserReply) {}
     rpc DeleteUser(DeleteUserRequest) returns (DeleteUserReply) {}
 }
 
@@ -49,7 +49,7 @@ message CreateUserRequest {
 }
 
 message CreateUserReply {
-    UserWithoutPassword user = 1
+    UserWithoutPassword user = 1;
 }
 
 
@@ -58,7 +58,7 @@ message UpdateUserRequest {
 }
 
 message UpdateUserReply {
-    UserWithoutPassword user = 1
+    UserWithoutPassword user = 1;
 }
 
 

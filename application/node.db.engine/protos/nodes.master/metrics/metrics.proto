@@ -1,5 +1,5 @@
-syntax = "proto3"
-package metrics_master
+syntax = "proto3";
+package metrics_master;
 
 service MetricsMaster {
 

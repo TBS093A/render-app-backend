@@ -1,7 +1,7 @@
 // source: https://betterprogramming.pub/grpc-file-upload-and-download-in-python-910cc645bcf0
 
 syntax = "proto3";
-package models_master
+package models_master;
 
 service ModelsMaster {
 
