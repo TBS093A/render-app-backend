@@ -1,0 +1,66 @@
+syntax = "proto3";
+package users;
+
+service Users {
+    rpc GetUsers(GetUsersRequest) returns (GetUsersReply) {}
+    rpc GetUserById(GetUserByIdRequest) returns (GetUSerByIdReply) {}
+    rpc CreateUser(CreateUserRequest) returns (CreateUserReply) {}
+    rpc UpdateUser(UpdateUSerRequest) returns (UpdateUserReply) {}
+    rpc DeleteUser(DeleteUserRequest) returns (DeleteUserReply) {}
+}
+
+
+message User {
+    string username = 1;
+    string password = 2;
+    string email = 3;
+}
+
+message UserWithoutPassword {
+    string id = 1;
+    string username = 2;
+    string email = 3;
+}
+
+
+message GetUsersRequest {}
+
+message GetUsersReply {
+    repeated UserWithoutPassword users = 1;
+}
+
+
+message GetUserByIdRequest {
+    string id = 1;
+}
+
+message GetUserByIdReply {
+    UserWithoutPassword user = 1;
+}
+
+
+message CreateUserRequest {
+    User user = 1;
+}
+
+message CreateUserReply {
+    UserWithoutPassword user = 1
+}
+
+
+message UpdateUserRequest {
+    User user = 1;
+}
+
+message UpdateUserReply {
+    UserWithoutPassword user = 1
+}
+
+
+message DeleteUserRequest {
+    string id = 1;
+}
+
+message DeleteUserReply {
+    UserWithoutPassword user = 1;
+}

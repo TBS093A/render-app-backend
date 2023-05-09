@@ -1,0 +1,37 @@
+syntax = "proto3";
+package renders;
+
+service Renders {
+    
+    // master node 
+    rpc GetTasksProgressList(GetTasksProgressListRequest) returns (stream GetTasksProgressListReply) {}
+    rpc GetAllReadyRendersList(GetAllReadyRendersListRequest) returns (GetAllReadyRendersReply) {}
+    rpc GetRenderById(GetRenderByIdRequest) returns (GetRenderByIdReply) {}
+    rpc DownloadRenderById(DownloadRenderByIdRequest) returns (DownloadRenderByIdReply) {}
+    rpc DeleteRender(DeleteRenderRequest) returns (DownloadRenderReply) {}
+    
+    // worker node
+    rpc SetTasksProgressList(stream GetTasksProgressListRequest) returns (GetTasksProgressListReply) {}
+    rpc CreateRender(CreateRenderRequest) returns (CreateRenderReply) {}
+}
+
+message RenderTask {
+    string name = 1;
+    string type = 2;
+    map<string, string> params = 3;
+    int32 user_id = 4;
+    float progress = 5;  
+}
+
+message NodeTasksList {
+    repeated RenderTask node_name = 1;
+}
+
+message ReadyRender {
+    int32 id = 1;
+    int32 user_id = 2;
+    string name = 3;
+    string type = 4;
+    map<string,string> params = 5;
+}
+
