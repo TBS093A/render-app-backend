@@ -15,7 +15,17 @@ service Renders {
     rpc CreateRender(CreateRenderRequest) returns (CreateRenderReply) {}
 }
 
-message RenderTask {
+// render initialization - Worker Node -> Db Engine Node
+message InitRender {
+    string name = 1;
+    string type = 2;
+    map<string,string> params = 3;
+    int32 user_id = 4;
+    string path_to_renders = 5;
+}
+
+// render tasks monitoring - Db Engine Node -> Master Node
+message RenderTaskProgress {
     string name = 1;
     string type = 2;
     map<string, string> params = 3;
@@ -23,10 +33,12 @@ message RenderTask {
     float progress = 5;  
 }
 
-message NodeTasksList {
-    repeated RenderTask node_name = 1;
+// --"--
+message NodeTasksProgressList {
+    repeated RenderTaskProgress node_name = 1;
 }
 
+// ready render management - Db Engine -> Master Node
 message ReadyRender {
     int32 id = 1;
     int32 user_id = 2;
@@ -34,4 +46,3 @@ message ReadyRender {
     string type = 4;
     map<string,string> params = 5;
 }
-
