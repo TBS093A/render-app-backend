@@ -69,10 +69,13 @@ Master Nodes communication duties:
    - user management (CRUD)
    - models management (Upload + Download + Deletion)
    - renders management (Download + Deletion)
-   - monitoring performed tasks (metrics)
+ - to `Client` (WS) from `DB Engine Nodes` (gRPC):
+   - stream information about utilization resources (metrics)
  - from `Client` (REST) to `Worker Nodes` (gRPC):
-   - rendering:
-     - initialization
+   - rendering tasks initialization
+ - to `Client` (WS) from `Worker Nodes` (gRPC): 
+   - stream information about utilization resources (metrics)
+   - stream information about progress / errors / warnings of performed tasks
 
 ### Worker Nodes
 
@@ -81,9 +84,11 @@ Worker Nodes has shared volume with DB Engine Nodes where all of renders and mod
 Worker Nodes communication duties:
  - from `Master Nodes` (gRPC):
    - performing initialized task (from Master Nodes)
+ - to `Master Nodes` (gRPC):
+   - stream information about utilization resources (metrics) 
  - to `DB Engine Nodes` (gRPC):
-   - stream information about progress / errors / warnings / utilization resources (metrics)
    - renders initialization (rendering with save effects on shared volume)
+   - stream information about progress / errors / warnings of performed tasks (for trash-renders management automatization)
 
 ### DB Engine Nodes
 
@@ -95,8 +100,10 @@ DB Engine communication duties:
    - models management (Save + Download + Delete)
    - renders management (Registering Tasks + Download + Delete)
  - from `Worker Nodes` (gRPC):
-   - collect tasks metrics
+   - renders initialization
+   - stream information about progress / errors / warnings of performed tasks (for trash-renders management automatization)
  - to `Master Nodes` (gRPC):
-   - stream tasks metrics
+   - stream information about utilization resources (metrics)
+   - stream information about progress / errors / warnings of performed tasks on `Worker Nodes` (for monitoring tasks progress)
 
 

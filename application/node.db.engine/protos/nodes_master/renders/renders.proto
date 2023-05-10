@@ -40,14 +40,20 @@ message ReadyRender {
 //
 
 
-message GetTasksProgressListRequest {}
+message GetTasksProgressListRequest {
+    int32 elements_per_page = 1;
+    int32 user_id = 2;
+}
 
 message GetTasksProgressListReply {
     repeated RenderTaskProgress node_tasks = 1;
 }
 
 
-message GetAllReadyRendersListRequest {}
+message GetAllReadyRendersListRequest {
+    int32 elements_per_page = 1;
+    int32 user_id = 2;
+}
 
 message GetAllReadyRendersListReply {
     repeated ReadyRender renders = 1;

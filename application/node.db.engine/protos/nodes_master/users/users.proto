@@ -4,9 +4,9 @@ package users;
 service Users {
     rpc GetUsers(GetUsersRequest) returns (GetUsersReply) {}
     rpc GetUserById(GetUserByIdRequest) returns (GetUserByIdReply) {}
-    rpc CreateUser(CreateUserRequest) returns (CreateUserReply) {}
-    rpc UpdateUser(UpdateUserRequest) returns (UpdateUserReply) {}
-    rpc DeleteUser(DeleteUserRequest) returns (DeleteUserReply) {}
+    rpc CreateUser(CreateUserRequest) returns (StringReply) {}
+    rpc UpdateUser(UpdateUserRequest) returns (StringReply) {}
+    rpc DeleteUser(DeleteUserRequest) returns (StringReply) {}
 }
 
 
@@ -22,13 +22,19 @@ message UserWithoutPassword {
     string email = 3;
 }
 
+message StringReply {
+    string string_message = 1;
+}
+
 
 //
 // Requests / Replies defs
 //
 
 
-message GetUsersRequest {}
+message GetUsersRequest {
+    int32 elements_per_page = 1;
+}
 
 message GetUsersReply {
     repeated UserWithoutPassword users = 1;
@@ -48,24 +54,12 @@ message CreateUserRequest {
     User user = 1;
 }
 
-message CreateUserReply {
-    UserWithoutPassword user = 1;
-}
-
 
 message UpdateUserRequest {
     User user = 1;
 }
 
-message UpdateUserReply {
-    UserWithoutPassword user = 1;
-}
-
 
 message DeleteUserRequest {
     string id = 1;
-}
-
-message DeleteUserReply {
-    UserWithoutPassword user = 1;
 }
