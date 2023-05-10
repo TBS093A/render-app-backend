@@ -27,17 +27,17 @@ class UsersStub(object):
         self.CreateUser = channel.unary_unary(
                 '/users.Users/CreateUser',
                 request_serializer=users__pb2.CreateUserRequest.SerializeToString,
-                response_deserializer=users__pb2.CreateUserReply.FromString,
+                response_deserializer=users__pb2.StringReply.FromString,
                 )
         self.UpdateUser = channel.unary_unary(
                 '/users.Users/UpdateUser',
                 request_serializer=users__pb2.UpdateUserRequest.SerializeToString,
-                response_deserializer=users__pb2.UpdateUserReply.FromString,
+                response_deserializer=users__pb2.StringReply.FromString,
                 )
         self.DeleteUser = channel.unary_unary(
                 '/users.Users/DeleteUser',
                 request_serializer=users__pb2.DeleteUserRequest.SerializeToString,
-                response_deserializer=users__pb2.DeleteUserReply.FromString,
+                response_deserializer=users__pb2.StringReply.FromString,
                 )
 
 
@@ -90,17 +90,17 @@ def add_UsersServicer_to_server(servicer, server):
             'CreateUser': grpc.unary_unary_rpc_method_handler(
                     servicer.CreateUser,
                     request_deserializer=users__pb2.CreateUserRequest.FromString,
-                    response_serializer=users__pb2.CreateUserReply.SerializeToString,
+                    response_serializer=users__pb2.StringReply.SerializeToString,
             ),
             'UpdateUser': grpc.unary_unary_rpc_method_handler(
                     servicer.UpdateUser,
                     request_deserializer=users__pb2.UpdateUserRequest.FromString,
-                    response_serializer=users__pb2.UpdateUserReply.SerializeToString,
+                    response_serializer=users__pb2.StringReply.SerializeToString,
             ),
             'DeleteUser': grpc.unary_unary_rpc_method_handler(
                     servicer.DeleteUser,
                     request_deserializer=users__pb2.DeleteUserRequest.FromString,
-                    response_serializer=users__pb2.DeleteUserReply.SerializeToString,
+                    response_serializer=users__pb2.StringReply.SerializeToString,
             ),
     }
     generic_handler = grpc.method_handlers_generic_handler(
@@ -159,7 +159,7 @@ class Users(object):
             metadata=None):
         return grpc.experimental.unary_unary(request, target, '/users.Users/CreateUser',
             users__pb2.CreateUserRequest.SerializeToString,
-            users__pb2.CreateUserReply.FromString,
+            users__pb2.StringReply.FromString,
             options, channel_credentials,
             insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
 
@@ -176,7 +176,7 @@ class Users(object):
             metadata=None):
         return grpc.experimental.unary_unary(request, target, '/users.Users/UpdateUser',
             users__pb2.UpdateUserRequest.SerializeToString,
-            users__pb2.UpdateUserReply.FromString,
+            users__pb2.StringReply.FromString,
             options, channel_credentials,
             insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
 
@@ -193,6 +193,6 @@ class Users(object):
             metadata=None):
         return grpc.experimental.unary_unary(request, target, '/users.Users/DeleteUser',
             users__pb2.DeleteUserRequest.SerializeToString,
-            users__pb2.DeleteUserReply.FromString,
+            users__pb2.StringReply.FromString,
             options, channel_credentials,
             insecure, call_credentials, compression, wait_for_ready, timeout, metadata)

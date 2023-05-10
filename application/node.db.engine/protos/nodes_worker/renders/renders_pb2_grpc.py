@@ -22,7 +22,7 @@ class RendersWorkerStub(object):
         self.CreateRender = channel.unary_unary(
                 '/renders_worker.RendersWorker/CreateRender',
                 request_serializer=renders__pb2.CreateRenderRequest.SerializeToString,
-                response_deserializer=renders__pb2.CreateRenderReply.FromString,
+                response_deserializer=renders__pb2.StringReply.FromString,
                 )
 
 
@@ -54,7 +54,7 @@ def add_RendersWorkerServicer_to_server(servicer, server):
             'CreateRender': grpc.unary_unary_rpc_method_handler(
                     servicer.CreateRender,
                     request_deserializer=renders__pb2.CreateRenderRequest.FromString,
-                    response_serializer=renders__pb2.CreateRenderReply.SerializeToString,
+                    response_serializer=renders__pb2.StringReply.SerializeToString,
             ),
     }
     generic_handler = grpc.method_handlers_generic_handler(
@@ -96,6 +96,6 @@ class RendersWorker(object):
             metadata=None):
         return grpc.experimental.unary_unary(request, target, '/renders_worker.RendersWorker/CreateRender',
             renders__pb2.CreateRenderRequest.SerializeToString,
-            renders__pb2.CreateRenderReply.FromString,
+            renders__pb2.StringReply.FromString,
             options, channel_credentials,
             insecure, call_credentials, compression, wait_for_ready, timeout, metadata)

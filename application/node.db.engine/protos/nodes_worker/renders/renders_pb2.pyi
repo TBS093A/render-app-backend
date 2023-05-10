@@ -5,12 +5,6 @@ from typing import ClassVar as _ClassVar, Iterable as _Iterable, Mapping as _Map
 
 DESCRIPTOR: _descriptor.FileDescriptor
 
-class CreateRenderReply(_message.Message):
-    __slots__ = ["render"]
-    RENDER_FIELD_NUMBER: _ClassVar[int]
-    render: InitRenderWithoutPath
-    def __init__(self, render: _Optional[_Union[InitRenderWithoutPath, _Mapping]] = ...) -> None: ...
-
 class CreateRenderRequest(_message.Message):
     __slots__ = ["render"]
     RENDER_FIELD_NUMBER: _ClassVar[int]
@@ -38,29 +32,8 @@ class InitRender(_message.Message):
     user_id: int
     def __init__(self, name: _Optional[str] = ..., type: _Optional[str] = ..., params: _Optional[_Mapping[str, str]] = ..., user_id: _Optional[int] = ..., path_to_renders: _Optional[str] = ...) -> None: ...
 
-class InitRenderWithoutPath(_message.Message):
-    __slots__ = ["id", "name", "params", "type", "user_id"]
-    class ParamsEntry(_message.Message):
-        __slots__ = ["key", "value"]
-        KEY_FIELD_NUMBER: _ClassVar[int]
-        VALUE_FIELD_NUMBER: _ClassVar[int]
-        key: str
-        value: str
-        def __init__(self, key: _Optional[str] = ..., value: _Optional[str] = ...) -> None: ...
-    ID_FIELD_NUMBER: _ClassVar[int]
-    NAME_FIELD_NUMBER: _ClassVar[int]
-    PARAMS_FIELD_NUMBER: _ClassVar[int]
-    TYPE_FIELD_NUMBER: _ClassVar[int]
-    USER_ID_FIELD_NUMBER: _ClassVar[int]
-    id: int
-    name: str
-    params: _containers.ScalarMap[str, str]
-    type: str
-    user_id: int
-    def __init__(self, id: _Optional[int] = ..., name: _Optional[str] = ..., type: _Optional[str] = ..., params: _Optional[_Mapping[str, str]] = ..., user_id: _Optional[int] = ...) -> None: ...
-
 class RenderTaskProgress(_message.Message):
-    __slots__ = ["name", "params", "progress", "type", "user_id"]
+    __slots__ = ["name", "node_name", "params", "progress", "task_id", "type", "user_id"]
     class ParamsEntry(_message.Message):
         __slots__ = ["key", "value"]
         KEY_FIELD_NUMBER: _ClassVar[int]
@@ -69,16 +42,20 @@ class RenderTaskProgress(_message.Message):
         value: str
         def __init__(self, key: _Optional[str] = ..., value: _Optional[str] = ...) -> None: ...
     NAME_FIELD_NUMBER: _ClassVar[int]
+    NODE_NAME_FIELD_NUMBER: _ClassVar[int]
     PARAMS_FIELD_NUMBER: _ClassVar[int]
     PROGRESS_FIELD_NUMBER: _ClassVar[int]
+    TASK_ID_FIELD_NUMBER: _ClassVar[int]
     TYPE_FIELD_NUMBER: _ClassVar[int]
     USER_ID_FIELD_NUMBER: _ClassVar[int]
     name: str
+    node_name: str
     params: _containers.ScalarMap[str, str]
     progress: float
+    task_id: int
     type: str
     user_id: int
-    def __init__(self, name: _Optional[str] = ..., type: _Optional[str] = ..., params: _Optional[_Mapping[str, str]] = ..., user_id: _Optional[int] = ..., progress: _Optional[float] = ...) -> None: ...
+    def __init__(self, node_name: _Optional[str] = ..., task_id: _Optional[int] = ..., name: _Optional[str] = ..., type: _Optional[str] = ..., params: _Optional[_Mapping[str, str]] = ..., user_id: _Optional[int] = ..., progress: _Optional[float] = ...) -> None: ...
 
 class SetTasksProgressListReply(_message.Message):
     __slots__ = []
@@ -89,3 +66,9 @@ class SetTasksProgressListRequest(_message.Message):
     NODE_TASKS_FIELD_NUMBER: _ClassVar[int]
     node_tasks: _containers.RepeatedCompositeFieldContainer[RenderTaskProgress]
     def __init__(self, node_tasks: _Optional[_Iterable[_Union[RenderTaskProgress, _Mapping]]] = ...) -> None: ...
+
+class StringReply(_message.Message):
+    __slots__ = ["string_message"]
+    STRING_MESSAGE_FIELD_NUMBER: _ClassVar[int]
+    string_message: str
+    def __init__(self, string_message: _Optional[str] = ...) -> None: ...

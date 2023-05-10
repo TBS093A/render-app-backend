@@ -13,7 +13,7 @@ _sym_db = _symbol_database.Default()
 
 
 
-DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\x0busers.proto\x12\x05users\"9\n\x04User\x12\x10\n\x08username\x18\x01 \x01(\t\x12\x10\n\x08password\x18\x02 \x01(\t\x12\r\n\x05\x65mail\x18\x03 \x01(\t\"B\n\x13UserWithoutPassword\x12\n\n\x02id\x18\x01 \x01(\t\x12\x10\n\x08username\x18\x02 \x01(\t\x12\r\n\x05\x65mail\x18\x03 \x01(\t\"\x11\n\x0fGetUsersRequest\":\n\rGetUsersReply\x12)\n\x05users\x18\x01 \x03(\x0b\x32\x1a.users.UserWithoutPassword\" \n\x12GetUserByIdRequest\x12\n\n\x02id\x18\x01 \x01(\t\"<\n\x10GetUserByIdReply\x12(\n\x04user\x18\x01 \x01(\x0b\x32\x1a.users.UserWithoutPassword\".\n\x11\x43reateUserRequest\x12\x19\n\x04user\x18\x01 \x01(\x0b\x32\x0b.users.User\";\n\x0f\x43reateUserReply\x12(\n\x04user\x18\x01 \x01(\x0b\x32\x1a.users.UserWithoutPassword\".\n\x11UpdateUserRequest\x12\x19\n\x04user\x18\x01 \x01(\x0b\x32\x0b.users.User\";\n\x0fUpdateUserReply\x12(\n\x04user\x18\x01 \x01(\x0b\x32\x1a.users.UserWithoutPassword\"\x1f\n\x11\x44\x65leteUserRequest\x12\n\n\x02id\x18\x01 \x01(\t\";\n\x0f\x44\x65leteUserReply\x12(\n\x04user\x18\x01 \x01(\x0b\x32\x1a.users.UserWithoutPassword2\xce\x02\n\x05Users\x12:\n\x08GetUsers\x12\x16.users.GetUsersRequest\x1a\x14.users.GetUsersReply\"\x00\x12\x43\n\x0bGetUserById\x12\x19.users.GetUserByIdRequest\x1a\x17.users.GetUserByIdReply\"\x00\x12@\n\nCreateUser\x12\x18.users.CreateUserRequest\x1a\x16.users.CreateUserReply\"\x00\x12@\n\nUpdateUser\x12\x18.users.UpdateUserRequest\x1a\x16.users.UpdateUserReply\"\x00\x12@\n\nDeleteUser\x12\x18.users.DeleteUserRequest\x1a\x16.users.DeleteUserReply\"\x00\x62\x06proto3')
+DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\x0busers.proto\x12\x05users\"9\n\x04User\x12\x10\n\x08username\x18\x01 \x01(\t\x12\x10\n\x08password\x18\x02 \x01(\t\x12\r\n\x05\x65mail\x18\x03 \x01(\t\"B\n\x13UserWithoutPassword\x12\n\n\x02id\x18\x01 \x01(\t\x12\x10\n\x08username\x18\x02 \x01(\t\x12\r\n\x05\x65mail\x18\x03 \x01(\t\"%\n\x0bStringReply\x12\x16\n\x0estring_message\x18\x01 \x01(\t\",\n\x0fGetUsersRequest\x12\x19\n\x11\x65lements_per_page\x18\x01 \x01(\x05\":\n\rGetUsersReply\x12)\n\x05users\x18\x01 \x03(\x0b\x32\x1a.users.UserWithoutPassword\" \n\x12GetUserByIdRequest\x12\n\n\x02id\x18\x01 \x01(\t\"<\n\x10GetUserByIdReply\x12(\n\x04user\x18\x01 \x01(\x0b\x32\x1a.users.UserWithoutPassword\".\n\x11\x43reateUserRequest\x12\x19\n\x04user\x18\x01 \x01(\x0b\x32\x0b.users.User\".\n\x11UpdateUserRequest\x12\x19\n\x04user\x18\x01 \x01(\x0b\x32\x0b.users.User\"\x1f\n\x11\x44\x65leteUserRequest\x12\n\n\x02id\x18\x01 \x01(\t2\xc2\x02\n\x05Users\x12:\n\x08GetUsers\x12\x16.users.GetUsersRequest\x1a\x14.users.GetUsersReply\"\x00\x12\x43\n\x0bGetUserById\x12\x19.users.GetUserByIdRequest\x1a\x17.users.GetUserByIdReply\"\x00\x12<\n\nCreateUser\x12\x18.users.CreateUserRequest\x1a\x12.users.StringReply\"\x00\x12<\n\nUpdateUser\x12\x18.users.UpdateUserRequest\x1a\x12.users.StringReply\"\x00\x12<\n\nDeleteUser\x12\x18.users.DeleteUserRequest\x1a\x12.users.StringReply\"\x00\x62\x06proto3')
 
 _builder.BuildMessageAndEnumDescriptors(DESCRIPTOR, globals())
 _builder.BuildTopDescriptorsAndMessages(DESCRIPTOR, 'users_pb2', globals())
@@ -24,26 +24,22 @@ if _descriptor._USE_C_DESCRIPTORS == False:
   _USER._serialized_end=79
   _USERWITHOUTPASSWORD._serialized_start=81
   _USERWITHOUTPASSWORD._serialized_end=147
-  _GETUSERSREQUEST._serialized_start=149
-  _GETUSERSREQUEST._serialized_end=166
-  _GETUSERSREPLY._serialized_start=168
-  _GETUSERSREPLY._serialized_end=226
-  _GETUSERBYIDREQUEST._serialized_start=228
-  _GETUSERBYIDREQUEST._serialized_end=260
-  _GETUSERBYIDREPLY._serialized_start=262
-  _GETUSERBYIDREPLY._serialized_end=322
-  _CREATEUSERREQUEST._serialized_start=324
-  _CREATEUSERREQUEST._serialized_end=370
-  _CREATEUSERREPLY._serialized_start=372
-  _CREATEUSERREPLY._serialized_end=431
-  _UPDATEUSERREQUEST._serialized_start=433
-  _UPDATEUSERREQUEST._serialized_end=479
-  _UPDATEUSERREPLY._serialized_start=481
-  _UPDATEUSERREPLY._serialized_end=540
-  _DELETEUSERREQUEST._serialized_start=542
-  _DELETEUSERREQUEST._serialized_end=573
-  _DELETEUSERREPLY._serialized_start=575
-  _DELETEUSERREPLY._serialized_end=634
-  _USERS._serialized_start=637
-  _USERS._serialized_end=971
+  _STRINGREPLY._serialized_start=149
+  _STRINGREPLY._serialized_end=186
+  _GETUSERSREQUEST._serialized_start=188
+  _GETUSERSREQUEST._serialized_end=232
+  _GETUSERSREPLY._serialized_start=234
+  _GETUSERSREPLY._serialized_end=292
+  _GETUSERBYIDREQUEST._serialized_start=294
+  _GETUSERBYIDREQUEST._serialized_end=326
+  _GETUSERBYIDREPLY._serialized_start=328
+  _GETUSERBYIDREPLY._serialized_end=388
+  _CREATEUSERREQUEST._serialized_start=390
+  _CREATEUSERREQUEST._serialized_end=436
+  _UPDATEUSERREQUEST._serialized_start=438
+  _UPDATEUSERREQUEST._serialized_end=484
+  _DELETEUSERREQUEST._serialized_start=486
+  _DELETEUSERREQUEST._serialized_end=517
+  _USERS._serialized_start=520
+  _USERS._serialized_end=842
 # @@protoc_insertion_point(module_scope)

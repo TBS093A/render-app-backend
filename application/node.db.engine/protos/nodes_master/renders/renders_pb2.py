@@ -13,7 +13,7 @@ _sym_db = _symbol_database.Default()
 
 
 
-DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\rrenders.proto\x12\x0erenders_master\"\xc2\x01\n\x12RenderTaskProgress\x12\x0c\n\x04name\x18\x01 \x01(\t\x12\x0c\n\x04type\x18\x02 \x01(\t\x12>\n\x06params\x18\x03 \x03(\x0b\x32..renders_master.RenderTaskProgress.ParamsEntry\x12\x0f\n\x07user_id\x18\x04 \x01(\x05\x12\x10\n\x08progress\x18\x05 \x01(\x02\x1a-\n\x0bParamsEntry\x12\x0b\n\x03key\x18\x01 \x01(\t\x12\r\n\x05value\x18\x02 \x01(\t:\x02\x38\x01\"\xae\x01\n\x0bReadyRender\x12\n\n\x02id\x18\x01 \x01(\x05\x12\x0f\n\x07user_id\x18\x02 \x01(\x05\x12\x0c\n\x04name\x18\x03 \x01(\t\x12\x0c\n\x04type\x18\x04 \x01(\t\x12\x37\n\x06params\x18\x05 \x03(\x0b\x32\'.renders_master.ReadyRender.ParamsEntry\x1a-\n\x0bParamsEntry\x12\x0b\n\x03key\x18\x01 \x01(\t\x12\r\n\x05value\x18\x02 \x01(\t:\x02\x38\x01\"\x1d\n\x1bGetTasksProgressListRequest\"S\n\x19GetTasksProgressListReply\x12\x36\n\nnode_tasks\x18\x01 \x03(\x0b\x32\".renders_master.RenderTaskProgress\"\x1f\n\x1dGetAllReadyRendersListRequest\"K\n\x1bGetAllReadyRendersListReply\x12,\n\x07renders\x18\x01 \x03(\x0b\x32\x1b.renders_master.ReadyRender\")\n\x14GetRenderByIdRequest\x12\x11\n\trender_id\x18\x01 \x01(\x05\"A\n\x12GetRenderByIdReply\x12+\n\x06render\x18\x01 \x01(\x0b\x32\x1b.renders_master.ReadyRender\".\n\x19\x44ownloadRenderByIdRequest\x12\x11\n\trender_id\x18\x01 \x01(\x05\"-\n\x17\x44ownloadRenderByIdReply\x12\x12\n\nchunk_data\x18\x01 \x01(\x0c\"(\n\x13\x44\x65leteRenderRequest\x12\x11\n\trender_id\x18\x01 \x01(\x05\"+\n\x11\x44\x65leteRenderReply\x12\x16\n\x0estring_message\x18\x01 \x01(\t2\xa0\x04\n\rRendersMaster\x12r\n\x14GetTasksProgressList\x12+.renders_master.GetTasksProgressListRequest\x1a).renders_master.GetTasksProgressListReply\"\x00\x30\x01\x12v\n\x16GetAllReadyRendersList\x12-.renders_master.GetAllReadyRendersListRequest\x1a+.renders_master.GetAllReadyRendersListReply\"\x00\x12[\n\rGetRenderById\x12$.renders_master.GetRenderByIdRequest\x1a\".renders_master.GetRenderByIdReply\"\x00\x12l\n\x12\x44ownloadRenderById\x12).renders_master.DownloadRenderByIdRequest\x1a\'.renders_master.DownloadRenderByIdReply\"\x00\x30\x01\x12X\n\x0c\x44\x65leteRender\x12#.renders_master.DeleteRenderRequest\x1a!.renders_master.DeleteRenderReply\"\x00\x62\x06proto3')
+DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\rrenders.proto\x12\x0erenders_master\"\xc2\x01\n\x12RenderTaskProgress\x12\x0c\n\x04name\x18\x01 \x01(\t\x12\x0c\n\x04type\x18\x02 \x01(\t\x12>\n\x06params\x18\x03 \x03(\x0b\x32..renders_master.RenderTaskProgress.ParamsEntry\x12\x0f\n\x07user_id\x18\x04 \x01(\x05\x12\x10\n\x08progress\x18\x05 \x01(\x02\x1a-\n\x0bParamsEntry\x12\x0b\n\x03key\x18\x01 \x01(\t\x12\r\n\x05value\x18\x02 \x01(\t:\x02\x38\x01\"\xae\x01\n\x0bReadyRender\x12\n\n\x02id\x18\x01 \x01(\x05\x12\x0f\n\x07user_id\x18\x02 \x01(\x05\x12\x0c\n\x04name\x18\x03 \x01(\t\x12\x0c\n\x04type\x18\x04 \x01(\t\x12\x37\n\x06params\x18\x05 \x03(\x0b\x32\'.renders_master.ReadyRender.ParamsEntry\x1a-\n\x0bParamsEntry\x12\x0b\n\x03key\x18\x01 \x01(\t\x12\r\n\x05value\x18\x02 \x01(\t:\x02\x38\x01\"I\n\x1bGetTasksProgressListRequest\x12\x19\n\x11\x65lements_per_page\x18\x01 \x01(\x05\x12\x0f\n\x07user_id\x18\x02 \x01(\x05\"S\n\x19GetTasksProgressListReply\x12\x36\n\nnode_tasks\x18\x01 \x03(\x0b\x32\".renders_master.RenderTaskProgress\"K\n\x1dGetAllReadyRendersListRequest\x12\x19\n\x11\x65lements_per_page\x18\x01 \x01(\x05\x12\x0f\n\x07user_id\x18\x02 \x01(\x05\"K\n\x1bGetAllReadyRendersListReply\x12,\n\x07renders\x18\x01 \x03(\x0b\x32\x1b.renders_master.ReadyRender\")\n\x14GetRenderByIdRequest\x12\x11\n\trender_id\x18\x01 \x01(\x05\"A\n\x12GetRenderByIdReply\x12+\n\x06render\x18\x01 \x01(\x0b\x32\x1b.renders_master.ReadyRender\".\n\x19\x44ownloadRenderByIdRequest\x12\x11\n\trender_id\x18\x01 \x01(\x05\"-\n\x17\x44ownloadRenderByIdReply\x12\x12\n\nchunk_data\x18\x01 \x01(\x0c\"(\n\x13\x44\x65leteRenderRequest\x12\x11\n\trender_id\x18\x01 \x01(\x05\"+\n\x11\x44\x65leteRenderReply\x12\x16\n\x0estring_message\x18\x01 \x01(\t2\xa0\x04\n\rRendersMaster\x12r\n\x14GetTasksProgressList\x12+.renders_master.GetTasksProgressListRequest\x1a).renders_master.GetTasksProgressListReply\"\x00\x30\x01\x12v\n\x16GetAllReadyRendersList\x12-.renders_master.GetAllReadyRendersListRequest\x1a+.renders_master.GetAllReadyRendersListReply\"\x00\x12[\n\rGetRenderById\x12$.renders_master.GetRenderByIdRequest\x1a\".renders_master.GetRenderByIdReply\"\x00\x12l\n\x12\x44ownloadRenderById\x12).renders_master.DownloadRenderByIdRequest\x1a\'.renders_master.DownloadRenderByIdReply\"\x00\x30\x01\x12X\n\x0c\x44\x65leteRender\x12#.renders_master.DeleteRenderRequest\x1a!.renders_master.DeleteRenderReply\"\x00\x62\x06proto3')
 
 _builder.BuildMessageAndEnumDescriptors(DESCRIPTOR, globals())
 _builder.BuildTopDescriptorsAndMessages(DESCRIPTOR, 'renders_pb2', globals())
@@ -33,25 +33,25 @@ if _descriptor._USE_C_DESCRIPTORS == False:
   _READYRENDER_PARAMSENTRY._serialized_start=183
   _READYRENDER_PARAMSENTRY._serialized_end=228
   _GETTASKSPROGRESSLISTREQUEST._serialized_start=407
-  _GETTASKSPROGRESSLISTREQUEST._serialized_end=436
-  _GETTASKSPROGRESSLISTREPLY._serialized_start=438
-  _GETTASKSPROGRESSLISTREPLY._serialized_end=521
-  _GETALLREADYRENDERSLISTREQUEST._serialized_start=523
-  _GETALLREADYRENDERSLISTREQUEST._serialized_end=554
-  _GETALLREADYRENDERSLISTREPLY._serialized_start=556
-  _GETALLREADYRENDERSLISTREPLY._serialized_end=631
-  _GETRENDERBYIDREQUEST._serialized_start=633
-  _GETRENDERBYIDREQUEST._serialized_end=674
-  _GETRENDERBYIDREPLY._serialized_start=676
-  _GETRENDERBYIDREPLY._serialized_end=741
-  _DOWNLOADRENDERBYIDREQUEST._serialized_start=743
-  _DOWNLOADRENDERBYIDREQUEST._serialized_end=789
-  _DOWNLOADRENDERBYIDREPLY._serialized_start=791
-  _DOWNLOADRENDERBYIDREPLY._serialized_end=836
-  _DELETERENDERREQUEST._serialized_start=838
-  _DELETERENDERREQUEST._serialized_end=878
-  _DELETERENDERREPLY._serialized_start=880
-  _DELETERENDERREPLY._serialized_end=923
-  _RENDERSMASTER._serialized_start=926
-  _RENDERSMASTER._serialized_end=1470
+  _GETTASKSPROGRESSLISTREQUEST._serialized_end=480
+  _GETTASKSPROGRESSLISTREPLY._serialized_start=482
+  _GETTASKSPROGRESSLISTREPLY._serialized_end=565
+  _GETALLREADYRENDERSLISTREQUEST._serialized_start=567
+  _GETALLREADYRENDERSLISTREQUEST._serialized_end=642
+  _GETALLREADYRENDERSLISTREPLY._serialized_start=644
+  _GETALLREADYRENDERSLISTREPLY._serialized_end=719
+  _GETRENDERBYIDREQUEST._serialized_start=721
+  _GETRENDERBYIDREQUEST._serialized_end=762
+  _GETRENDERBYIDREPLY._serialized_start=764
+  _GETRENDERBYIDREPLY._serialized_end=829
+  _DOWNLOADRENDERBYIDREQUEST._serialized_start=831
+  _DOWNLOADRENDERBYIDREQUEST._serialized_end=877
+  _DOWNLOADRENDERBYIDREPLY._serialized_start=879
+  _DOWNLOADRENDERBYIDREPLY._serialized_end=924
+  _DELETERENDERREQUEST._serialized_start=926
+  _DELETERENDERREQUEST._serialized_end=966
+  _DELETERENDERREPLY._serialized_start=968
+  _DELETERENDERREPLY._serialized_end=1011
+  _RENDERSMASTER._serialized_start=1014
+  _RENDERSMASTER._serialized_end=1558
 # @@protoc_insertion_point(module_scope)

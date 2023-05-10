@@ -13,7 +13,7 @@ _sym_db = _symbol_database.Default()
 
 
 
-DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\rrenders.proto\x12\x0erenders_worker\"\xc2\x01\n\x12RenderTaskProgress\x12\x0c\n\x04name\x18\x01 \x01(\t\x12\x0c\n\x04type\x18\x02 \x01(\t\x12>\n\x06params\x18\x03 \x03(\x0b\x32..renders_worker.RenderTaskProgress.ParamsEntry\x12\x0f\n\x07user_id\x18\x04 \x01(\x05\x12\x10\n\x08progress\x18\x05 \x01(\x02\x1a-\n\x0bParamsEntry\x12\x0b\n\x03key\x18\x01 \x01(\t\x12\r\n\x05value\x18\x02 \x01(\t:\x02\x38\x01\"\xb9\x01\n\nInitRender\x12\x0c\n\x04name\x18\x01 \x01(\t\x12\x0c\n\x04type\x18\x02 \x01(\t\x12\x36\n\x06params\x18\x03 \x03(\x0b\x32&.renders_worker.InitRender.ParamsEntry\x12\x0f\n\x07user_id\x18\x04 \x01(\x05\x12\x17\n\x0fpath_to_renders\x18\x05 \x01(\t\x1a-\n\x0bParamsEntry\x12\x0b\n\x03key\x18\x01 \x01(\t\x12\r\n\x05value\x18\x02 \x01(\t:\x02\x38\x01\"\xc2\x01\n\x15InitRenderWithoutPath\x12\n\n\x02id\x18\x01 \x01(\x05\x12\x0c\n\x04name\x18\x02 \x01(\t\x12\x0c\n\x04type\x18\x03 \x01(\t\x12\x41\n\x06params\x18\x04 \x03(\x0b\x32\x31.renders_worker.InitRenderWithoutPath.ParamsEntry\x12\x0f\n\x07user_id\x18\x05 \x01(\x05\x1a-\n\x0bParamsEntry\x12\x0b\n\x03key\x18\x01 \x01(\t\x12\r\n\x05value\x18\x02 \x01(\t:\x02\x38\x01\"U\n\x1bSetTasksProgressListRequest\x12\x36\n\nnode_tasks\x18\x01 \x03(\x0b\x32\".renders_worker.RenderTaskProgress\"\x1b\n\x19SetTasksProgressListReply\"A\n\x13\x43reateRenderRequest\x12*\n\x06render\x18\x01 \x01(\x0b\x32\x1a.renders_worker.InitRender\"J\n\x11\x43reateRenderReply\x12\x35\n\x06render\x18\x01 \x01(\x0b\x32%.renders_worker.InitRenderWithoutPath2\xdd\x01\n\rRendersWorker\x12r\n\x14SetTasksProgressList\x12+.renders_worker.SetTasksProgressListRequest\x1a).renders_worker.SetTasksProgressListReply\"\x00(\x01\x12X\n\x0c\x43reateRender\x12#.renders_worker.CreateRenderRequest\x1a!.renders_worker.CreateRenderReply\"\x00\x62\x06proto3')
+DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\rrenders.proto\x12\x0erenders_worker\"\xe6\x01\n\x12RenderTaskProgress\x12\x11\n\tnode_name\x18\x01 \x01(\t\x12\x0f\n\x07task_id\x18\x02 \x01(\x05\x12\x0c\n\x04name\x18\x03 \x01(\t\x12\x0c\n\x04type\x18\x04 \x01(\t\x12>\n\x06params\x18\x05 \x03(\x0b\x32..renders_worker.RenderTaskProgress.ParamsEntry\x12\x0f\n\x07user_id\x18\x06 \x01(\x05\x12\x10\n\x08progress\x18\x07 \x01(\x02\x1a-\n\x0bParamsEntry\x12\x0b\n\x03key\x18\x01 \x01(\t\x12\r\n\x05value\x18\x02 \x01(\t:\x02\x38\x01\"\xb9\x01\n\nInitRender\x12\x0c\n\x04name\x18\x01 \x01(\t\x12\x0c\n\x04type\x18\x02 \x01(\t\x12\x36\n\x06params\x18\x03 \x03(\x0b\x32&.renders_worker.InitRender.ParamsEntry\x12\x0f\n\x07user_id\x18\x04 \x01(\x05\x12\x17\n\x0fpath_to_renders\x18\x05 \x01(\t\x1a-\n\x0bParamsEntry\x12\x0b\n\x03key\x18\x01 \x01(\t\x12\r\n\x05value\x18\x02 \x01(\t:\x02\x38\x01\"%\n\x0bStringReply\x12\x16\n\x0estring_message\x18\x01 \x01(\t\"U\n\x1bSetTasksProgressListRequest\x12\x36\n\nnode_tasks\x18\x01 \x03(\x0b\x32\".renders_worker.RenderTaskProgress\"\x1b\n\x19SetTasksProgressListReply\"A\n\x13\x43reateRenderRequest\x12*\n\x06render\x18\x01 \x01(\x0b\x32\x1a.renders_worker.InitRender2\xd7\x01\n\rRendersWorker\x12r\n\x14SetTasksProgressList\x12+.renders_worker.SetTasksProgressListRequest\x1a).renders_worker.SetTasksProgressListReply\"\x00(\x01\x12R\n\x0c\x43reateRender\x12#.renders_worker.CreateRenderRequest\x1a\x1b.renders_worker.StringReply\"\x00\x62\x06proto3')
 
 _builder.BuildMessageAndEnumDescriptors(DESCRIPTOR, globals())
 _builder.BuildTopDescriptorsAndMessages(DESCRIPTOR, 'renders_pb2', globals())
@@ -24,28 +24,22 @@ if _descriptor._USE_C_DESCRIPTORS == False:
   _RENDERTASKPROGRESS_PARAMSENTRY._serialized_options = b'8\001'
   _INITRENDER_PARAMSENTRY._options = None
   _INITRENDER_PARAMSENTRY._serialized_options = b'8\001'
-  _INITRENDERWITHOUTPATH_PARAMSENTRY._options = None
-  _INITRENDERWITHOUTPATH_PARAMSENTRY._serialized_options = b'8\001'
   _RENDERTASKPROGRESS._serialized_start=34
-  _RENDERTASKPROGRESS._serialized_end=228
-  _RENDERTASKPROGRESS_PARAMSENTRY._serialized_start=183
-  _RENDERTASKPROGRESS_PARAMSENTRY._serialized_end=228
-  _INITRENDER._serialized_start=231
-  _INITRENDER._serialized_end=416
-  _INITRENDER_PARAMSENTRY._serialized_start=183
-  _INITRENDER_PARAMSENTRY._serialized_end=228
-  _INITRENDERWITHOUTPATH._serialized_start=419
-  _INITRENDERWITHOUTPATH._serialized_end=613
-  _INITRENDERWITHOUTPATH_PARAMSENTRY._serialized_start=183
-  _INITRENDERWITHOUTPATH_PARAMSENTRY._serialized_end=228
-  _SETTASKSPROGRESSLISTREQUEST._serialized_start=615
-  _SETTASKSPROGRESSLISTREQUEST._serialized_end=700
-  _SETTASKSPROGRESSLISTREPLY._serialized_start=702
-  _SETTASKSPROGRESSLISTREPLY._serialized_end=729
-  _CREATERENDERREQUEST._serialized_start=731
-  _CREATERENDERREQUEST._serialized_end=796
-  _CREATERENDERREPLY._serialized_start=798
-  _CREATERENDERREPLY._serialized_end=872
-  _RENDERSWORKER._serialized_start=875
-  _RENDERSWORKER._serialized_end=1096
+  _RENDERTASKPROGRESS._serialized_end=264
+  _RENDERTASKPROGRESS_PARAMSENTRY._serialized_start=219
+  _RENDERTASKPROGRESS_PARAMSENTRY._serialized_end=264
+  _INITRENDER._serialized_start=267
+  _INITRENDER._serialized_end=452
+  _INITRENDER_PARAMSENTRY._serialized_start=219
+  _INITRENDER_PARAMSENTRY._serialized_end=264
+  _STRINGREPLY._serialized_start=454
+  _STRINGREPLY._serialized_end=491
+  _SETTASKSPROGRESSLISTREQUEST._serialized_start=493
+  _SETTASKSPROGRESSLISTREQUEST._serialized_end=578
+  _SETTASKSPROGRESSLISTREPLY._serialized_start=580
+  _SETTASKSPROGRESSLISTREPLY._serialized_end=607
+  _CREATERENDERREQUEST._serialized_start=609
+  _CREATERENDERREQUEST._serialized_end=674
+  _RENDERSWORKER._serialized_start=677
+  _RENDERSWORKER._serialized_end=892
 # @@protoc_insertion_point(module_scope)

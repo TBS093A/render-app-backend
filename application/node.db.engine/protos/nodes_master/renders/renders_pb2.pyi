@@ -36,8 +36,12 @@ class GetAllReadyRendersListReply(_message.Message):
     def __init__(self, renders: _Optional[_Iterable[_Union[ReadyRender, _Mapping]]] = ...) -> None: ...
 
 class GetAllReadyRendersListRequest(_message.Message):
-    __slots__ = []
-    def __init__(self) -> None: ...
+    __slots__ = ["elements_per_page", "user_id"]
+    ELEMENTS_PER_PAGE_FIELD_NUMBER: _ClassVar[int]
+    USER_ID_FIELD_NUMBER: _ClassVar[int]
+    elements_per_page: int
+    user_id: int
+    def __init__(self, elements_per_page: _Optional[int] = ..., user_id: _Optional[int] = ...) -> None: ...
 
 class GetRenderByIdReply(_message.Message):
     __slots__ = ["render"]
@@ -58,8 +62,12 @@ class GetTasksProgressListReply(_message.Message):
     def __init__(self, node_tasks: _Optional[_Iterable[_Union[RenderTaskProgress, _Mapping]]] = ...) -> None: ...
 
 class GetTasksProgressListRequest(_message.Message):
-    __slots__ = []
-    def __init__(self) -> None: ...
+    __slots__ = ["elements_per_page", "user_id"]
+    ELEMENTS_PER_PAGE_FIELD_NUMBER: _ClassVar[int]
+    USER_ID_FIELD_NUMBER: _ClassVar[int]
+    elements_per_page: int
+    user_id: int
+    def __init__(self, elements_per_page: _Optional[int] = ..., user_id: _Optional[int] = ...) -> None: ...
 
 class ReadyRender(_message.Message):
     __slots__ = ["id", "name", "params", "type", "user_id"]
