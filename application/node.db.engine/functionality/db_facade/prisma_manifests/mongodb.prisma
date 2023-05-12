@@ -1,0 +1,60 @@
+datasource db {
+    provider = "mongodb"
+    url      = env("MONGODB_URL")
+    schemas  = ["storage", "async_tasks"]
+}
+
+generator client {
+    provider             = "prisma-client-py"
+    recursive_type_depth = 2
+}
+
+//
+// all of them collections below (Model & Render & RenderTask) will be sharded 
+//
+
+
+model Model {
+    id        String @id @default(auto()) @map("_id") @db.ObjectId
+    name      String
+    extension String
+    path      String
+
+    @@schema("storage")
+}
+
+type RenderParams {
+    param_key_000 String?
+    param_key_001 String?
+    param_key_00n String?
+}
+
+type RenderParam {
+
+}
+
+model Render {
+    id      String @id @default(auto()) @map("_id") @db.ObjectId
+    user_id Int
+    name    String
+    type    String
+    path    String
+    params  RenderParams[]
+    model   Model // it's not a relation, model will be duplicated for redundation (0NF is supported in mongo)
+
+   @@schema("storage")
+}
+
+model RenderTask {
+    id       String @id @default(auto()) @map("_id") @db.ObjectId
+    user_id  Int
+    name     String
+    type     String
+    path     String
+    progress Float
+    params   RenderParams[]
+    model    Model // --"--
+
+    @@schema("async_tasks")
+}
+

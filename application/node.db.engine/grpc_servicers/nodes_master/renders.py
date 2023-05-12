@@ -33,11 +33,38 @@ class RendersMasterServicer(
             yield renders_pb2.RenderTaskProgress(
                 name='',
                 type='',
+                init_at="",
                 params={
                     'param1': 'value'
                 },
                 user_id=0,
-                progress=23.98
+                finished=True,
+                progression=[
+                    { 
+                        "description": {
+                            "at_time": "",
+                            "error": None,
+                            "warning": None,
+                        }, 
+                        "percent": 0.0 
+                    },
+                    { 
+                        "description": {
+                            "at_time": "",
+                            "error": None,
+                            "warning": None,
+                        }, 
+                        "percent": 10.0 
+                    },
+                    { 
+                        "description": {
+                            "at_time": "",
+                            "error": "no enough space on volume",
+                            "warning": None,
+                        }, 
+                        "percent": 20.0 
+                    },
+                ]
             )
 
     def GetAllReadyRendersList(self, request, context):

@@ -12,7 +12,7 @@ pip3 install protobuf==4.23.0
 
 # database packages
 
-pip3 install pymongo==4.3.3
+pip3 install prisma==0.8.2
 
 # misc packages
 

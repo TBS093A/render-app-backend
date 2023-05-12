@@ -16,13 +16,19 @@ service RendersMaster {
 
 }
 
+// sub-type of RenderTaskProgress
+message Progression {
+    string description = 1;
+    float percent = 2;
+}
+
 // render tasks monitoring - Db Engine Node -> Master Node
 message RenderTaskProgress {
     string name = 1;
     string type = 2;
     map<string, string> params = 3;
     int32 user_id = 4;
-    float progress = 5;  
+    repeated Progression progression = 5
 }
 
 // ready render management - Db Engine Node -> Master Node

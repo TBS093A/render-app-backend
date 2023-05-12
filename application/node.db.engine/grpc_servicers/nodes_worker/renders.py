@@ -26,9 +26,11 @@ class RendersWorkerServicer(
                 request.node_name and 
                 request.name and 
                 request.type and
+                request.init_at and
                 request.params and
                 request.user_id and
-                request.progress
+                request.finished and
+                request.progression
             ):
                 # save task progress to db
                 pass

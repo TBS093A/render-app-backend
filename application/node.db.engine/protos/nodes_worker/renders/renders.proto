@@ -7,8 +7,14 @@ service RendersWorker {
     rpc SetTasksProgressList(stream SetTasksProgressListRequest) returns (SetTasksProgressListReply) {}
     
     // request-response for new renders creation
-    rpc CreateRender(CreateRenderRequest) returns (StringReply) {}
+    rpc CreateRender(CreateRenderRequest) returns (CreateRenderReply) {}
 
+}
+
+// sub-type of RenderTaskProgress
+message Progression {
+    map<string, string> description = 1;
+    float percent = 2;
 }
 
 // render tasks monitoring - Worker Node -> Db Engine Node
@@ -17,9 +23,10 @@ message RenderTaskProgress {
     int32 task_id = 2;
     string name = 3;
     string type = 4;
-    map<string, string> params = 5;
-    int32 user_id = 6;
-    float progress = 7;  
+    string init_at = 5;
+    map<string, string> params = 6;
+    int32 user_id = 7;
+    repeated Progression progression = 8;  
 }
 
 // render initialization - Worker Node -> Db Engine Node
@@ -45,9 +52,15 @@ message SetTasksProgressListRequest {
     repeated RenderTaskProgress node_tasks = 1;
 }
 
-message SetTasksProgressListReply {}
+message SetTasksProgressListReply {
+    string id;
+}
 
 
 message CreateRenderRequest {
     InitRender render = 1;
+}
+
+message CreateRenderReply {
+    
 }

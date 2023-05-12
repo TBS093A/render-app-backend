@@ -2,6 +2,7 @@ from concurrent import futures
 import logging
 
 import grpc
+from prisma import Prisma
 
 from grpc_servicers.nodes_master import (
     metrics as metrics_master,
@@ -38,6 +39,7 @@ class Server:
         self.__map_greeter_servicers(
             grpc_servicers=grpc_servicers
         )
+        self.db = self.__register_db_client_instance()
         self.__run_server()
 
     def __map_greeter_servicers(self, grpc_servicers: list):
@@ -48,10 +50,18 @@ class Server:
                 self.server
             )
     
+    def __register_db_client_instance(self) -> Prisma:
+        """
+            source: https://prisma-client-py.readthedocs.io/en/stable/reference/model-actions/
+        """
+        return Prisma(
+            auto_register=True
+        )
+    
     def __run_server_insecure(self):
         self.server.add_insecure_port(
             f'[::]:{ self.insecure_shared_port }'
-        )
+        ) 
         self.server.start()
         self.server.wait_for_termination()
 
