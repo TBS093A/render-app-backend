@@ -1,8 +1,8 @@
 # static files
 static/
-
 __pycache__/
 database/
+.tox/
 
 # blender files
 # *.blend

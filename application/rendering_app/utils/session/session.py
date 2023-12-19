@@ -4,19 +4,15 @@ import json
 
 
 class Session:
-
-	def verify(token: str) -> True:
-		try:
-			response = {
-				"status": 200,
-				"info": "Session Verified"
-			}
-            if response["status"] != 200:
+    def verify(token: str) -> True:
+        try:
+            response = {"status": 200, "info": "Session Verified"}
+            if int(response["status"]) != 200:
                 raise Exception(response["info"])
             else:
                 return True
-		except Exception as error:
-			raise error
+        except Exception as error:
+            raise error
 
     def get_user_data(token: str) -> dict:
         try:
