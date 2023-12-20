@@ -1,147 +1,60 @@
 from fastapi import FastAPI
 
-from utils.session.session import Session
+from utils.api.render import (
+    RenderTaskSerializer,
+    RenderingMaterialResponseSerializer,
+    FileRenderingMaterialResponseSerializer,
+
+    InitRenderingTask,
+    GetRenderingMaterialsList,
+    DownloadRenderingMaterialsById,
+    DeleteRenderingMaterialsById,
+)
+from utils.api.model import (
+    ModelInSerializer,
+    ModelResponseSerializer,
+    FileModelResponseSerializer,
+
+    GetRenderingModelsList,
+    DownloadRenderingModelById,
+    UploadRenderingModel,
+    UploadUpdateRenderingModelById,
+    DeleteRenderingModelById,
+)
+
 from utils.exceptions.response_process_exception import ResponseProcessValiation
 
 
 app = FastAPI()
 
 
-class AbstractProcess:
+# Renders
 
-    operation_name: str = ""
-
-    def __init__(self, token: str):
-        self.user_metadata: dict[str, str] = Session.get_user_data(token)
-
-    def invoke(self, *args, **kwargs) -> str:
-        pass
-
-
-class InitRenderingTask(AbstractProcess):
-
-    operation_name: str = "Init Rendering Task"
-
-    def invoke(self, model_id: int, **kwargs) -> None:
-        return None
-
-
-class GetRenderingMaterialsList(AbstractProcess):
-
-    operation_name: str = "Get Rendering Materials List"
-
-    def invoke(self, model_id: int, **kwargs) -> str:
-        return {
-            "renders": [
-                {
-                    "id": 0,
-                    "model_id": 0,
-                    "user_id": 0,
-                    "name": "Material 1",
-                    "parameters": {},
-                },
-                {
-                    "id": 1,
-                    "model_id": 0,
-                    "user_id": 0,
-                    "name": "Material 2",
-                    "parameters": {},
-                },
-            ]
-        }
-
-
-class DownloadRenderingMaterialsById(AbstractProcess):
-
-    operation_name: str = "Download Rendering Materials By Id"
-
-    def invoke(self, render_id: int, **kwargs) -> str:
-        return {"file": "renders.zip"}
-
-
-class DeleteRenderingMaterialsById(AbstractProcess):
-
-    operation_name: str = "Delete Rendering Material By Id"
-
-    def invoke(self, render_id: int) -> str:
-        return None
-
-
-class GetRenderingModelsList(AbstractProcess):
-
-    operation_name: str = "Get Rendering Models List"
-
-    def invoke(self, **kwargs) -> str:
-        return {
-            "models": [
-                {
-                    "id": 0,
-                    "user_id": 0,
-                    "name": "Model 1",
-                    "file": "model1.blend",
-                },
-                {
-                    "id": 1,
-                    "user_id": 0,
-                    "name": "Model 2",
-                    "file": "model2.blend",
-                },
-            ]
-        }
-
-
-class DownloadRenderingModelById(AbstractProcess):
-
-    operation_name: str = "Download Rendering Model By Id"
-
-    def invoke(self, model_id: int, **kwargs) -> str:
-        return {"file": "model.blend"}
-
-
-class UploadRenderingModel(AbstractProcess):
-
-    operation_name: str = "Upload New Rendering Model"
-
-    def invoke(self, model_file: str) -> str:
-        return None
-
-
-class UploadUpdateRenderingModelById(AbstractProcess):
-
-    operation_name: str = "Upload Update Rendering Model"
-
-    def invoke(self, model_id: str, model_file: str) -> str:
-        return None
-
-
-class DeleteRenderingModelById(AbstractProcess):
-
-    operation_name: str = "Delete Rendering Model"
-
-    def invoke(self, model_id: str) -> str:
-        return None
-
-
-@app.post("/render/")
-async def root(token: str, model_id: int, **kwargs):
+@app.post(
+    "/render/{token}/",
+)
+async def init_rendering_task(token: str, item: RenderTaskSerializer) -> RenderingMaterialResponseSerializer:
     return ResponseProcessValiation.invoke(
         token,
         InitRenderingTask,
-        (model_id,),
-        **kwargs,
+        (item,),
     )
 
 
-@app.get("/render/")
-async def root(token: str):
+@app.get(
+    "/render/{token}/",
+)
+async def get_renderring_materials_list(token: str) -> list[RenderingMaterialResponseSerializer]:
     return ResponseProcessValiation.invoke(
         token,
         GetRenderingMaterialsList,
     )
 
 
-@app.get("/render/{render_id}/")
-async def root(token: str, render_id: int):
+@app.get(
+    "/render/{token}/{render_id}/",
+)
+async def download_rendering_materials_by_id(token: str, render_id: int) -> FileRenderingMaterialResponseSerializer:
     return ResponseProcessValiation.invoke(
         token,
         DownloadRenderingMaterialsById,
@@ -149,16 +62,33 @@ async def root(token: str, render_id: int):
     )
 
 
-@app.get("/model/")
-async def root(token: str):
+@app.get(
+    "/render/{token}/{render_id}/",
+)
+async def delete_rendering_materials_by_id(token: str, render_id: int) -> RenderingMaterialResponseSerializer:
+    return ResponseProcessValiation.invoke(
+        token,
+        DeleteRenderingMaterialsById,
+        (render_id,),
+    )
+
+
+# Models
+
+@app.get(
+    "/model/{token}/",
+)
+async def get_rendering_model_list(token: str) -> list[ModelResponseSerializer]:
     return ResponseProcessValiation.invoke(
         token,
         GetRenderingModelsList,
     )
 
 
-@app.get("/model/{model_id}/")
-async def root(token: str, model_id: int):
+@app.get(
+    "/model/{token}/{model_id}/",
+)
+async def download_rendering_model_by_id(token: str, model_id: int) -> FileModelResponseSerializer:
     return ResponseProcessValiation.invoke(
         token,
         DownloadRenderingModelById,
@@ -166,26 +96,32 @@ async def root(token: str, model_id: int):
     )
 
 
-@app.post("/model/")
-async def root(token: str, model_file: str):
+@app.post(
+    "/model/{token}/",
+)
+async def upload_rendering_model(token: str, item: ModelInSerializer) -> ModelResponseSerializer:
     return ResponseProcessValiation.invoke(
         token,
         UploadRenderingModel,
-        (model_file,),
+        (item,),
     )
 
 
-@app.put("/model/{model_id}/")
-async def root(token: str, model_id: int, model_file: str):
+@app.put(
+    "/model/{token}/{model_id}/",
+)
+async def upload_update_rendering_model_by_id(token: str, model_id: int, item: ModelInSerializer) -> ModelResponseSerializer:
     return ResponseProcessValiation.invoke(
         token,
         UploadUpdateRenderingModelById,
-        (model_file,),
+        (model_id, item,),
     )
 
 
-@app.delete("/model/{model_id}/")
-async def root(token: str, model_id: id):
+@app.delete(
+    "/model/{token}/{model_id}/",
+)
+async def delete_rendering_model_by_id(token: str, model_id: int) -> ModelResponseSerializer:
     return ResponseProcessValiation.invoke(
         token,
         DeleteRenderingModelById,
