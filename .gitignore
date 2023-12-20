@@ -2,7 +2,11 @@
 static/
 __pycache__/
 database/
+
+# tox
+
 .tox/
+api.egg-info/
 
 # blender files
 # *.blend
