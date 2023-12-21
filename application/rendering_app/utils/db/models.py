@@ -1,6 +1,7 @@
 import os
 from peewee import *
 
+
 db = = PostgresqlDatabase(
     'x-gpu-render-db',
     user=os.environ.get('POSTGRES_USERNAME'),
@@ -10,7 +11,9 @@ db = = PostgresqlDatabase(
 )
 
 
-class Model(Model):
+
+
+class Model3D(Model):
     name = CharField()
     user_id = IntegerField()
 
