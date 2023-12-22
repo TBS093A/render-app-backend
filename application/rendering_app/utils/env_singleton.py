@@ -2,19 +2,20 @@ import os
 
 
 class EnvSingleton:
-    def __init__(self):
-        self.jenkins_url = os.environ["JENKINS_URL"]
-        self.jenkins_user = os.environ["JENKINS_USER"]
-        self.jenkins_token = os.environ["JENKINS_TOKEN"]
 
-    def get_jenkins_url(self):
-        return self.jenkins_url
+    jenkins_url = os.environ["JENKINS_URL"]
+    jenkins_user = os.environ["JENKINS_USER"]
+    jenkins_token = os.environ["JENKINS_TOKEN"]
 
-    def get_jenkins_user(self):
-        return self.jenkins_user
+    base_static_dir = os.path.dirname(os.path.abspath(__file__)).replace(f"utils/{__file__}", "app.static")
 
-    def get_jenkins_token(self):
-        return self.jenkins_token
+    minio_url = os.environ["MINIO_URL"]
+    minio_access_key = os.environ["MINIO_ACCESS_KEY"]
+    minio_secret_key = os.environ["MINIO_SECRET_KEY"]
+    minio_secure = os.environ["MINIO_SECURE"]
 
-
-env_singleton = EnvSingleton()
+    postgres_host = os.environ["POSTGRES_HOST"]
+    postgres_port = os.environ["POSTGRES_PORT"]
+    postgres_user = os.environ["POSTGRES_USER"]
+    postgres_password = os.environ["POSTGRES_PASSWORD"]
+    postgres_db = os.environ["POSTGRES_DATABASE"]

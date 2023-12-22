@@ -1,16 +1,7 @@
 import os
 from peewee import *
 
-
-db = = PostgresqlDatabase(
-    'x-gpu-render-db',
-    user=os.environ.get('POSTGRES_USERNAME'),
-    password=os.environ.get('POSTGRES_PASSWORD'),
-    host=os.environ.get('POSTGRES_HOST'),
-    port=os.environ.get('POSTGRES_PORT')
-)
-
-
+from utils.env_singleton import EnvSingleton
 
 
 class Model3D(Model):
@@ -42,3 +33,49 @@ class Render(Model):
 
     class Meta:
         database = db
+
+
+class DatabaseORMConnection:
+
+    __tables = [Model3D, Render]
+
+    def __init__(self):
+        self.db = None
+
+    def connect(self):
+        try:
+            self.db = PostgresqlDatabase(
+                EnvSingleton.postgres_db,
+                user=EnvSingleton.postgres_user,
+                password=EnvSingleton.postgres_password,
+                host=EnvSingleton.postgres_host,
+                port=EnvSingleton.postgres_port,
+            )
+            self.db.connect()
+            self.db.create_tables(
+                self.__tables,
+                safe=True,
+            )
+        except OperationalError as error:
+            raise DatabaseException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                type="Database: Connection Error",
+                error=error,
+            )
+
+    def disconnect(self):
+        try:
+            self.db.close()
+        except OperationalError as error:
+            raise DatabaseException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                type="Database: Disconnection Error",
+                error=error,
+            )
+
+    def __enter__(self):
+        self.connect()
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        self.disconnect()
