@@ -11,8 +11,8 @@ class ExceptionResponse:
             status_code = status_code,
             content = {
                 "status": status_code,
-                "error": str(error),
-                "traceback": str(error.with_traceback()),
+                "error": error.__class__.__name__,
+                "traceback": str(error),
             }
         )
 
@@ -37,7 +37,8 @@ class ResponseProcessValiation:
             if Session.verify(token):
                 class_instance = class_func(token)
                 operation_result = class_instance.invoke(
-                    *func_args, **func_kwargs
+                    func_args,
+                    **func_kwargs
                 )
                 return JSONResponse(
                     status_code = status.HTTP_200_OK,

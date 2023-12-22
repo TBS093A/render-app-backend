@@ -8,6 +8,10 @@ database/
 .tox/
 api.egg-info/
 
+# docker
+
+volume/
+
 # blender files
 # *.blend
 # *.blend1

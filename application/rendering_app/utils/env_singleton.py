@@ -3,19 +3,19 @@ import os
 
 class EnvSingleton:
 
-    jenkins_url = os.environ["JENKINS_URL"]
-    jenkins_user = os.environ["JENKINS_USER"]
-    jenkins_token = os.environ["JENKINS_TOKEN"]
+    jenkins_url = os.environ.get("JENKINS_URL", default="")
+    jenkins_user = os.environ.get("JENKINS_USER", default="")
+    jenkins_token = os.environ.get("JENKINS_TOKEN", default="")
 
     base_static_dir = os.path.dirname(os.path.abspath(__file__)).replace(f"utils/{__file__}", "app.static")
 
-    minio_url = os.environ["MINIO_URL"]
-    minio_access_key = os.environ["MINIO_ACCESS_KEY"]
-    minio_secret_key = os.environ["MINIO_SECRET_KEY"]
-    minio_secure = os.environ["MINIO_SECURE"]
+    minio_url = os.environ.get("MINIO_URL", default="")
+    minio_access_key = os.environ.get("MINIO_ACCESS_KEY", default="")
+    minio_secret_key = os.environ.get("MINIO_SECRET_KEY", default="")
+    minio_secure = os.environ.get("MINIO_SECURE", default=False)
 
-    postgres_host = os.environ["POSTGRES_HOST"]
-    postgres_port = os.environ["POSTGRES_PORT"]
-    postgres_user = os.environ["POSTGRES_USER"]
-    postgres_password = os.environ["POSTGRES_PASSWORD"]
-    postgres_db = os.environ["POSTGRES_DATABASE"]
+    postgres_host = os.environ.get("POSTGRES_HOST", default="0.0.0.0")
+    postgres_port = os.environ.get("POSTGRES_PORT", default="5432")
+    postgres_user = os.environ.get("POSTGRES_USER", default="root")
+    postgres_password = os.environ.get("POSTGRES_PASSWORD", default="root")
+    postgres_db = os.environ.get("POSTGRES_DATABASE", default="xgputest")

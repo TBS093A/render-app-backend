@@ -227,14 +227,15 @@ class AbstractFileCRUD:
 
 class AbstractFileMinioCRUD:
 
-    minio_client = Minio(
-        EnvSingleton.minio_url,
-        access_key=EnvSingleton.minio_access_key,
-        secret_key=EnvSingleton.minio_secret_key,
-        secure=EvnSingleton.minio_secure
-    )
-
     bucket_name = ''
+
+    def __init__(self, minio_client):
+        self.minio_client = Minio(
+            EnvSingleton.minio_url,
+            access_key=EnvSingleton.minio_access_key,
+            secret_key=EnvSingleton.minio_secret_key,
+            secure=EnvSingleton.minio_secure
+        )
 
     @classmethod
     def upload_file(cls, user_id, item_id, file_name, file_content):

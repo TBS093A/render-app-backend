@@ -1,21 +1,37 @@
 import os
 from peewee import *
+from playhouse.postgres_ext import JSONField
 
+from fastapi import status
+from utils.exceptions.exceptions import DatabaseException
 from utils.env_singleton import EnvSingleton
 
 
-class Model3D(Model):
-    name = CharField()
-    user_id = IntegerField()
+def create_client():
+    return PostgresqlDatabase(
+        EnvSingleton.postgres_db,
+        user=EnvSingleton.postgres_user,
+        password=EnvSingleton.postgres_password,
+        host=EnvSingleton.postgres_host,
+        port=EnvSingleton.postgres_port,
+    )
+
+
+class BaseModel(Model):
+    id = PrimaryKeyField()
 
     class Meta:
-        database = db
+        database = create_client()
 
-
-class Render(Model):
+class Model3D(BaseModel):
     name = CharField()
     user_id = IntegerField()
-    model_id = IntegerField()
+
+
+class Render(BaseModel):
+    name = CharField()
+    user_id = IntegerField()
+    model = ForeignKeyField(Model3D, backref="renders")
     parameters = JSONField(
         default = {
             "user_id": 0,
@@ -31,9 +47,6 @@ class Render(Model):
         }
     )
 
-    class Meta:
-        database = db
-
 
 class DatabaseORMConnection:
 
@@ -42,21 +55,17 @@ class DatabaseORMConnection:
     def __init__(self):
         self.db = None
 
-    def connect(self):
+    def connect(self, safe=False):
         try:
-            self.db = PostgresqlDatabase(
-                EnvSingleton.postgres_db,
-                user=EnvSingleton.postgres_user,
-                password=EnvSingleton.postgres_password,
-                host=EnvSingleton.postgres_host,
-                port=EnvSingleton.postgres_port,
-            )
+            self.db = create_client()
             self.db.connect()
+            if not safe:
+                self.db.drop_tables(self.__tables)
             self.db.create_tables(
                 self.__tables,
-                safe=True,
+                safe=safe,
             )
-        except OperationalError as error:
+        except Exception as error:
             raise DatabaseException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 type="Database: Connection Error",
@@ -66,7 +75,7 @@ class DatabaseORMConnection:
     def disconnect(self):
         try:
             self.db.close()
-        except OperationalError as error:
+        except Exception as error:
             raise DatabaseException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 type="Database: Disconnection Error",

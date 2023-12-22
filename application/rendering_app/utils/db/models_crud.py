@@ -1,5 +1,5 @@
-from abstract_crud import AbstractCRUD, AbstractFileCRUD, AbstractFileMinioCRUD
-from models import Model3D, Render
+from .abstract_crud import AbstractCRUD, AbstractFileCRUD, AbstractFileMinioCRUD
+from .models import Model3D, Render
 
 
 class Model3DCRUD(AbstractCRUD):
