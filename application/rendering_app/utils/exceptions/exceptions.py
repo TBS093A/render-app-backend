@@ -11,6 +11,11 @@ class AbstractException(Exception):
 class DatabaseException(AbstractException):
     pass
 
+# File System
+
+class FileSystemException(AbstractException):
+    pass
+
 # Session
 
 class SessionException(AbstractException):
