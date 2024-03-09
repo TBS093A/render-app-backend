@@ -3,8 +3,10 @@ import os
 
 class EnvSingleton:
 
-    jenkins_url = os.environ.get("JENKINS_URL", default="")
-    jenkins_user = os.environ.get("JENKINS_USER", default="")
+    backend_url = os.environ.get("USED_ADDRESS", default="https://x-gpu.com")
+
+    jenkins_url = os.environ.get("JENKINS_URL", default="https://jenkins.00x097..com")
+    jenkins_user = os.environ.get("JENKINS_USER", default="tbs093a")
     jenkins_universal_distro_gpu_pipeline_token = os.environ.get("JENKINS_UNIVERSAL_DISTRO_GPU_PIPELINE_TOKEN", default="")
     jenkins_k8s_pod_cpu_pipeline_token = os.environ.get("JENKINS_K8S_POD_CPU_PIPELINE_TOKEN", default="")
 
