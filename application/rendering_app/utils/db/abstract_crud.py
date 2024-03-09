@@ -26,9 +26,15 @@ class AbstractCRUD:
     def read_all_by_user_id(cls, user_id, page_number=1, records_per_page=10):
         with DatabaseORMConnection() as db_orm_connection:
             skip = (page_number - 1) * records_per_page
-            query = cls.model.select().where(cls.model.user_id == user_id).paginate(page_number, records_per_page)
+            query = (
+                cls.model.select()
+                .where(cls.model.user_id == user_id)
+                .paginate(page_number, records_per_page)
+            )
             records = list(query)
-            total_count = cls.model.select().where(cls.model.user_id == user_id).count()
+            total_count = (
+                cls.model.select().where(cls.model.user_id == user_id).count()
+            )
             return records, total_count
 
     @classmethod
@@ -88,19 +94,24 @@ class AbstractFileCRUD:
 
     __absolute_dir = EnvSingleton.base_static_dir
 
-    base_directory = ''
+    base_directory = ""
 
     @classmethod
     def create_directory(cls, user_id, item_id):
         try:
-            directory_path = os.path.join(cls.__absolute_dir, cls.base_directory, str(user_id), str(item_id))
+            directory_path = os.path.join(
+                cls.__absolute_dir,
+                cls.base_directory,
+                str(user_id),
+                str(item_id),
+            )
             os.makedirs(directory_path, exist_ok=True)
             return directory_path
         except Exception as error:
             raise FileSystemException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 type="Create Directory: Error At Creating Directory",
-                error=error
+                error=error,
             )
 
     @classmethod
@@ -108,7 +119,7 @@ class AbstractFileCRUD:
         try:
             directory_path = cls.create_directory(user_id, item_id)
             file_path = os.path.join(directory_path, file_name)
-            with open(file_path, 'wb') as file:
+            with open(file_path, "wb") as file:
                 file.write(file_content)
             return file_path
         except FileSystemException as error:
@@ -123,9 +134,15 @@ class AbstractFileCRUD:
     @classmethod
     def download_file(cls, user_id, item_id, file_name):
         try:
-            file_path = os.path.join(cls.__absolute_dir, cls.base_directory, str(user_id), str(item_id), file_name)
+            file_path = os.path.join(
+                cls.__absolute_dir,
+                cls.base_directory,
+                str(user_id),
+                str(item_id),
+                file_name,
+            )
             if os.path.exists(file_path):
-                return open(file_path, 'rb')
+                return open(file_path, "rb")
             else:
                 raise FileSystemException(
                     status_code=status.HTTP_404_NOT_FOUND,
@@ -144,22 +161,29 @@ class AbstractFileCRUD:
     @classmethod
     def download_directory_as_zip(cls, user_id, item_id):
         try:
-            directory_path = os.path.join(cls.__absolute_dir, cls.base_directory, str(user_id), str(item_id))
+            directory_path = os.path.join(
+                cls.__absolute_dir,
+                cls.base_directory,
+                str(user_id),
+                str(item_id),
+            )
             if os.path.exists(directory_path):
-                zip_path = os.path.join(directory_path, f"{cls.base_directory}.zip")
+                zip_path = os.path.join(
+                    directory_path, f"{cls.base_directory}.zip"
+                )
                 if os.path.exists(zip_path):
                     os.remove(zip_path)
-                with zipfile.ZipFile(zip_path, 'w') as zipf:
+                with zipfile.ZipFile(zip_path, "w") as zipf:
                     for root, dirs, files in os.walk(directory_path):
                         for file in files:
                             zipf.write(
                                 os.path.join(root, file),
                                 os.path.relpath(
                                     os.path.join(root, file),
-                                    os.path.join(directory_path, '..'),
-                                )
+                                    os.path.join(directory_path, ".."),
+                                ),
                             )
-                return open(zip_path, 'rb')
+                return open(zip_path, "rb")
             else:
                 raise FileSystemException(
                     status_code=status.HTTP_404_NOT_FOUND,
@@ -175,14 +199,27 @@ class AbstractFileCRUD:
                 error=error,
             )
 
-
     @classmethod
-    def update_file(cls, user_id, item_id, old_file_name, new_file_name, new_content):
+    def update_file(
+        cls, user_id, item_id, old_file_name, new_file_name, new_content
+    ):
         try:
-            old_file_path = os.path.join(cls.__absolute_dir, cls.base_directory, str(user_id), str(item_id), old_file_name)
-            new_file_path = os.path.join(cls.__absolute_dir, cls.base_directory, str(user_id), str(item_id), new_file_name)
+            old_file_path = os.path.join(
+                cls.__absolute_dir,
+                cls.base_directory,
+                str(user_id),
+                str(item_id),
+                old_file_name,
+            )
+            new_file_path = os.path.join(
+                cls.__absolute_dir,
+                cls.base_directory,
+                str(user_id),
+                str(item_id),
+                new_file_name,
+            )
             if os.path.exists(old_file_path):
-                with open(old_file_path, 'wb') as file:
+                with open(old_file_path, "wb") as file:
                     file.write(new_content)
                 os.rename(old_file_path, new_file_path)
                 return True
@@ -201,11 +238,15 @@ class AbstractFileCRUD:
                 error=error,
             )
 
-
     @classmethod
     def delete_file(cls, user_id, item_id):
         try:
-            file_path = os.path.join(cls.__absolute_dir, cls.base_directory, str(user_id), str(item_id))
+            file_path = os.path.join(
+                cls.__absolute_dir,
+                cls.base_directory,
+                str(user_id),
+                str(item_id),
+            )
             if os.path.exists(file_path):
                 os.remove(file_path)
                 return True
@@ -227,14 +268,14 @@ class AbstractFileCRUD:
 
 class AbstractFileMinioCRUD:
 
-    bucket_name = ''
+    bucket_name = ""
 
     def __init__(self, minio_client):
         self.minio_client = Minio(
             EnvSingleton.minio_url,
             access_key=EnvSingleton.minio_access_key,
             secret_key=EnvSingleton.minio_secret_key,
-            secure=EnvSingleton.minio_secure
+            secure=EnvSingleton.minio_secure,
         )
 
     @classmethod
@@ -245,7 +286,7 @@ class AbstractFileMinioCRUD:
                 cls.bucket_name,
                 object_name,
                 file_content,
-                length=len(file_content)
+                length=len(file_content),
             )
             return object_name
         except S3Error as error:
@@ -258,10 +299,7 @@ class AbstractFileMinioCRUD:
     @classmethod
     def download_file(cls, object_name):
         try:
-            return cls.minio_client.get_object(
-                cls.bucket_name,
-                object_name
-            )
+            return cls.minio_client.get_object(cls.bucket_name, object_name)
         except S3Error as error:
             raise FileSystemException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -272,10 +310,7 @@ class AbstractFileMinioCRUD:
     @classmethod
     def delete_file(cls, object_name):
         try:
-            cls.minio_client.remove_object(
-                cls.bucket_name,
-                object_name
-            )
+            cls.minio_client.remove_object(cls.bucket_name, object_name)
             return True
         except S3Error as error:
             raise FileSystemException(
@@ -283,4 +318,3 @@ class AbstractFileMinioCRUD:
                 type="Delete File: Error At Deleting Data",
                 error=error,
             )
-

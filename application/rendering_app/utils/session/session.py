@@ -12,17 +12,17 @@ class Session:
             response = {"status": 200, "info": "Session Verified"}
             if int(response["status"]) != 200:
                 raise SessionException(
-                    status_code = response["status"],
-                    type = response["error"],
-                    error = Exception(response["error"]),
+                    status_code=response["status"],
+                    type=response["error"],
+                    error=Exception(response["error"]),
                 )
             else:
                 return True
         except Exception as error:
             raise SessionException(
-                status_code = status.HTTP_401_UNAUTHORIZED,
-                type = "Unauthorized Token",
-                error = error,
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                type="Unauthorized Token",
+                error=error,
             )
 
     def get_user_data(token: str) -> dict:
@@ -33,7 +33,7 @@ class Session:
             return json.loads(decoded_token)
         except Exception as error:
             raise SessionException(
-                status_code = status.HTTP_401_UNAUTHORIZED,
-                type = "Invalid Token",
-                error = error,
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                type="Invalid Token",
+                error=error,
             )

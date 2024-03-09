@@ -5,9 +5,13 @@ class EnvSingleton:
 
     jenkins_url = os.environ.get("JENKINS_URL", default="")
     jenkins_user = os.environ.get("JENKINS_USER", default="")
-    jenkins_token = os.environ.get("JENKINS_TOKEN", default="")
+    jenkins_universal_distro_gpu_pipeline_token = os.environ.get("JENKINS_UNIVERSAL_DISTRO_GPU_PIPELINE_TOKEN", default="")
+    jenkins_k8s_pod_cpu_pipeline_token = os.environ.get("JENKINS_K8S_POD_CPU_PIPELINE_TOKEN", default="")
 
-    base_static_dir = os.path.dirname(os.path.abspath(__file__)).replace(f"utils/{__file__}", "app.static")
+
+    base_static_dir = os.path.dirname(os.path.abspath(__file__)).replace(
+        f"utils/{__file__}", "app.static"
+    )
 
     minio_url = os.environ.get("MINIO_URL", default="")
     minio_access_key = os.environ.get("MINIO_ACCESS_KEY", default="")

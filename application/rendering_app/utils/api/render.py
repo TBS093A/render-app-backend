@@ -1,12 +1,32 @@
 from .abstract_process import AbstractProcess
 from pydantic import BaseModel
 
+from utils.db.models_crud import (
+    RenderCRUD,
+    RenderFileCRUD,
+    RenderFileMinioCRUD,
+)
+
+from utils.api.jenkins.jenkins_flags_kwargs import (
+    BlenderRenderFlags,
+)
+
+from utils.api.jenkins.jenkins_scripts_kwargs import (
+    BlenderPipelineScriptKwargs,
+)
+
+from utils.api.jenkins.jenkins_requests import (
+    JenkinsK8SPodCPUPipeline,
+    JenkinsUniversalDistroGPUPipeline,
+)
 
 # Serializers
 
+
 class RenderTaskSerializer(BaseModel):
     model_id: int
-    parameters: dict[str, str]
+    parameters_flags: dict[str, str]
+    parameters_kwargs: dict[str, str]
 
 
 class RenderingMaterialSerializer(BaseModel):
@@ -34,12 +54,23 @@ class FileRenderingMaterialResponseSerializer(BaseModel):
 
 # API
 
+
 class InitRenderingTask(AbstractProcess):
 
     operation_name: str = "Init Rendering Task"
 
-    def invoke(self, item: RenderTaskSerializer) -> None:
-        return None
+    def invoke(self, user_id: int, item: RenderTaskSerializer) -> None:
+        render_task_flags = BlenderRenderFlags(
+            **item.parameters_flags
+        )
+        render_task_kwargs = BlenderPipelineScriptKwargs(
+            **item.parameters_kwargs
+        )
+        render_task = JenkinsUniversalDistroGPUPipeline().run_pipeline_job(
+            software_specified_flags=[render_task_flags],
+            pipeline_script_kwargs=[render_task_kwargs],
+        )
+        return render_task
 
 
 class GetRenderingMaterialsList(AbstractProcess):

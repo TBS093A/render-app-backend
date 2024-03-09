@@ -11,14 +11,15 @@ class RenderCRUD(AbstractCRUD):
 
 
 class Model3DFileCRUD(AbstractFileCRUD):
-    base_directory = 'models'
+    base_directory = "models"
 
     @classmethod
     def create_directory(cls, user_id, model_id):
         return super().create_directory(user_id, model_id)
 
+
 class RenderFileCRUD(AbstractFileCRUD):
-    base_directory = 'renders'
+    base_directory = "renders"
 
     @classmethod
     def create_directory(cls, user_id, render_id):
@@ -26,9 +27,8 @@ class RenderFileCRUD(AbstractFileCRUD):
 
 
 class Model3DFileMinioCRUD(AbstractFileMinioCRUD):
-    bucket_name = 'models'
+    bucket_name = "models"
 
 
 class RenderFileMinioCRUD(AbstractFileMinioCRUD):
-    bucket_name = 'renders'
-
+    bucket_name = "renders"

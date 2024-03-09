@@ -23,6 +23,7 @@ class BaseModel(Model):
     class Meta:
         database = create_client()
 
+
 class Model3D(BaseModel):
     name = CharField()
     user_id = IntegerField()
@@ -33,7 +34,7 @@ class Render(BaseModel):
     user_id = IntegerField()
     model = ForeignKeyField(Model3D, backref="renders")
     parameters = JSONField(
-        default = {
+        default={
             "user_id": 0,
             "render_path": "",
             "callback_address": "",

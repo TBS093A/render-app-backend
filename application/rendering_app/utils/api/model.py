@@ -4,11 +4,12 @@ from pydantic import BaseModel
 from utils.db.models_crud import (
     Model3DCRUD,
     Model3DFileCRUD,
-    Model3DFileMinioCRUD
+    Model3DFileMinioCRUD,
 )
 
 
 # Serializers
+
 
 class ModelInSerializer(BaseModel):
     name: str
@@ -39,6 +40,7 @@ class FileModelResponseSerializer(BaseModel):
 
 # API
 
+
 class GetRenderingModelsList(AbstractProcess):
 
     operation_name: str = "Get Rendering Models List"
@@ -47,6 +49,7 @@ class GetRenderingModelsList(AbstractProcess):
         return Model3DCRUD().read_all_by_user_id(
             user_id=user_id,
         )
+
 
 class DownloadRenderingModelById(AbstractProcess):
 
@@ -115,5 +118,3 @@ class DeleteRenderingModelById(AbstractProcess):
             record_id=model_id,
         )
         return removed_model
-
-

@@ -13,6 +13,7 @@ class ErrorResponseSerializer(BaseModel):
 
 # API
 
+
 class AbstractProcess:
 
     operation_name: str = ""
