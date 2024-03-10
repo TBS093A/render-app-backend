@@ -45,7 +45,7 @@ class GetRenderingModelsList(AbstractProcess):
 
     operation_name: str = "Get Rendering Models List"
 
-    def invoke(self, user_id: int) -> str:
+    def invoke(self, user_id: int, token: str) -> str:
         return Model3DCRUD().read_all_by_user_id(
             user_id=user_id,
         )
@@ -55,7 +55,7 @@ class DownloadRenderingModelById(AbstractProcess):
 
     operation_name: str = "Download Rendering Model By Id"
 
-    def invoke(self, user_id: int, model_id: int) -> str:
+    def invoke(self, user_id: int, token: str, model_id: int) -> str:
         return Model3DFileCRUD().download_file(
             user_id=user_id,
             item_id=model_id,
@@ -66,7 +66,7 @@ class UploadRenderingModel(AbstractProcess):
 
     operation_name: str = "Upload New Rendering Model"
 
-    def invoke(self, user_id, item: ModelInSerializer) -> str:
+    def invoke(self, user_id, token: str, item: ModelInSerializer) -> str:
         model = Model3DCRUD().create(
             user_id=user_id,
             name=item.name,
@@ -84,7 +84,7 @@ class UploadUpdateRenderingModelById(AbstractProcess):
 
     operation_name: str = "Upload Update Rendering Model"
 
-    def invoke(self, model_id: str, item: ModelInSerializer) -> str:
+    def invoke(self, user_id: int, token: str, model_id: str, item: ModelInSerializer) -> str:
         old_model = Model3DCRUD().read(
             record_id=model_id,
         )
@@ -106,7 +106,7 @@ class DeleteRenderingModelById(AbstractProcess):
 
     operation_name: str = "Delete Rendering Model"
 
-    def invoke(self, model_id: str) -> str:
+    def invoke(self, user_id: int, token: str, model_id: str) -> str:
         model = Model3DCRUD().read(
             record_id=model_id,
         )

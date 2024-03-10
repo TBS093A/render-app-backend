@@ -1,10 +1,12 @@
-from fastapi import FastAPI
+from fastapi import FastAPI, Depends
 
 from utils.api.render import (
     RenderTaskSerializer,
     RenderingMaterialResponseSerializer,
     FileRenderingMaterialResponseSerializer,
     InitRenderingTask,
+    GetRenderingTasksList,
+    GetRenderingTask,
     GetRenderingMaterialsList,
     DownloadRenderingMaterialsById,
     DeleteRenderingMaterialsById,
@@ -20,20 +22,20 @@ from utils.api.model import (
     DeleteRenderingModelById,
 )
 
+from utils.session.session import TokenValiation
 from utils.exceptions.response_process_exception import ResponseProcessValiation
 
 
 app = FastAPI()
 
 
-# Renders
-
+# Render Tasks
 
 @app.post(
-    "/render/{token}/",
+    "/render/task/",
 )
 async def init_rendering_task(
-    token: str, item: RenderTaskSerializer
+    item: RenderTaskSerializer, token: str = Depends(TokenValiation.verify_token_header)
 ) -> RenderingMaterialResponseSerializer:
     return ResponseProcessValiation.invoke(
         token,
@@ -43,10 +45,44 @@ async def init_rendering_task(
 
 
 @app.get(
-    "/render/{token}/",
+    "/render/task/",
 )
-async def get_renderring_materials_list(
-    token: str,
+async def get_rendering_tasks_list(
+    token: str = Depends(TokenValiation.verify_token_header)
+) -> list[RenderingMaterialResponseSerializer]:
+    return ResponseProcessValiation.invoke(
+        token,
+        GetRenderingTasksList
+    )
+
+
+
+@app.get(
+    "/render/task/{task_id}/",
+)
+async def get_rendering_task_by_id(
+    task_id: int, token: str = Depends(TokenValiation.verify_token_header)
+) -> list[RenderingMaterialResponseSerializer]:
+    return ResponseProcessValiation.invoke(
+        token,
+        GetRenderingTask,
+        (task_id,),
+    )
+
+
+# Renders
+
+
+@app.get(
+    "/render/",
+    dependencies=[
+        Depends(
+            TokenValiation.verify_token_header
+        )
+    ]
+)
+async def get_rendering_materials_list(
+    token: str = Depends(TokenValiation.verify_token_header)
 ) -> list[RenderingMaterialResponseSerializer]:
     return ResponseProcessValiation.invoke(
         token,
@@ -55,10 +91,10 @@ async def get_renderring_materials_list(
 
 
 @app.get(
-    "/render/{token}/{render_id}/",
+    "/render/{render_id}/",
 )
 async def download_rendering_materials_by_id(
-    token: str, render_id: int
+    render_id: int, token: str = Depends(TokenValiation.verify_token_header)
 ) -> FileRenderingMaterialResponseSerializer:
     return ResponseProcessValiation.invoke(
         token,
@@ -67,11 +103,11 @@ async def download_rendering_materials_by_id(
     )
 
 
-@app.get(
-    "/render/{token}/{render_id}/",
+@app.delete(
+    "/render/{render_id}/",
 )
 async def delete_rendering_materials_by_id(
-    token: str, render_id: int
+    render_id: int, token: str = Depends(TokenValiation.verify_token_header)
 ) -> RenderingMaterialResponseSerializer:
     return ResponseProcessValiation.invoke(
         token,
@@ -84,9 +120,11 @@ async def delete_rendering_materials_by_id(
 
 
 @app.get(
-    "/model/{token}/",
+    "/model/",
 )
-async def get_rendering_model_list(token: str) -> list[ModelResponseSerializer]:
+async def get_rendering_model_list(
+    token: str = Depends(TokenValiation.verify_token_header)
+) -> list[ModelResponseSerializer]:
     return ResponseProcessValiation.invoke(
         token,
         GetRenderingModelsList,
@@ -94,10 +132,10 @@ async def get_rendering_model_list(token: str) -> list[ModelResponseSerializer]:
 
 
 @app.get(
-    "/model/{token}/{model_id}/",
+    "/model/{model_id}/",
 )
 async def download_rendering_model_by_id(
-    token: str, model_id: int
+    model_id: int, token: str = Depends(TokenValiation.verify_token_header)
 ) -> FileModelResponseSerializer:
     return ResponseProcessValiation.invoke(
         token,
@@ -107,10 +145,10 @@ async def download_rendering_model_by_id(
 
 
 @app.post(
-    "/model/{token}/",
+    "/model/",
 )
 async def upload_rendering_model(
-    token: str, item: ModelInSerializer
+    item: ModelInSerializer, token: str = Depends(TokenValiation.verify_token_header)
 ) -> ModelResponseSerializer:
     return ResponseProcessValiation.invoke(
         token,
@@ -120,10 +158,10 @@ async def upload_rendering_model(
 
 
 @app.put(
-    "/model/{token}/{model_id}/",
+    "/model/{model_id}/",
 )
 async def upload_update_rendering_model_by_id(
-    token: str, model_id: int, item: ModelInSerializer
+    model_id: int, item: ModelInSerializer, token: str = Depends(TokenValiation.verify_token_header)
 ) -> ModelResponseSerializer:
     return ResponseProcessValiation.invoke(
         token,
@@ -136,10 +174,10 @@ async def upload_update_rendering_model_by_id(
 
 
 @app.delete(
-    "/model/{token}/{model_id}/",
+    "/model/{model_id}/",
 )
 async def delete_rendering_model_by_id(
-    token: str, model_id: int
+    model_id: int, token: str = Depends(TokenValiation.verify_token_header)
 ) -> ModelResponseSerializer:
     return ResponseProcessValiation.invoke(
         token,

@@ -4,6 +4,13 @@ class AbstractException(Exception):
         self.type = type
         self.details = str(error)
 
+# Jenkins
+
+
+class JenkinsException(AbstractException):
+    pass
+
+
 # Rendering
 
 
