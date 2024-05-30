@@ -22,6 +22,6 @@ class EnvSingleton:
 
     postgres_host = os.environ.get("POSTGRES_HOST", default="0.0.0.0")
     postgres_port = os.environ.get("POSTGRES_PORT", default="5432")
-    postgres_user = os.environ.get("POSTGRES_USER", default="root")
-    postgres_password = os.environ.get("POSTGRES_PASSWORD", default="root")
-    postgres_db = os.environ.get("POSTGRES_DATABASE", default="xgputest")
+    postgres_user = os.environ.get("POSTGRES_USER", default="xgpu_user")
+    postgres_password = os.environ.get("POSTGRES_PASSWORD", default="xgpu_user")
+    postgres_db = os.environ.get("POSTGRES_DATABASE", default="xgpu_database")
