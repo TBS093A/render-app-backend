@@ -3,8 +3,6 @@ from pydantic import BaseModel
 
 from utils.db.models_crud import (
     Model3DCRUD,
-    Model3DFileCRUD,
-    Model3DFileMinioCRUD,
 )
 
 
@@ -28,16 +26,6 @@ class ModelResponseSerializer(BaseModel):
     data: ModelOutSerializer
 
 
-class FileModelSerializer(BaseModel):
-    file: str
-
-
-class FileModelResponseSerializer(BaseModel):
-    status: int
-    info: str
-    data: FileModelSerializer
-
-
 # API
 
 
@@ -51,17 +39,6 @@ class GetRenderingModelsList(AbstractProcess):
         )
 
 
-class DownloadRenderingModelById(AbstractProcess):
-
-    operation_name: str = "Download Rendering Model By Id"
-
-    def invoke(self, user_id: int, token: str, model_id: int) -> str:
-        return Model3DFileCRUD().download_file(
-            user_id=user_id,
-            item_id=model_id,
-        )
-
-
 class UploadRenderingModel(AbstractProcess):
 
     operation_name: str = "Upload New Rendering Model"
@@ -70,12 +47,6 @@ class UploadRenderingModel(AbstractProcess):
         model = Model3DCRUD().create(
             user_id=user_id,
             name=item.name,
-        )
-        Model3DFileCRUD().upload_file(
-            user_id=user_id,
-            item_id=model.id,
-            file_name=item.name,
-            file_content=item.file,
         )
         return model
 
@@ -92,13 +63,6 @@ class UploadUpdateRenderingModelById(AbstractProcess):
             record_id=model_id,
             name=item.name,
         )
-        Model3DFileCRUD().update_file(
-            user_id=user_id,
-            item_id=model.id,
-            old_file_name=old_model.name,
-            new_file_name=new_model.name,
-            new_content=item.file,
-        )
         return new_model
 
 
@@ -109,10 +73,6 @@ class DeleteRenderingModelById(AbstractProcess):
     def invoke(self, user_id: int, token: str, model_id: str) -> str:
         model = Model3DCRUD().read(
             record_id=model_id,
-        )
-        Model3DFileCRUD().delete_file(
-            user_id=model.user_id,
-            item_id=model_id,
         )
         removed_model = Model3DCRUD().delete(
             record_id=model_id,

@@ -3,20 +3,16 @@ from fastapi import FastAPI, Depends
 from utils.api.render import (
     RenderTaskSerializer,
     RenderingMaterialResponseSerializer,
-    FileRenderingMaterialResponseSerializer,
     InitRenderingTask,
     GetRenderingTasksList,
     GetRenderingTask,
     GetRenderingMaterialsList,
-    DownloadRenderingMaterialsById,
     DeleteRenderingMaterialsById,
 )
 from utils.api.model import (
     ModelInSerializer,
     ModelResponseSerializer,
-    FileModelResponseSerializer,
     GetRenderingModelsList,
-    DownloadRenderingModelById,
     UploadRenderingModel,
     UploadUpdateRenderingModelById,
     DeleteRenderingModelById,
@@ -184,3 +180,6 @@ async def delete_rendering_model_by_id(
         DeleteRenderingModelById,
         (model_id,),
     )
+
+# Session / User
+

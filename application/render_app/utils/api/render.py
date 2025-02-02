@@ -3,8 +3,6 @@ from pydantic import BaseModel
 
 from utils.db.models_crud import (
     RenderCRUD,
-    RenderFileCRUD,
-    RenderFileMinioCRUD,
 )
 
 from utils.api.jenkins.jenkins_requests import (
@@ -31,16 +29,6 @@ class RenderingMaterialResponseSerializer(BaseModel):
     status: int
     info: str
     data: RenderingMaterialSerializer
-
-
-class FileRenderingMaterialSerializer(BaseModel):
-    file: str
-
-
-class FileRenderingMaterialResponseSerializer(BaseModel):
-    status: int
-    info: str
-    data: FileRenderingMaterialSerializer
 
 
 # API
@@ -134,14 +122,6 @@ class GetRenderingMaterialsList(AbstractProcess):
                 },
             ]
         }
-
-
-class DownloadRenderingMaterialsById(AbstractProcess):
-
-    operation_name: str = "Download Rendering Materials By Id"
-
-    def invoke(self, user_id: int, token: str, render_id: int) -> str:
-        return {"file": "renders.zip"}
 
 
 class DeleteRenderingMaterialsById(AbstractProcess):

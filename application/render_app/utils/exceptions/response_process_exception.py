@@ -30,7 +30,6 @@ class ResponseProcessValiation:
     def invoke(
         token: str, class_func, func_args: tuple = (), func_kwargs: dict = {}
     ):
-        token = "Bearer eyJ1c2VyX2lkIjogMCwgInVzZXJuYW1lIjogInJvb3QiLCAiZW1haWwiOiAicm9vdEB4LWdwdS5uZXQifQ=="
         try:
             user_id = Session.get_user_data(token)["user_id"]
             class_instance = class_func(token)

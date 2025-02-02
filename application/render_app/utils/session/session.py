@@ -1,9 +1,13 @@
-import requests
 import base64
 import json
 
-from fastapi import status, Header
-from utils.exceptions.exceptions import SessionException
+from fastapi import Request, HTTPException, status, Header
+from functools import wraps
+from typing import Optional
+from utils.exceptions.exceptions import SessionException, DatabaseException
+from utils.exceptions.response_process_exception import ExceptionResponse
+
+from utils.env_singleton import EnvSingleton
 
 
 class Session:
@@ -61,3 +65,32 @@ class TokenValiation:
                 error=error,
             )
 
+
+def session_verification(required_permissions: Optional[str] = None):
+    def decorator(func):
+        @wraps(func)
+        async def wrapper(*args, **kwargs):
+            request: Request = kwargs.get("request")
+            token = request.cookies.get("access_token")
+            if not token:
+                raise SessionException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    type="Missing access token",
+                    error=Exception("Missing access token"),
+                )
+            
+            if Session.verify(token):
+                user = Session.get_user_data(token)
+
+                if required_permissions and required_permissions not in user.get("permissions", []):
+                    raise SessionException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        type="Insufficient permissions",
+                        error=Exception("Insufficient permissions"),
+                    )
+
+                kwargs["user"] = user
+
+            return await func(*args, **kwargs)
+        return wrapper
+    return decorator
