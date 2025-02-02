@@ -1,0 +1,833 @@
+def execute_commands(commands, os_name, recommended_os) {
+    if("${os_name}" == "linux") {
+        if("${recommended_os}" == "only_linux" || "${recommended_os}" == "all_distros") {
+            sh "${commands}"
+        }
+    }
+    if("${os_name}" == "windows") {
+        if("${recommended_os}" == "only_windows" || "${recommended_os}" == "all_distros") {
+            powershell "${commands}"
+        }
+    }
+}
+
+def delete_directory(directory, os_name) {
+    execute_commands(
+        """
+            if [ -d "./${directory}" ]
+            then
+                rm -r ./${directory};
+            fi
+        """,
+        "${os_name}",
+        "only_linux"
+    )
+    execute_commands(
+        """
+            if(Test-Path -Path .\\${directory}\\) {
+                Remove-Item -Force -Recurse -Path .\\${directory}\\
+            }
+        """,
+        "${os_name}",
+        "only_windows"
+    )
+}
+
+def send_error_callback(error, ERROR_CALLBACK_ENDPOINT, USER_AUTH_TOKEN, OS_NAME) {
+
+    try {
+
+        def error_message = error.getMessage()
+
+        List<String> error_log_list = currentBuild.rawBuild.getLog(1000000)
+
+        def error_log = "STAGE -> '${STAGE_NAME}' -> ${error_message}:\n"
+
+        def is_current_stage = false
+
+        for (String line : error_log_list) {
+            if(line.contains("[Pipeline]")) {
+
+                continue
+
+            } else if(line.contains("${STAGE_NAME}")) {
+
+                is_current_stage = true
+
+            } else if(is_current_stage) {
+
+                error_log += line + "\n"
+
+            }
+        }
+
+        error_log = error_log.replace('"', "'")
+
+        echo """
+            ${error_log}
+        """
+
+        execute_commands(
+            """
+                curl -X POST \
+                -H "Authorization: Bearer ${USER_AUTH_TOKEN}" \
+                -H "Content-Type: application/json" \
+                -d '{"error": "${error_log}"}' \
+                "${ERROR_CALLBACK_ENDPOINT}";
+            """,
+            "${OS_NAME}",
+            "only_linux"
+        )
+
+        execute_commands(
+            """
+                \$headers = @{ \
+                    "Authorization" = "Bearer ${USER_AUTH_TOKEN}"; \
+                    "Content-Type" = "application/json"; \
+                };
+                \$body = @{ \
+                    "error" = "${error_log}"; \
+                } | ConvertTo-Json;
+                Invoke-RestMethod -Method Post \
+                -Uri ${ERROR_CALLBACK_ENDPOINT} \
+                -Headers \$headers \
+                -Body \$body;
+            """,
+            "${OS_NAME}",
+            "only_windows"
+        )
+
+    } catch(error_catch) {
+
+        echo "${error_catch}"
+
+    }
+}
+
+pipeline {
+
+    environment {
+
+        OS_NAME = ""
+
+        SKIP_REMAINING_STAGES = false
+
+        RENDERS_DIR = "RENDERS"
+
+        MODEL_NAME = 'default.blend'
+
+        ARCHIVE_NAME = ''
+
+    }
+
+    agent {
+        node {
+            label "gpu"
+        }
+    }
+
+    triggers {
+
+        GenericTrigger(
+
+            genericVariables: [
+                [
+                    key: 'USER_ID',
+                    value: '$.USER_ID'
+                ],
+                [
+                    key: 'USER_AUTH_TOKEN',
+                    value: '$.USER_AUTH_TOKEN'
+                ],
+                [
+                    key: 'MODEL_ID',
+                    value: '$.MODEL_ID',
+                ],
+                [
+                    key: 'RENDER_ID',
+                    value: '$.RENDER_ID'
+                ],
+                [
+                    key: 'RENDER_NAME',
+                    value: '$.RENDER_NAME'
+                ],
+                [
+                    key: 'SOFTWARE_EXE_PATH',
+                    value: '$.SOFTWARE_EXE_PATH'
+                ],
+                [
+                    key: 'SCRIPTS_DIR',
+                    value: '$.SCRIPTS_DIR'
+                ],
+                [
+                    key: 'SCRIPTS_DATA_SOURCE_BRANCH',
+                    value: '$.SCRIPTS_DATA_SOURCE_BRANCH'
+                ],
+                [
+                    key: 'USER_SESSION_VERIFICATION_ENDPOINT',
+                    value: '$.USER_SESSION_VERIFICATION_ENDPOINT'
+                ],
+                [
+                    key: 'MODEL_DOWNLOAD_ENDPOINT',
+                    value: '$.MODEL_DOWNLOAD_ENDPOINT'
+                ],
+                [
+                    key: 'ARCHIVE_CALLBACK_ENDPOINT',
+                    value: '$.ARCHIVE_CALLBACK_ENDPOINT'
+                ],
+                [
+                    key: 'ERROR_CALLBACK_ENDPOINT',
+                    value: '$.ERROR_CALLBACK_ENDPOINT'
+                ],
+                [
+                    key: 'LOGS_CALLBACK_ENDPOINT',
+                    value: '$.LOGS_CALLBACK_ENDPOINT'
+                ],
+                [
+                    key: 'SOFTWARE_FLAGS',
+                    value: '$.SOFTWARE_FLAGS'
+                ],
+                [
+                    key: 'FRAME_START',
+                    value: '$.FRAME_START'
+                ],
+                [
+                    key: 'FRAME_END',
+                    value: '$.FRAME_END'
+                ]
+            ],
+            token: 'a1d249ab-343a-42b6-907d-111b2c571b04'
+        )
+    }
+
+    stages {
+
+        stage('Setup Parameters') {
+
+            steps {
+
+                script {
+
+                    if ("${NODE_NAME}".contains("windows")) {
+                        OS_NAME = "windows"
+                    } else {
+                        OS_NAME = "linux"
+                    }
+
+                    properties([
+                        parameters([
+                            string(
+                                defaultValue: '0',
+                                description: 'Set <b>USER ID</b> which run the rendering process',
+                                name: 'USER_ID'
+                            ),
+                            string(
+                                defaultValue: '',
+                                description: 'Set <b>TOKEN</b> for authentication in backend application',
+                                name: 'USER_AUTH_TOKEN'
+                            ),
+                            string(
+                                defaultValue: '0',
+                                description: 'Set <b>MODEL ID</b> used for identification of model',
+                                name: 'MODEL_ID'
+                            ),
+                            string(
+                                defaultValue: '0',
+                                description: 'Set <b>RENDER ID</b> for identification of rendering process',
+                                name: 'RENDER_ID'
+                            ),
+                            string(
+                                defaultValue: 'render_######',
+                                description: 'Set <b>RENDER NAME</b> used for identification of images rendered in this process. (<b>######</b> will be replaced by the frame number (like <b>000001</b>))',
+                                name: 'RENDER_NAME'
+                            ),
+                            string(
+                                defaultValue: 'D:\\Software\\Blender\\blender.exe',
+                                description: 'Set <b>SOFTWARE EXE PATH</b> used for rendering',
+                                name: 'SOFTWARE_EXE_PATH'
+                            ),
+                            string(
+                                defaultValue: 'scripts',
+                                description: 'Set <b>BLENDER SCRIPTS DIR</b> used for storing scripts',
+                                name: 'SCRIPTS_DIR'
+                            ),
+                            string(
+                                defaultValue: 'master',
+                                description: 'Select <b>BLENDER SCRIPTS DATA SOURCE BRANCH</b> used for rendering',
+                                name: 'SCRIPTS_DATA_SOURCE_BRANCH'
+                            ),
+                            string(
+                                defaultValue: 'http://localhost:8080/api/v1/users/verify',
+                                description: 'Set <b>USER SESSION VERIFICATION ENDPOINT</b> used for verification of user session',
+                                name: 'USER_SESSION_VERIFICATION_ENDPOINT'
+                            ),
+                            string(
+                                defaultValue: 'http://localhost:8080/api/v1/models',
+                                description: 'Set <b>MODEL DOWNLOAD ENDPOINT</b> used for download model file',
+                                name: 'MODEL_DOWNLOAD_ENDPOINT'
+                            ),
+                            string(
+                                defaultValue: 'https://webhook-test.com/4bcaeb7803c4bbf152957565b93adc35',
+                                description: 'Set <b>ARCHIVE CALLBACK ENDPOINT</b> which will be called after rendering process for send archived images',
+                                name: 'ARCHIVE_CALLBACK_ENDPOINT'
+                            ),
+                            string(
+                                defaultValue: 'https://webhook-test.com/4bcaeb7803c4bbf152957565b93adc35',
+                                description: 'Set <b>ERROR CALLBACK ENDPOINT</b> which will be called if error occurred during rendering process',
+                                name: 'ERROR_CALLBACK_ENDPOINT'
+                            ),
+                            string(
+                                defaultValue: 'https://webhook-test.com/4bcaeb7803c4bbf152957565b93adc35',
+                                // go to https://webhook-test.com/ and create your own webhook
+                                description: 'Set <b>LOGS CALLBACK ENDPOINT</b> which will be used for sending logs from rendering process',
+                                name: 'LOGS_CALLBACK_ENDPOINT'
+                            ),
+                            string(
+                                defaultValue: '--render-format PNG --engine CYCLES --render-frame 0',
+                                description: '(Optional) Set <b>SOFTWARE FLAGS</b> for customize behaviour of blender at rendering process (flags: <b>-b</b>, <b>--render-output</b>, <b>--python</b>, <b>--render-frame</b>, <b>--frame-start</b>, <b>--frame-end</b> are reserved, <b>do not override!</b>)',
+                                name: 'SOFTWARE_FLAGS'
+                            ),
+                            string(
+                                defaultValue: '',
+                                description: '(optional) Set <b>FRAME START</b> used for rendering - if <b>FRAME END</b> will be empty, <b>FRAME START field will defined SINGLE FRAME to render</b>. If <b>FRAME START</b> will be empty, job will rendered first frame (frame No. 0)',
+                                name: 'FRAME_START'
+                            ),
+                            string(
+                                defaultValue: '',
+                                description: '(optional) Set <b>FRAME END</b> used for rendering, if empty - <b>FRAME START</b> will defined SINGLE FRAME to render',
+                                name: 'FRAME_END'
+                            ),
+                        ])
+                    ])
+
+                    if(params.FRAME_END != '' && params.FRAME_START != '') {
+                        SOFWARE_FLAGS = "${SOFTWARE_FLAGS}" + " --frame-start ${FRAME_START} --frame-end ${FRAME_END}"
+                        ARCHIVE_NAME = "${FRAME_START}-${FRAME_END}"
+                    }
+
+                    if(params.FRAME_END == '' && params.FRAME_START != '') {
+                        SOFWARE_FLAGS = "${SOFTWARE_FLAGS}" + " --render-frame ${FRAME_START}"
+                        ARCHIVE_NAME = "${FRAME_START}"
+                    }
+
+                    if(params.FRAME_END == '' && params.FRAME_START == '') {
+                        SOFWARE_FLAGS = "${SOFTWARE_FLAGS}" + " --render-frame 0"
+                        ARCHIVE_NAME = "0"
+                    }
+
+                    currentBuild.displayName = "#Build ID: ${BUILD_NUMBER}\n#Render ID: ${RENDER_ID}"
+                    currentBuild.description = "Model ID: <b>${MODEL_ID}</b><br/>User ID: <b>${USER_ID}</b><br/>GPU: <b>${NODE_NAME}</b>"
+
+                }
+            }
+        }
+
+        stage('Verify User Session') {
+
+            steps {
+
+                script {
+
+                    echo """
+                        Verify User Session
+                    """
+
+                    catchError(
+                        buildResult: 'FAILURE',
+                        stageResult: 'FAILURE'
+                    ) {
+
+                        try {
+
+                            execute_commands(
+                                """
+                                    \$headers = @{ \
+                                        "Authorization" = "Bearer ${USER_AUTH_TOKEN}"; \
+                                    }; \
+                                    Invoke-WebRequest \
+                                        -Uri "${USER_SESSION_VERIFICATION_ENDPOINT}" \
+                                        -Method Get \
+                                        -Headers \$headers;
+                                """,
+                                "${OS_NAME}",
+                                "only_windows"
+                            )
+
+                            execute_commands(
+                                """
+                                    curl -X GET \
+                                        -H "Authorization: Bearer ${USER_AUTH_TOKEN}" \
+                                        "${USER_SESSION_VERIFICATION_ENDPOINT}";
+                                """,
+                                "${OS_NAME}",
+                                "only_linux"
+                            )
+
+                        } catch (error) {
+
+                            echo """
+                                ${error}
+                            """
+
+                            SKIP_REMAINING_STAGES = true
+
+                            send_error_callback(
+                                error,
+                                "${ERROR_CALLBACK_ENDPOINT}",
+                                "${USER_AUTH_TOKEN}",
+                                "${OS_NAME}"
+                            )
+
+                            throw error
+
+                        }
+                    }
+                }
+            }
+        }
+
+        // Register Process in Backend
+
+        //    Send To Backend BUILD_NUMBER as JOB_JENKINS_ID (related to RENDER OBJECT inside backend) for map all rendering process for easier logs scraping
+        //    (prepare table JOB with relation to RENDER - sometimes single job will splited on multiple smaller if single task will have more than 250 frames)
+        //    It will made possible to scrap logs by backend from jenkins (from all splited jobs or single job)
+
+        stage('Fetch Scripts') {
+
+            when {
+
+                expression {
+
+                    !SKIP_REMAINING_STAGES
+
+                }
+
+            }
+
+            steps {
+
+                script {
+
+                    echo """
+                        Fetch Scripts
+                    """
+
+                    catchError(
+                        buildResult: 'FAILURE',
+                        stageResult: 'FAILURE'
+                    ) {
+
+                        try {
+
+                            execute_commands(
+                                """
+                                    git config --global --add safe.directory '*';
+                                """,
+                                "${OS_NAME}",
+                                "all_distros"
+                            )
+
+                            dir("${WORKSPACE}/${RENDERS_DIR}/${USER_ID}/${SCRIPTS_DIR}") {
+
+                                git credentialsId: 'git-gitea-tbs093a',
+                                    branch: "${SCRIPTS_DATA_SOURCE_BRANCH}",
+                                    url: "https://git.00x097.com/tbs093a/render.app.blender.scripts.git"
+
+                            }
+                        } catch(error) {
+
+                            echo """
+                                ${error}
+                            """
+
+                            send_error_callback(
+                                error,
+                                "${ERROR_CALLBACK_ENDPOINT}",
+                                "${USER_AUTH_TOKEN}",
+                                "${OS_NAME}"
+                            )
+
+                            throw error
+
+                        }
+                    }
+                }
+            }
+        }
+
+        stage('Fetch Model') {
+
+            when {
+
+                expression {
+
+                    !SKIP_REMAINING_STAGES
+
+                }
+
+            }
+
+            steps {
+
+                script {
+
+                    echo """
+                        Fetch / Save Model
+                    """
+
+                    dir("${WORKSPACE}/${RENDERS_DIR}/${USER_ID}/${RENDER_ID}/MODEL") {
+
+                        catchError(
+                            buildResult: 'FAILURE',
+                            stageResult: 'FAILURE'
+                        ) {
+
+                            try {
+
+                                // execute_commands(
+                                //     """
+                                //         curl -X GET \
+                                //         -H "Authorization: Bearer ${USER_AUTH_TOKEN}" \
+                                //         -H "Content-Type: application/json" \
+                                //         -o ${WORKSPACE}/${RENDERS_DIR}/${USER_ID}/${RENDER_ID}/MODEL/${MODEL_NAME} \
+                                //         ${MODEL_DOWNLOAD_ENDPOINT}/${MODEL_ID};
+                                //     """,
+                                //     "${OS_NAME}",
+                                //     "all_distros"
+                                // )
+
+                                execute_commands(
+                                    """
+                                        Copy-Item -Path "D:\\Projects\\Graphic\\3D_Models\\untitled.blend" -Destination "${WORKSPACE}/${RENDERS_DIR}/${USER_ID}/${RENDER_ID}/MODEL/${MODEL_NAME}";
+                                    """,
+                                    "${OS_NAME}",
+                                    "only_windows"
+                                )
+
+                            } catch(error) {
+
+                                echo """
+                                    ${error}
+                                """
+
+                                send_error_callback(
+                                    error,
+                                    "${ERROR_CALLBACK_ENDPOINT}",
+                                    "${USER_AUTH_TOKEN}",
+                                    "${OS_NAME}"
+                                )
+
+                                throw error
+
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        stage('Render') {
+
+            when {
+
+                expression {
+
+                    !SKIP_REMAINING_STAGES
+
+                }
+
+            }
+
+            steps {
+
+                script {
+
+                    echo """
+                        Render
+                    """
+
+                    catchError(
+                        buildResult: 'FAILURE',
+                        stageResult: 'FAILURE'
+                    ) {
+
+                        try {
+
+                            dir("${WORKSPACE}/${RENDERS_DIR}/${USER_ID}/${RENDER_ID}") {
+
+                                if (params.SOFTWARE_EXE_PATH.contains("blender")) {
+
+                                    execute_commands(
+                                        """
+                                            ${SOFTWARE_EXE_PATH} -b MODEL/${MODEL_NAME} \
+                                            --render-output ${WORKSPACE}/${RENDERS_DIR}/${USER_ID}/${RENDER_ID}/IMAGES/${RENDER_NAME} \
+                                            --python ${WORKSPACE}/${RENDERS_DIR}/${USER_ID}/${SCRIPTS_DIR}/enable_gpu.py \
+                                            ${SOFTWARE_FLAGS} | ForEach-Object { \
+                                                \$body = @{ log = \$_ } | ConvertTo-Json; \
+                                                \$headers = @{ \
+                                                    "Authorization" = "Bearer ${USER_AUTH_TOKEN}"; \
+                                                    "Content-Type" = "application/json"; \
+                                                }; \
+                                                Invoke-WebRequest \
+                                                    -Uri '${LOGS_CALLBACK_ENDPOINT}' \
+                                                    -Method Post \
+                                                    -Headers \$headers \
+                                                    -Body \$body \
+                                            };
+                                        """,
+                                        "${OS_NAME}",
+                                        "only_windows"
+                                    )
+
+                                    execute_commands(
+                                        """
+                                            ${SOFTWARE_EXE_PATH} -b MODEL/${MODEL_NAME} \
+                                            --render-output ${WORKSPACE}/${RENDERS_DIR}/${USER_ID}/${RENDER_ID}/IMAGES/${RENDER_NAME} \
+                                            --python ${WORKSPACE}/${RENDERS_DIR}/${USER_ID}/${SCRIPTS_DIR}/enable_gpu.py \
+                                            ${SOFTWARE_FLAGS} | xargs -I single_log_line curl \
+                                                -H "Authorization: Bearer ${USER_AUTH_TOKEN}" \
+                                                -H "Content-Type: application/json" \
+                                                -X POST \
+                                                -d '{"log": "single_log_line"}' \
+                                                ${LOGS_CALLBACK_ENDPOINT};
+                                        """,
+                                        "${OS_NAME}",
+                                        "only_linux"
+                                    )
+                                }
+                            }
+                        } catch(error) {
+
+                            echo """
+                                ${error}
+                            """
+
+                            send_error_callback(
+                                error,
+                                "${ERROR_CALLBACK_ENDPOINT}",
+                                "${USER_AUTH_TOKEN}",
+                                "${OS_NAME}"
+                            )
+
+                            throw error
+
+                        }
+                    }
+                }
+            }
+        }
+
+        stage('Archieve Render Images') {
+
+            when {
+
+                expression {
+
+                    !SKIP_REMAINING_STAGES
+
+                }
+
+            }
+
+            steps {
+
+                script {
+
+                    echo """
+                        Archieve Render Images
+                    """
+
+                    catchError(
+                        buildResult: 'FAILURE',
+                        stageResult: 'FAILURE'
+                    ) {
+
+                        try {
+
+                            dir("${WORKSPACE}/${RENDERS_DIR}/${USER_ID}/${RENDER_ID}") {
+
+                                execute_commands(
+                                    """
+                                        Compress-Archive -Path ".\\IMAGES\\" \
+                                        -DestinationPath ".\\${ARCHIVE_NAME}.zip";
+                                    """,
+                                    "${OS_NAME}",
+                                    "only_windows"
+                                )
+
+                                execute_commands(
+                                    """
+                                        tar -cvf "./IMAGES" \
+                                        "./${ARCHIVE_NAME}.tar";
+                                    """,
+                                    "${OS_NAME}",
+                                    "only_linux"
+                                )
+                            }
+                        } catch(error) {
+
+                            echo """
+                                ${error}
+                            """
+
+                            send_error_callback(
+                                error,
+                                "${ERROR_CALLBACK_ENDPOINT}",
+                                "${USER_AUTH_TOKEN}",
+                                "${OS_NAME}"
+                            )
+
+                            throw error
+
+                        }
+                    }
+                }
+            }
+        }
+
+        stage('Push Archive To Backend') {
+
+            when {
+
+                expression {
+
+                    !SKIP_REMAINING_STAGES
+
+                }
+
+            }
+
+            steps {
+
+                script {
+
+                    echo """
+                        Push Archive To Backend
+                    """
+
+                    catchError(
+                        buildResult: 'FAILURE',
+                        stageResult: 'FAILURE'
+                    ) {
+
+                        try {
+
+                            dir("${WORKSPACE}/${RENDERS_DIR}/${USER_ID}/${RENDER_ID}") {
+
+                                execute_commands(
+                                    """
+                                        \$headers = @{ \
+                                            "Authorization" = "Bearer ${USER_AUTH_TOKEN}"; \
+                                            "Content-Type" = "multipart/form-data"; \
+                                        }; \
+                                        Invoke-WebRequest \
+                                            -Uri "${ARCHIVE_CALLBACK_ENDPOINT}" \
+                                            -Method Post \
+                                            -InFile "${WORKSPACE}/${RENDERS_DIR}/${USER_ID}/${RENDER_ID}/${ARCHIVE_NAME}.zip" \
+                                            -Headers \$headers;
+                                    """,
+                                    "${OS_NAME}",
+                                    "only_windows"
+                                )
+
+                                execute_commands(
+                                    """
+                                        curl -X POST \
+                                            -H "Authorization: Bearer ${USER_AUTH_TOKEN}" \
+                                            -H "Content-Type: multipart/form-data" \
+                                            -F "./${ARCHIVE_NAME}.tar" \
+                                            "${ARCHIVE_CALLBACK_ENDPOINT}";
+                                    """,
+                                    "${OS_NAME}",
+                                    "only_linux"
+                                )
+                            }
+                        } catch(error) {
+
+                            echo """
+                                ${error}
+                            """
+
+                            send_error_callback(
+                                error,
+                                "${ERROR_CALLBACK_ENDPOINT}",
+                                "${USER_AUTH_TOKEN}",
+                                "${OS_NAME}"
+                            )
+
+                            throw error
+
+                        }
+                    }
+                }
+            }
+        }
+
+        stage('Cleanup') {
+
+            when {
+
+                expression {
+
+                    !SKIP_REMAINING_STAGES
+
+                }
+
+            }
+
+            steps {
+
+                script {
+
+                    echo """
+                        Cleanup
+                    """
+
+                    catchError(
+                        buildResult: 'FAILURE',
+                        stageResult: 'FAILURE'
+                    ) {
+
+                        try {
+
+                            dir("${WORKSPACE}/${RENDERS_DIR}") {
+
+                                // execute_commands(
+                                //     """
+                                //         rm -rf ${WORKSPACE}/${RENDERS_DIR};
+                                //     """,
+                                //     "${OS_NAME}",
+                                //     "only_linux"
+                                // )
+
+                                // execute_commands(
+                                //     """
+                                //         Remove-Item -Recurse -Force "${WORKSPACE}/${RENDERS_DIR}";
+                                //     """,
+                                //     "${OS_NAME}",
+                                //     "only_windows"
+                                // )
+                            }
+                        } catch(error) {
+
+                            echo """
+                                ${error}
+                            """
+
+                            send_error_callback(
+                                error,
+                                "${ERROR_CALLBACK_ENDPOINT}",
+                                "${USER_AUTH_TOKEN}",
+                                "${OS_NAME}"
+                            )
+
+                            throw error
+                        }
+                    }
+                }
+            }
+        }
+
+    }
+}
+

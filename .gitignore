@@ -4,25 +4,10 @@ __pycache__/
 database/
 
 # tox
-
 .tox/
 api.egg-info/
+main.egg-info/
 
 # docker
-
 volume/
 
-# blender files
-# *.blend
-# *.blend1
-
-# sqlite database
-*.sqlite3
-database/
-
-# every render effects
-*.png
-*.jpg
-
-# venvs
-.venv/
