@@ -180,6 +180,3 @@ async def delete_rendering_model_by_id(
         DeleteRenderingModelById,
         (model_id,),
     )
-
-# Session / User
-
