@@ -1,3 +1,15 @@
+"""
+Refactored code for user registration, auth, and OpenLDAP integration.
+This minimal example does the following:
+
+1. /register: Creates a user in LDAP and also in local DB.
+2. /auth (tokenUrl="/auth"): Authenticates user against LDAP, on success fetches (or creates) user in local DB, then returns a JWT.
+3. get_user, update_user, delete_user now rely on the local DB.
+4. 'verify_token', 'get_current_user_role', 'get_current_user_id' now properly decode the JWT.
+
+NOTE: This remains a minimal example that doesn't handle every nuance.
+"""
+
 from fastapi import FastAPI, Depends, HTTPException, Body, Query
 from pydantic import BaseModel, Field, validator
 from pymongo import MongoClient
@@ -15,14 +27,14 @@ from jose import JWTError, jwt
 from typing import Optional, List
 
 # Env Variables
-SECRET_KEY = os.getenv("SECRET_KEY")
+SECRET_KEY = os.getenv("SECRET_KEY", "TEST_SECRET")
 SECRET_KEY_ALGORITHM = os.getenv("SECRET_KEY_ALGORITHM", default="HS256")
-POSTGRESQL_URL = os.getenv("POSTGRESQL_URL")
-MONGODB_URL = os.getenv("MONGODB_URL")
-JENKINS_URL = os.getenv("JENKINS_URL_REDNER_JOB_ENDPOINT_PIPELINE")
-OPENLDAP_URL = os.getenv("OPENLDAP_URL")
-OPENLDAP_BIND_DN = os.getenv("LDAP_BIND_DN")
-OPENLDAP_BIND_PASSWORD = os.getenv("LDAP_BIND_PASSWORD")
+POSTGRESQL_URL = os.getenv("POSTGRESQL_URL", "sqlite:///./test.db")
+MONGODB_URL = os.getenv("MONGODB_URL", "mongodb://localhost:27017/")
+JENKINS_URL = os.getenv("JENKINS_URL_REDNER_JOB_ENDPOINT_PIPELINE", "http://jenkins.local")
+OPENLDAP_URL = os.getenv("OPENLDAP_URL", "ldap://localhost")
+OPENLDAP_BIND_DN = os.getenv("LDAP_BIND_DN", "cn=admin,dc=example,dc=com")
+OPENLDAP_BIND_PASSWORD = os.getenv("LDAP_BIND_PASSWORD", "admin")
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth")
 
@@ -73,7 +85,6 @@ Base.metadata.create_all(bind=engine)
 class UserAuthSchema(BaseModel):
     username: str
     password: str
-    email: Optional[str]
 
 class UserRegisterSchema(BaseModel):
     username: str
@@ -168,71 +179,109 @@ class CRUD:
 models_crud = CRUD(ModelDB)
 renders_crud = CRUD(RenderDB)
 
+########################################
+# Jenkins minimal
+########################################
 class JenkinsAPI:
     @staticmethod
     def trigger_task(payload):
-        # Minimal example
         response = requests.post(JENKINS_URL, json=payload)
         return response.status_code == 200
 
 ########################################
-# Mocked Helper Functions for Auth
+# LDAP Helper
 ########################################
 def get_ldap_connection():
-    """Creates connectivity with LDAP server."""
     server = Server(OPENLDAP_URL, get_info=ALL)
     conn = Connection(server, OPENLDAP_BIND_DN, OPENLDAP_BIND_PASSWORD, auto_bind=True)
     return conn
+
+########################################
+# JWT Helper
+########################################
 
 def create_access_token(data: dict, expires_delta: timedelta = timedelta(hours=1)):
     to_encode = data.copy()
     to_encode.update({"exp": datetime.utcnow() + expires_delta})
     return jwt.encode(to_encode, SECRET_KEY, algorithm=SECRET_KEY_ALGORITHM)
 
-def verify_token(token: str = Depends(oauth2_scheme)):
+
+def decode_token(token: str):
     try:
-        payload = jwt.decode(token, SECRET_KEY, algorithms=[SECRET_KEY_ALGORITHM])
-        return payload["sub"]
+        decoded = jwt.decode(token, SECRET_KEY, algorithms=[SECRET_KEY_ALGORITHM])
+        return decoded
     except JWTError:
         return None
 
+
 def get_current_user_role(token: str = Depends(oauth2_scheme)) -> str:
-    try:
-        user = verify_token(token)
-        return user["role"]
-    except:
-        raise HTTPException(status_code=401, detail="Bad Token Error")
+    decoded = decode_token(token)
+    if not decoded:
+        raise HTTPException(status_code=401, detail="Invalid token")
+    return decoded.get("role", "user")
+
 
 def get_current_user_id(token: str = Depends(oauth2_scheme)) -> int:
-    try:
-        user = verify_token(token)
-        return user["id"]
-    except:
-        raise HTTPException(status_code=401, detail="Bad Token Error")
+    decoded = decode_token(token)
+    if not decoded:
+        raise HTTPException(status_code=401, detail="Invalid token")
+    return int(decoded.get("id", 0))
 
 ########################################
 # Auth / Register / User mgmt
 ########################################
 
-@app.post("/auth")
-def login(user: UserAuthSchema):
-    user_dn = f"uid={user.username},ou=users,dc=example,dc=com"
+from fastapi import Form
 
+@app.post("/auth")
+def login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(SessionLocal)):
+    """
+    Authenticates user with LDAP. On success, fetch or create local DB user record, then return JWT.
+    """
+    user_dn = f"uid={form_data.username},ou=users,dc=example,dc=com"
     try:
-        server = Server(OPENLDAP_URL, get_info=ALL)
-        conn = Connection(server, user_dn, user.password, auto_bind=True)
-        return {"access_token": f"", "token_type": "bearer"}
+        # Attempt LDAP bind
+        _conn = Connection(Server(OPENLDAP_URL), user_dn, form_data.password, auto_bind=True)
     except:
-        raise HTTPException(status_code=401, detail="Bad Sign in Inputs")
+        raise HTTPException(status_code=401, detail="LDAP Invalid Credentials")
+
+    # If LDAP ok, let's fetch local user from DB
+    local_user = db.query(User).filter(User.username == form_data.username).first()
+    if not local_user:
+        # create local user with default role = user
+        # hashed_password is optional, as we store in LDAP.
+        local_user = User(
+            username=form_data.username,
+            hashed_password="<ldap_managed>",
+            role="user"
+        )
+        db.add(local_user)
+        db.commit()
+        db.refresh(local_user)
+
+    # Build token payload
+    payload = {
+        "id": local_user.id,
+        "username": local_user.username,
+        "role": local_user.role,
+        # 'sub' could also be local_user.username
+    }
+    token = create_access_token(payload)
+
+    return {"access_token": token, "token_type": "bearer"}
 
 @app.post("/register/")
-def register(user: UserRegisterSchema):
+def register(user: UserRegisterSchema, db: Session = Depends(SessionLocal)):
+    """
+    Register user in LDAP + local DB.
+    """
     conn = get_ldap_connection()
     user_dn = f"uid={user.username},ou=users,dc=example,dc=com"
 
-    conn.search(f"ou=users,dc=example,dc=com", f"(uid={user.username})")
+    # Check if user exists in LDAP
+    conn.search("ou=users,dc=example,dc=com", f"(uid={user.username})")
     if conn.entries:
-        raise HTTPException(status_code=400, detail="User Exist")
+        raise HTTPException(status_code=400, detail="User Already In LDAP")
 
     hashed_password = "{CRYPT}" + bcrypt.hash(user.password)
 
@@ -249,31 +298,50 @@ def register(user: UserRegisterSchema):
     }
 
     if not conn.add(user_dn, attributes=attributes):
-        raise HTTPException(status_code=500, detail="Register Error")
-    
-    return {"msg": "User registered", "username": user.username, "role": user.role}
+        raise HTTPException(status_code=500, detail="Unable to register in LDAP.")
+
+    # Also create local DB record
+    local_user = db.query(User).filter(User.username == user.username).first()
+    if local_user:
+        raise HTTPException(status_code=400, detail="User Already In Local DB")
+
+    local_user = User(
+        username=user.username,
+        hashed_password="<ldap_managed>",
+        role=user.role
+    )
+    db.add(local_user)
+    db.commit()
+    db.refresh(local_user)
+
+    return {"msg": "User registered successfully.", "username": user.username, "role": user.role}
 
 @app.post("/change-password/")
 def change_password(user: UserUpdatePasswordSchema):
+    """
+    Change password in LDAP.
+    """
     user_dn = f"uid={user.username},ou=users,dc=example,dc=com"
-    
     try:
+        # Check old password correctness
         test_conn = Connection(Server(OPENLDAP_URL), user_dn, user.old_password, auto_bind=True)
         test_conn.unbind()
-        
-        conn = get_ldap_connection()
-        hashed_password = "{CRYPT}" + bcrypt.hash(user.new_password)
-        conn.modify(user_dn, {'userPassword': [(MODIFY_REPLACE, [hashed_password])]})
-
-        if not conn.result["description"] == "success":
-            raise HTTPException(status_code=500, detail="Password Change Error")
-
-        return {"message": "Password Changed Successfuly!"}
     except:
         raise HTTPException(status_code=401, detail="Incorrect Old Password")
 
+    # If old password is correct, proceed
+    conn = get_ldap_connection()
+    hashed_password = "{CRYPT}" + bcrypt.hash(user.new_password)
+
+    conn.modify(user_dn, {'userPassword': [(MODIFY_REPLACE, [hashed_password])]})
+
+    if conn.result["description"] != "success":
+        raise HTTPException(status_code=500, detail="LDAP Password Change Error")
+
+    return {"message": "Password Changed Successfully."}
+
 @app.get("/users/{user_id}")
-def get_user(user_id: int, token: str = Depends(oauth2_scheme), db: Session = Depends(SessionLocal)):
+def get_user(user_id: int, db: Session = Depends(SessionLocal), token: str = Depends(oauth2_scheme)):
     role = get_current_user_role(token)
     if role != "admin" and get_current_user_id(token) != user_id:
         raise HTTPException(status_code=403, detail="Not allowed")
@@ -282,8 +350,11 @@ def get_user(user_id: int, token: str = Depends(oauth2_scheme), db: Session = De
         raise HTTPException(status_code=404, detail="User not found")
     return {"id": user_obj.id, "username": user_obj.username, "role": user_obj.role}
 
+class UserUpdateSchema(BaseModel):
+    role: Optional[str]
+
 @app.put("/users/{user_id}")
-def update_user(user_id: int, user_data: UserUpdateSchema, token: str = Depends(oauth2_scheme), db: Session = Depends(SessionLocal)):
+def update_user(user_id: int, user_data: UserUpdateSchema, db: Session = Depends(SessionLocal), token: str = Depends(oauth2_scheme)):
     role = get_current_user_role(token)
     if role != "admin" and get_current_user_id(token) != user_id:
         raise HTTPException(status_code=403, detail="Not allowed")
@@ -297,7 +368,7 @@ def update_user(user_id: int, user_data: UserUpdateSchema, token: str = Depends(
     return {"msg": "User updated", "role": user_obj.role}
 
 @app.delete("/users/{user_id}")
-def delete_user(user_id: int, token: str = Depends(oauth2_scheme), db: Session = Depends(SessionLocal)):
+def delete_user(user_id: int, db: Session = Depends(SessionLocal), token: str = Depends(oauth2_scheme)):
     role = get_current_user_role(token)
     if role != "admin" and get_current_user_id(token) != user_id:
         raise HTTPException(status_code=403, detail="Not allowed")
@@ -311,14 +382,27 @@ def delete_user(user_id: int, token: str = Depends(oauth2_scheme), db: Session =
 ########################################
 # Models Endpoints
 ########################################
+
 @app.get("/models/")
-def get_models(db: Session = Depends(SessionLocal), token: str = Depends(oauth2_scheme)):
+def get_models(
+    page: int = Query(1, gt=0),
+    limit: int = Query(10, gt=0),
+    db: Session = Depends(SessionLocal),
+    token: str = Depends(oauth2_scheme)
+):
     role = get_current_user_role(token)
     user_id = get_current_user_id(token)
-    obj_list = models_crud.get_objects_list_for_user(db, user_id, role)
-    if not obj_list:
+    query = models_crud.get_objects_list_for_user(db, user_id, role)
+    total_count = query.count()
+    items = query.offset((page - 1) * limit).limit(limit).all()
+    if not items:
         raise HTTPException(status_code=404, detail="Not found")
-    return obj_list
+    return {
+        "page": page,
+        "limit": limit,
+        "total_count": total_count,
+        "items": items
+    }
 
 @app.get("/models/{model_id}")
 def get_model(model_id: int, db: Session = Depends(SessionLocal), token: str = Depends(oauth2_scheme)):
@@ -336,7 +420,6 @@ def create_model(model: ModelCreateSchema, db: Session = Depends(SessionLocal), 
     # 'user_id' in payload is set as a fingerprint of ownership.
     # If normal user tries to set different user_id => in real scenario we'd override.
     if role != "admin":
-        # force user_id to the current user
         forced_data = ModelCreateSchema(name=model.name, user_id=get_current_user_id(token))
         created = models_crud.create(db, forced_data)
     else:
@@ -365,13 +448,25 @@ def delete_model(model_id: int, db: Session = Depends(SessionLocal), token: str 
 # Renders Endpoints
 ########################################
 @app.get("/renders/")
-def get_renders(db: Session = Depends(SessionLocal), token: str = Depends(oauth2_scheme)):
+def get_renders(
+    page: int = Query(1, gt=0),
+    limit: int = Query(10, gt=0),
+    db: Session = Depends(SessionLocal),
+    token: str = Depends(oauth2_scheme)
+):
     role = get_current_user_role(token)
     user_id = get_current_user_id(token)
-    obj_list = renders_crud.get_objects_list_for_user(db, user_id, role)
-    if not obj_list:
+    query = renders_crud.get_objects_list_for_user(db, user_id, role)
+    total_count = query.count()
+    items = query.offset((page - 1) * limit).limit(limit).all()
+    if not items:
         raise HTTPException(status_code=404, detail="Not found")
-    return obj_list
+    return {
+        "page": page,
+        "limit": limit,
+        "total_count": total_count,
+        "items": items
+    }
 
 @app.get("/renders/{render_id}")
 def get_render(render_id: int, db: Session = Depends(SessionLocal), token: str = Depends(oauth2_scheme)):
@@ -457,11 +552,6 @@ def update_task(
     action: str = Body(..., embed=True),  # 'stop' or 'resume'
     token: str = Depends(oauth2_scheme)
 ):
-    # In real scenario, we'd verify the user can control the given task.
-    # We'll do minimal.
-
-    # Trigger Jenkins if needed
-    # For minimal example, we just set status
     new_status = "stopped" if action == "stop" else "resumed"
     mongo_db.tasks.update_one({"_id": task_id}, {"$set": {"status": new_status}})
     return {"status": new_status}
