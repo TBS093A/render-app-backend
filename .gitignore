@@ -11,3 +11,5 @@ main.egg-info/
 # docker
 volume/
 
+# others
+.env
