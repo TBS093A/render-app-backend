@@ -1,18 +1,7 @@
-"""
-Refactored code for user registration, auth, and OpenLDAP integration.
-This minimal example does the following:
-
-1. /register: Creates a user in LDAP and also in local DB.
-2. /auth (tokenUrl="/auth"): Authenticates user against LDAP, on success fetches (or creates) user in local DB, then returns a JWT.
-3. get_user, update_user, delete_user now rely on the local DB.
-4. 'verify_token', 'get_current_user_role', 'get_current_user_id' now properly decode the JWT.
-
-NOTE: This remains a minimal example that doesn't handle every nuance.
-"""
-
 from fastapi import FastAPI, Depends, HTTPException, Body, Query
 from pydantic import BaseModel, Field, validator
 from pymongo import MongoClient
+import psycopg2
 from sqlalchemy import create_engine, Column, Integer, String, ForeignKey
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker, Session
@@ -27,20 +16,38 @@ from jose import JWTError, jwt
 from typing import Optional, List
 
 # Env Variables
-SECRET_KEY = os.getenv("SECRET_KEY", "TEST_SECRET")
+SECRET_KEY = os.getenv("SECRET_KEY")
 SECRET_KEY_ALGORITHM = os.getenv("SECRET_KEY_ALGORITHM", default="HS256")
-POSTGRESQL_URL = os.getenv("POSTGRESQL_URL", "sqlite:///./test.db")
-MONGODB_URL = os.getenv("MONGODB_URL", "mongodb://localhost:27017/")
-JENKINS_URL = os.getenv("JENKINS_URL_REDNER_JOB_ENDPOINT_PIPELINE", "http://jenkins.local")
-OPENLDAP_URL = os.getenv("OPENLDAP_URL", "ldap://localhost")
-OPENLDAP_BIND_DN = os.getenv("LDAP_BIND_DN", "cn=admin,dc=example,dc=com")
-OPENLDAP_BIND_PASSWORD = os.getenv("LDAP_BIND_PASSWORD", "admin")
+
+OPENLDAP_URL = os.getenv("OPENLDAP_URL")
+OPENLDAP_BIND_DN = os.getenv("LDAP_BIND_DN")
+OPENLDAP_BIND_PASSWORD = os.getenv("LDAP_BIND_PASSWORD")
+
+POSTGRESQL_URL = os.getenv("POSTGRESQL_URL")
+MONGODB_URL = os.getenv("MONGODB_URL")
+JENKINS_URL = os.getenv("JENKINS_URL_REDNER_JOB_ENDPOINT_PIPELINE")
+
+POSTGRESQL_USERNAME = os.getenv("POSTGRESQL_USERNAME")
+POSTGRESQL_PASSWORD = os.getenv("POSTGRESQL_PASSWORD")
+POSTGRESQL_DB_NAME = os.getenv("POSTGRESQL_DB_NAME")
+MONGODB_DB_NAME = os.getenv("MONGODB_DB_NAME")
+
+POSTGRESQL_URL = f"postgresql://{POSTGRESQL_USERNAME}:{POSTGRESQL_PASSWORD}@{POSTGRESQL_URL}/{POSTGRESQL_DB_NAME}"
+MONGODB_URL = f"mongodb://{MONGODB_URL}/{MONGODB_DB_NAME}"
+OPENLDAP_URL = f"ldap://{OPENLDAP_URL}"
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth")
 
 engine = create_engine(POSTGRESQL_URL)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 Base = declarative_base()
+
+def get_db():
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
 
 mongo_client = MongoClient(MONGODB_URL)
 mongo_db = mongo_client.render_tasks
@@ -90,7 +97,6 @@ class UserRegisterSchema(BaseModel):
     username: str
     password: str
     email: str
-    role: str = "user"  # default role
 
 class UserUpdatePasswordSchema(BaseModel):
     username: str
@@ -234,7 +240,7 @@ def get_current_user_id(token: str = Depends(oauth2_scheme)) -> int:
 from fastapi import Form
 
 @app.post("/auth")
-def login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(SessionLocal)):
+def login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)):
     """
     Authenticates user with LDAP. On success, fetch or create local DB user record, then return JWT.
     """
@@ -271,7 +277,7 @@ def login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depend
     return {"access_token": token, "token_type": "bearer"}
 
 @app.post("/register/")
-def register(user: UserRegisterSchema, db: Session = Depends(SessionLocal)):
+def register(user: UserRegisterSchema, db: Session = Depends(get_db)):
     """
     Register user in LDAP + local DB.
     """
@@ -307,8 +313,8 @@ def register(user: UserRegisterSchema, db: Session = Depends(SessionLocal)):
 
     local_user = User(
         username=user.username,
-        hashed_password="<ldap_managed>",
-        role=user.role
+        hashed_password=hashed_password,
+        role="user"
     )
     db.add(local_user)
     db.commit()
@@ -341,7 +347,7 @@ def change_password(user: UserUpdatePasswordSchema):
     return {"message": "Password Changed Successfully."}
 
 @app.get("/users/{user_id}")
-def get_user(user_id: int, db: Session = Depends(SessionLocal), token: str = Depends(oauth2_scheme)):
+def get_user(user_id: int, db: Session = Depends(get_db), token: str = Depends(oauth2_scheme)):
     role = get_current_user_role(token)
     if role != "admin" and get_current_user_id(token) != user_id:
         raise HTTPException(status_code=403, detail="Not allowed")
@@ -354,7 +360,7 @@ class UserUpdateSchema(BaseModel):
     role: Optional[str]
 
 @app.put("/users/{user_id}")
-def update_user(user_id: int, user_data: UserUpdateSchema, db: Session = Depends(SessionLocal), token: str = Depends(oauth2_scheme)):
+def update_user(user_id: int, user_data: UserUpdateSchema, db: Session = Depends(get_db), token: str = Depends(oauth2_scheme)):
     role = get_current_user_role(token)
     if role != "admin" and get_current_user_id(token) != user_id:
         raise HTTPException(status_code=403, detail="Not allowed")
@@ -368,7 +374,7 @@ def update_user(user_id: int, user_data: UserUpdateSchema, db: Session = Depends
     return {"msg": "User updated", "role": user_obj.role}
 
 @app.delete("/users/{user_id}")
-def delete_user(user_id: int, db: Session = Depends(SessionLocal), token: str = Depends(oauth2_scheme)):
+def delete_user(user_id: int, db: Session = Depends(get_db), token: str = Depends(oauth2_scheme)):
     role = get_current_user_role(token)
     if role != "admin" and get_current_user_id(token) != user_id:
         raise HTTPException(status_code=403, detail="Not allowed")
@@ -387,7 +393,7 @@ def delete_user(user_id: int, db: Session = Depends(SessionLocal), token: str = 
 def get_models(
     page: int = Query(1, gt=0),
     limit: int = Query(10, gt=0),
-    db: Session = Depends(SessionLocal),
+    db: Session = Depends(get_db),
     token: str = Depends(oauth2_scheme)
 ):
     role = get_current_user_role(token)
@@ -405,7 +411,7 @@ def get_models(
     }
 
 @app.get("/models/{model_id}")
-def get_model(model_id: int, db: Session = Depends(SessionLocal), token: str = Depends(oauth2_scheme)):
+def get_model(model_id: int, db: Session = Depends(get_db), token: str = Depends(oauth2_scheme)):
     role = get_current_user_role(token)
     user_id = get_current_user_id(token)
     obj = models_crud.get_single_object_for_user(db, model_id, user_id, role)
@@ -414,7 +420,7 @@ def get_model(model_id: int, db: Session = Depends(SessionLocal), token: str = D
     return obj
 
 @app.post("/models")
-def create_model(model: ModelCreateSchema, db: Session = Depends(SessionLocal), token: str = Depends(oauth2_scheme)):
+def create_model(model: ModelCreateSchema, db: Session = Depends(get_db), token: str = Depends(oauth2_scheme)):
     # Only logged in can create
     role = get_current_user_role(token)
     # 'user_id' in payload is set as a fingerprint of ownership.
@@ -427,7 +433,7 @@ def create_model(model: ModelCreateSchema, db: Session = Depends(SessionLocal), 
     return created
 
 @app.put("/models/{model_id}")
-def update_model(model_id: int, updates: ModelUpdateSchema, db: Session = Depends(SessionLocal), token: str = Depends(oauth2_scheme)):
+def update_model(model_id: int, updates: ModelUpdateSchema, db: Session = Depends(get_db), token: str = Depends(oauth2_scheme)):
     role = get_current_user_role(token)
     user_id = get_current_user_id(token)
     updated_obj = models_crud.update(db, model_id, user_id, role, updates.dict(exclude_unset=True))
@@ -436,7 +442,7 @@ def update_model(model_id: int, updates: ModelUpdateSchema, db: Session = Depend
     return updated_obj
 
 @app.delete("/models/{model_id}")
-def delete_model(model_id: int, db: Session = Depends(SessionLocal), token: str = Depends(oauth2_scheme)):
+def delete_model(model_id: int, db: Session = Depends(get_db), token: str = Depends(oauth2_scheme)):
     role = get_current_user_role(token)
     user_id = get_current_user_id(token)
     success = models_crud.delete(db, model_id, user_id, role)
@@ -451,7 +457,7 @@ def delete_model(model_id: int, db: Session = Depends(SessionLocal), token: str 
 def get_renders(
     page: int = Query(1, gt=0),
     limit: int = Query(10, gt=0),
-    db: Session = Depends(SessionLocal),
+    db: Session = Depends(get_db),
     token: str = Depends(oauth2_scheme)
 ):
     role = get_current_user_role(token)
@@ -469,7 +475,7 @@ def get_renders(
     }
 
 @app.get("/renders/{render_id}")
-def get_render(render_id: int, db: Session = Depends(SessionLocal), token: str = Depends(oauth2_scheme)):
+def get_render(render_id: int, db: Session = Depends(get_db), token: str = Depends(oauth2_scheme)):
     role = get_current_user_role(token)
     user_id = get_current_user_id(token)
     obj = renders_crud.get_single_object_for_user(db, render_id, user_id, role)
@@ -478,7 +484,7 @@ def get_render(render_id: int, db: Session = Depends(SessionLocal), token: str =
     return obj
 
 @app.put("/renders/{render_id}")
-def update_render(render_id: int, updates: RenderUpdateSchema, db: Session = Depends(SessionLocal), token: str = Depends(oauth2_scheme)):
+def update_render(render_id: int, updates: RenderUpdateSchema, db: Session = Depends(get_db), token: str = Depends(oauth2_scheme)):
     role = get_current_user_role(token)
     user_id = get_current_user_id(token)
     updated_obj = renders_crud.update(db, render_id, user_id, role, updates.dict())
@@ -487,7 +493,7 @@ def update_render(render_id: int, updates: RenderUpdateSchema, db: Session = Dep
     return updated_obj
 
 @app.delete("/renders/{render_id}")
-def delete_render(render_id: int, db: Session = Depends(SessionLocal), token: str = Depends(oauth2_scheme)):
+def delete_render(render_id: int, db: Session = Depends(get_db), token: str = Depends(oauth2_scheme)):
     role = get_current_user_role(token)
     user_id = get_current_user_id(token)
     success = renders_crud.delete(db, render_id, user_id, role)
