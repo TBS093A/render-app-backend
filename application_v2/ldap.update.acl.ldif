@@ -1,0 +1,17 @@
+# update ACL for enable registration (allow admin to create users)
+#   docker exec -it openldap ldapmodify -Y EXTERNAL -H ldapi:/// -f /container/service/slapd/assets/config/ldap.update.acl.ldif
+# previously check exist configuration:
+#   docker exec -it openldap ldapsearch -LLL -Y EXTERNAL -H ldapi:/// -b "cn=config" olcAccess
+
+# please check also everything is fine with admin binding, try it manually:
+#   docker exec -it openldap ldapwhoami -x -D ${OPENLDAP_BIND_DN} -w ${OPENLDAP_BIND_PASSWORD}
+# If it returns anonymous, then your admin password is incorrect.
+# If it returns dn:cn=admin,dc=example,dc=com, then authentication is working.
+
+dn: olcDatabase={1}mdb,cn=config
+changetype: modify
+add: olcAccess
+olcAccess: to dn.subtree="ou=users,dc=example,dc=com"
+  by self write
+  by dn.exact="cn=admin,dc=example,dc=com" manage
+  by * read

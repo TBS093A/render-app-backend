@@ -1,0 +1,12 @@
+# Groups
+
+# ou=users,dc=example,dc=com
+dn: ou=users,dc=example,dc=com
+objectClass: organizationalUnit
+ou: users
+
+# cn=developers,ou=users,dc=example,dc=com
+dn: cn=developers,ou=users,dc=example,dc=com
+objectClass: groupOfNames
+cn: developers
+member: cn=admin,dc=example,dc=com

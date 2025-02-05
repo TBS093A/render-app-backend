@@ -29,8 +29,13 @@ docker run -d \
   --network "${NETWORK_NAME}" \
   -p 389:389 \
   -e LDAP_ORGANISATION="Example, Inc." \
-  -e LDAP_DOMAIN="example.org" \
+  -e LDAP_DOMAIN="example.com" \
   -e LDAP_ADMIN_PASSWORD="${OPENLDAP_BIND_PASSWORD}" \
+  -e LDAP_REMOVE_CONFIG_AFTER_SETUP=false \
+  -e LDAP_ALLOW_ANON_BINDING=false \
+  -v ./ldap.settings.ldif:/container/service/slapd/assets/config/ldap.settings.ldif:rw \
+  -v ./ldap.update.acl.ldif:/container/service/slapd/assets/config/ldap.update.acl.ldif:rw \
+  -v ./ldap.add.admin.access.ldif:/container/service/slapd/assets/config/ldap.add.admin.access.ldif:rw \
   osixia/openldap:1.5.0
 
 python3 -m tox

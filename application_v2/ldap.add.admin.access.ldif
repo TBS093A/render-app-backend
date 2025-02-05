@@ -1,0 +1,7 @@
+# add admin access to database for allow authorization of users
+#   docker exec -it openldap ldapmodify -Y EXTERNAL -H ldapi:/// -f /container/service/slapd/assets/config/ldap.add.admin.access.ldif
+
+dn: olcDatabase={1}mdb,cn=config
+changetype: modify
+replace: olcAccess
+olcAccess: to * by dn.exact="cn=admin,dc=example,dc=com" manage by * read

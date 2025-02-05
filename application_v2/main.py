@@ -10,7 +10,7 @@ import requests
 from prometheus_client import Counter, Gauge, generate_latest
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from ldap3 import Server, Connection, ALL, MODIFY_REPLACE
-from passlib.hash import bcrypt
+from passlib.hash import ldap_salted_sha1
 from datetime import datetime, timedelta
 from jose import JWTError, jwt
 from typing import Optional, List
@@ -20,8 +20,8 @@ SECRET_KEY = os.getenv("SECRET_KEY")
 SECRET_KEY_ALGORITHM = os.getenv("SECRET_KEY_ALGORITHM", default="HS256")
 
 OPENLDAP_URL = os.getenv("OPENLDAP_URL")
-OPENLDAP_BIND_DN = os.getenv("LDAP_BIND_DN")
-OPENLDAP_BIND_PASSWORD = os.getenv("LDAP_BIND_PASSWORD")
+OPENLDAP_BIND_DN = os.getenv("OPENLDAP_BIND_DN")
+OPENLDAP_BIND_PASSWORD = os.getenv("OPENLDAP_BIND_PASSWORD")
 
 POSTGRESQL_URL = os.getenv("POSTGRESQL_URL")
 MONGODB_URL = os.getenv("MONGODB_URL")
@@ -245,6 +245,7 @@ def login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depend
     Authenticates user with LDAP. On success, fetch or create local DB user record, then return JWT.
     """
     user_dn = f"uid={form_data.username},ou=users,dc=example,dc=com"
+
     try:
         # Attempt LDAP bind
         _conn = Connection(Server(OPENLDAP_URL), user_dn, form_data.password, auto_bind=True)
@@ -254,11 +255,12 @@ def login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depend
     # If LDAP ok, let's fetch local user from DB
     local_user = db.query(User).filter(User.username == form_data.username).first()
     if not local_user:
+        hashed_password = ldap_salted_sha1.hash(form_data.password)
         # create local user with default role = user
         # hashed_password is optional, as we store in LDAP.
         local_user = User(
             username=form_data.username,
-            hashed_password="<ldap_managed>",
+            hashed_password=hashed_password,
             role="user"
         )
         db.add(local_user)
@@ -289,12 +291,12 @@ def register(user: UserRegisterSchema, db: Session = Depends(get_db)):
     if conn.entries:
         raise HTTPException(status_code=400, detail="User Already In LDAP")
 
-    hashed_password = "{CRYPT}" + bcrypt.hash(user.password)
+    hashed_password = ldap_salted_sha1.hash(user.password)
 
     attributes = {
         "objectClass": ["inetOrgPerson", "posixAccount", "top"],
-        "cn": user.username,
-        "sn": user.username,
+        "cn": "Test User",
+        "sn": "User",
         "uid": user.username,
         "mail": user.email,
         "userPassword": hashed_password,
@@ -320,7 +322,7 @@ def register(user: UserRegisterSchema, db: Session = Depends(get_db)):
     db.commit()
     db.refresh(local_user)
 
-    return {"msg": "User registered successfully.", "username": user.username, "role": user.role}
+    return {"msg": "User registered successfully.", "username": user.username, "role": "User"}
 
 @app.post("/change-password/")
 def change_password(user: UserUpdatePasswordSchema):
@@ -337,7 +339,7 @@ def change_password(user: UserUpdatePasswordSchema):
 
     # If old password is correct, proceed
     conn = get_ldap_connection()
-    hashed_password = "{CRYPT}" + bcrypt.hash(user.new_password)
+    hashed_password = ldap_salted_sha1.hash(user.new_password)
 
     conn.modify(user_dn, {'userPassword': [(MODIFY_REPLACE, [hashed_password])]})
 
@@ -362,7 +364,7 @@ class UserUpdateSchema(BaseModel):
 @app.put("/users/{user_id}")
 def update_user(user_id: int, user_data: UserUpdateSchema, db: Session = Depends(get_db), token: str = Depends(oauth2_scheme)):
     role = get_current_user_role(token)
-    if role != "admin" and get_current_user_id(token) != user_id:
+    if role != "admin" and get_current_user_id(token) != user_id or role != "admin" and get_current_user_id(token) == user_id:
         raise HTTPException(status_code=403, detail="Not allowed")
     user_obj = db.query(User).filter(User.id == user_id).first()
     if not user_obj:
