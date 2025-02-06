@@ -25,7 +25,8 @@ OPENLDAP_BIND_PASSWORD = os.getenv("OPENLDAP_BIND_PASSWORD")
 
 POSTGRESQL_URL = os.getenv("POSTGRESQL_URL")
 MONGODB_URL = os.getenv("MONGODB_URL")
-JENKINS_URL = os.getenv("JENKINS_URL_REDNER_JOB_ENDPOINT_PIPELINE")
+JENKINS_RENDER_URL = os.getenv("JENKINS_URL_REDNER_JOB_ENDPOINT_PIPELINE")
+JENKINS_AI_URL = os.getenv("JENKINS_URL_AI_JOB_ENDPOINT_PIPELINE")
 
 POSTGRESQL_USERNAME = os.getenv("POSTGRESQL_USERNAME")
 POSTGRESQL_PASSWORD = os.getenv("POSTGRESQL_PASSWORD")
@@ -129,6 +130,9 @@ class TaskPostVideoSchema(BaseModel):
     FRAME_START: int = 0
     FRAME_END: int
 
+class TaskPostAiModelSchema(BaseModel):
+    USER_ID: int
+
 ########################################
 # CRUD Classes
 ########################################
@@ -190,8 +194,13 @@ renders_crud = CRUD(RenderDB)
 ########################################
 class JenkinsAPI:
     @staticmethod
-    def trigger_task(payload):
-        response = requests.post(JENKINS_URL, json=payload)
+    def trigger_render_task(payload):
+        response = requests.post(JENKINS_RENDER_URL, json=payload)
+        return response.status_code == 200
+    
+    @staticmethod
+    def trigger_ai_task(payload):
+        response = requests.post(JENKINS_AI_URL, json=payload)
         return response.status_code == 200
 
 ########################################
@@ -504,9 +513,9 @@ def delete_render(render_id: int, db: Session = Depends(get_db), token: str = De
     return {"msg": "Deleted render"}
 
 ########################################
-# Tasks Endpoints
+# Render Tasks Endpoints
 ########################################
-@app.get("/tasks")
+@app.get("/renders/tasks")
 def get_tasks(
     status: Optional[str] = Query(None),
     page: int = 1,
@@ -515,10 +524,10 @@ def get_tasks(
 ):
     # Only mock pagination
     query_filter = {} if not status else {"status": status}
-    cursor = mongo_db.tasks.find(query_filter).skip((page - 1) * limit).limit(limit)
+    cursor = mongo_db.render_tasks.find(query_filter).skip((page - 1) * limit).limit(limit)
     return list(cursor)
 
-@app.post("/tasks")
+@app.post("/renders/tasks")
 def create_task(
     photo: Optional[TaskPostPhotoSchema] = None,
     video: Optional[TaskPostVideoSchema] = None,
@@ -547,27 +556,79 @@ def create_task(
         raise HTTPException(status_code=422, detail="Provide either photo or video payload")
 
     # Insert into Mongo
-    inserted_id = mongo_db.tasks.insert_one(data).inserted_id
+    inserted_id = mongo_db.render_tasks.insert_one(data).inserted_id
 
     # Trigger Jenkins
-    success = JenkinsAPI.trigger_task(data)
+    success = JenkinsAPI.trigger_render_task(data)
 
     return {"task_id": str(inserted_id), "status": "triggered" if success else "failed"}
 
-@app.put("/tasks/{task_id}")
+@app.put("/renders/tasks/{task_id}")
 def update_task(
     task_id: str,
     action: str = Body(..., embed=True),  # 'stop' or 'resume'
     token: str = Depends(oauth2_scheme)
 ):
     new_status = "stopped" if action == "stop" else "resumed"
-    mongo_db.tasks.update_one({"_id": task_id}, {"$set": {"status": new_status}})
+    mongo_db.render_tasks.update_one({"_id": task_id}, {"$set": {"status": new_status}})
     return {"status": new_status}
 
-@app.delete("/tasks/{task_id}")
+@app.delete("/renders/tasks/{task_id}")
 def delete_task(task_id: str, token: str = Depends(oauth2_scheme)):
     # stop task w/o removing from DB
-    mongo_db.tasks.update_one({"_id": task_id}, {"$set": {"status": "stopped"}})
+    mongo_db.render_tasks.update_one({"_id": task_id}, {"$set": {"status": "stopped"}})
+    return {"status": "stopped"}
+
+########################################
+# Render Tasks Endpoints
+########################################
+@app.get("/ai/tasks")
+def get_tasks(
+    status: Optional[str] = Query(None),
+    page: int = 1,
+    limit: int = 10,
+    token: str = Depends(oauth2_scheme)
+):
+    # Only mock pagination
+    query_filter = {} if not status else {"status": status}
+    cursor = mongo_db.ai_tasks.find(query_filter).skip((page - 1) * limit).limit(limit)
+    return list(cursor)
+
+@app.post("/ai/tasks")
+def create_task(
+    ai_model: Optional[TaskPostAiModelSchema] = None,
+    token: str = Depends(oauth2_scheme)
+):
+    # Decide if it's photo or video
+    if ai_model:
+        data = {
+            "status": "active"
+        }
+    else:
+        raise HTTPException(status_code=422, detail="Provide either photo or video payload")
+
+    # Insert into Mongo
+    inserted_id = mongo_db.ai_tasks.insert_one(data).inserted_id
+
+    # Trigger Jenkins
+    success = JenkinsAPI.trigger_ai_task(data)
+
+    return {"task_id": str(inserted_id), "status": "triggered" if success else "failed"}
+
+@app.put("/ai/tasks/{task_id}")
+def update_task(
+    task_id: str,
+    action: str = Body(..., embed=True),  # 'stop' or 'resume'
+    token: str = Depends(oauth2_scheme)
+):
+    new_status = "stopped" if action == "stop" else "resumed"
+    mongo_db.ai_tasks.update_one({"_id": task_id}, {"$set": {"status": new_status}})
+    return {"status": new_status}
+
+@app.delete("/ai/tasks/{task_id}")
+def delete_task(task_id: str, token: str = Depends(oauth2_scheme)):
+    # stop task w/o removing from DB
+    mongo_db.ai_tasks.update_one({"_id": task_id}, {"$set": {"status": "stopped"}})
     return {"status": "stopped"}
 
 ########################################

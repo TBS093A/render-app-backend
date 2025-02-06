@@ -1,4 +1,5 @@
-# Groups
+# Create Groups
+#   docker exec -it openldap ldapadd -x -D ${OPENLDAP_BIND_DN} -w ${OPENLDAP_BIND_PASSWORD} -f /container/service/slapd/assets/config/ldap.settings.ldif
 
 # ou=users,dc=example,dc=com
 dn: ou=users,dc=example,dc=com
