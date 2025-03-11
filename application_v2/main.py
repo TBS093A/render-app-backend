@@ -1,19 +1,144 @@
-from fastapi import FastAPI, Depends, HTTPException, Body, Query
+from fastapi import FastAPI, Depends, HTTPException, Body, Query, status, WebSocket, WebSocketDisconnect, Request, Header
 from pydantic import BaseModel, Field, validator
-from pymongo import MongoClient
+from pymongo import MongoClient, ASCENDING, DESCENDING
 import psycopg2
-from sqlalchemy import create_engine, Column, Integer, String, ForeignKey
+from sqlalchemy import create_engine, Column, Integer, String, ForeignKey, Boolean, Enum, JSON
 from sqlalchemy.ext.declarative import declarative_base
-from sqlalchemy.orm import sessionmaker, Session
+from sqlalchemy.orm import sessionmaker, Session, relationship
 import os
 import requests
+import pretty_errors
 from prometheus_client import Counter, Gauge, generate_latest
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from ldap3 import Server, Connection, ALL, MODIFY_REPLACE
 from passlib.hash import ldap_salted_sha1
 from datetime import datetime, timedelta
 from jose import JWTError, jwt
-from typing import Optional, List
+from typing import Optional, List, Dict, Union
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from passlib.context import CryptContext
+import secrets
+import enum
+import uuid
+import redis
+from apscheduler.schedulers.asyncio import AsyncIOScheduler
+from apscheduler.triggers.interval import IntervalTrigger
+
+# Redis configuration
+REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379")
+redis_client = redis.from_url(REDIS_URL)
+
+# Task related enums
+class TaskType(str, enum.Enum):
+    AI = "AI"
+    RENDER_3D = "3D"
+
+class TaskStatus(str, enum.Enum):
+    QUEUED = "QUEUED"
+    INPROGRESS = "INPROGRESS"
+    STOPPED = "STOPPED"
+    ERROR = "ERROR"
+
+class WorkerType(str, enum.Enum):
+    MASTER = "MASTER"
+    SLAVE = "SLAVE"
+
+# Task schemas
+class TaskBaseSchema(BaseModel):
+    task_type: TaskType
+    model_id: int
+    params: Dict
+    workers_count: Optional[int] = 1
+
+class TaskRenderSchema(TaskBaseSchema):
+    task_type: TaskType = TaskType.RENDER_3D
+    render_id: int
+    workers_count: Optional[int] = None
+
+class TaskAISchema(TaskBaseSchema):
+    task_type: TaskType = TaskType.AI
+
+class TaskResponseSchema(BaseModel):
+    task_id: str
+    server_id: Optional[int]
+    user_id: int
+    task_type: TaskType
+    model_id: int
+    render_id: Optional[int]
+    params: Dict
+    percent_progress: float = 0.0
+    operation_logs: str = ""
+    status: TaskStatus
+    worker_type: WorkerType
+
+    class Config:
+        from_attributes = True
+
+class TaskUpdateSchema(BaseModel):
+    status: TaskStatus
+    percent_progress: Optional[float] = None
+    operation_logs: Optional[str] = None
+
+# Task connection manager
+class TaskConnectionManager:
+    def __init__(self):
+        self.active_connections: Dict[str, List[WebSocket]] = {
+            "new_tasks": [],
+            "task_updates": {}
+        }
+
+    async def connect(self, websocket: WebSocket, connection_type: str, server_id: Optional[int] = None):
+        await websocket.accept()
+        if connection_type == "new_tasks":
+            self.active_connections["new_tasks"].append(websocket)
+        elif connection_type == "task_updates" and server_id:
+            if server_id not in self.active_connections["task_updates"]:
+                self.active_connections["task_updates"][server_id] = []
+            self.active_connections["task_updates"][server_id].append(websocket)
+
+    def disconnect(self, websocket: WebSocket, connection_type: str, server_id: Optional[int] = None):
+        if connection_type == "new_tasks":
+            self.active_connections["new_tasks"].remove(websocket)
+        elif connection_type == "task_updates" and server_id and server_id in self.active_connections["task_updates"]:
+            self.active_connections["task_updates"][server_id].remove(websocket)
+            if not self.active_connections["task_updates"][server_id]:
+                del self.active_connections["task_updates"][server_id]
+
+    async def broadcast_new_task(self, task_data: dict):
+        for connection in self.active_connections["new_tasks"]:
+            await connection.send_json(task_data)
+
+    async def broadcast_task_update(self, server_id: int, task_data: dict):
+        if server_id in self.active_connections["task_updates"]:
+            for connection in self.active_connections["task_updates"][server_id]:
+                await connection.send_json(task_data)
+
+task_manager = TaskConnectionManager()
+
+# MongoDB indexes setup
+def setup_mongodb_indexes():
+    try:
+        # Create indexes for tasks collection
+        mongo_db.tasks.create_index([
+            ("task_id", ASCENDING),
+            ("server_id", ASCENDING),
+            ("user_id", ASCENDING),
+            ("task_type", ASCENDING),
+            ("model_id", ASCENDING),
+            ("render_id", ASCENDING)
+        ])
+        
+        # Create compound indexes
+        mongo_db.tasks.create_index([("model_id", ASCENDING), ("render_id", ASCENDING)])
+        mongo_db.tasks.create_index([("model_id", ASCENDING), ("task_type", ASCENDING)])
+        mongo_db.tasks.create_index([("task_type", ASCENDING)])
+        mongo_db.tasks.create_index([("user_id", ASCENDING), ("task_type", ASCENDING)])
+        mongo_db.tasks.create_index([("server_id", ASCENDING), ("task_type", ASCENDING)])
+        mongo_db.tasks.create_index([("task_id", ASCENDING)])
+        
+    except Exception as e:
+        print(f"Error setting up MongoDB indexes: {e}")
 
 # Env Variables
 SECRET_KEY = os.getenv("SECRET_KEY")
@@ -66,12 +191,41 @@ metrics_requests = Counter('total_requests', 'Total number of requests received'
 ########################################
 # Database Models
 ########################################
+class UserRole(str, enum.Enum):
+    USER = "USER"
+    PRO_USER = "PRO_USER"
+    ADMIN = "ADMIN"
+    SUPER_ADMIN = "SUPER_ADMIN"
+
 class User(Base):
     __tablename__ = "users"
     id = Column(Integer, primary_key=True, index=True)
-    username = Column(String, unique=True, index=True)
-    hashed_password = Column(String)
-    role = Column(String)  # "admin" or "user"
+    login = Column(String, unique=True, index=True)
+    password = Column(String)
+    email = Column(String, unique=True, index=True)
+    avatar = Column(String, nullable=True)  # base64 string
+    role = Column(Enum(UserRole), default=UserRole.USER)
+    is_active = Column(Boolean, default=True)
+    is_banned = Column(Boolean, default=False)
+    objections = Column(String, nullable=True)
+    aws_secret_key = Column(String)
+    aws_access_key = Column(String)
+    minio_secret_key = Column(String)
+    minio_access_key = Column(String)
+    tokens = relationship("Token", back_populates="user", cascade="all, delete-orphan")
+    three_d_models = relationship("ThreeDModel", back_populates="user")
+    ai_models = relationship("AiModel", back_populates="user")
+
+    def verify_password(self, password: str) -> bool:
+        return pwd_context.verify(password, self.password)
+
+class Token(Base):
+    __tablename__ = "tokens"
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"))
+    expiration = Column(DateTime)
+    token = Column(String, unique=True, index=True)
+    user = relationship("User", back_populates="tokens")
 
 class ModelDB(Base):
     __tablename__ = "models"
@@ -85,7 +239,104 @@ class RenderDB(Base):
     name = Column(String, index=True)
     user_id = Column(Integer, ForeignKey("users.id"))
 
-Base.metadata.create_all(bind=engine)
+class ServerType(str, enum.Enum):
+    AI = "AI"
+    RENDER = "RENDER"
+
+class ServerStatus(str, enum.Enum):
+    ONLINE = "ONLINE"
+    OFFLINE = "OFFLINE"
+
+class Server(Base):
+    __tablename__ = "servers"
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"))
+    name = Column(String, index=True)
+    gpu = Column(JSON, nullable=True)
+    cpu = Column(JSON, nullable=True)
+    ram = Column(String)
+    type = Column(Enum(ServerType))
+    worker_type = Column(Enum(WorkerType), nullable=True)
+    description = Column(String)
+    shared = Column(Boolean, default=False)
+    status = Column(Enum(ServerStatus), default=ServerStatus.OFFLINE)
+    token = Column(String, unique=True)
+    is_shared = Column(Boolean, default=False)
+    tasks_limit = Column(Integer, default=1)
+    user = relationship("User", back_populates="servers")
+
+User.servers = relationship("Server", back_populates="user")
+
+class ServerCreateSchema(BaseModel):
+    name: str
+    type: ServerType
+    worker_type: Optional[WorkerType] = None
+    description: str
+    is_shared: bool = False
+    tasks_limit: int = 1
+
+class ServerUpdateSchema(BaseModel):
+    name: Optional[str] = None
+    type: Optional[ServerType] = None
+    description: Optional[str] = None
+    is_shared: Optional[bool] = None
+    tasks_limit: Optional[int] = None
+
+class ServerSelfUpdateSchema(BaseModel):
+    gpu: Optional[Dict] = None
+    cpu: Optional[Dict] = None
+    ram: str
+
+class ServerResponseSchema(BaseModel):
+    id: int
+    user_id: int
+    name: str
+    gpu: Optional[Dict]
+    cpu: Optional[Dict]
+    ram: str
+    type: ServerType
+    worker_type: Optional[WorkerType]
+    description: str
+    shared: bool
+    status: ServerStatus
+    token: str
+    is_shared: bool
+    tasks_limit: int
+
+    class Config:
+        from_attributes = True
+
+class ServerListResponseSchema(BaseModel):
+    page: int
+    limit: int
+    total_count: int
+    items: List[ServerResponseSchema]
+
+class ServerConnectionManager:
+    def __init__(self):
+        self.active_connections: Dict[int, List[WebSocket]] = {}
+
+    async def connect(self, server_id: int, websocket: WebSocket):
+        await websocket.accept()
+        if server_id not in self.active_connections:
+            self.active_connections[server_id] = []
+        self.active_connections[server_id].append(websocket)
+
+    def disconnect(self, server_id: int, websocket: WebSocket):
+        if server_id in self.active_connections:
+            self.active_connections[server_id].remove(websocket)
+            if not self.active_connections[server_id]:
+                del self.active_connections[server_id]
+
+    async def broadcast(self, server_id: int, message: dict):
+        if server_id in self.active_connections:
+            for connection in self.active_connections[server_id]:
+                await connection.send_json(message)
+
+server_manager = ServerConnectionManager()
+
+def generate_server_token() -> str:
+    return secrets.token_urlsafe(32)
 
 ########################################
 # Schemas
@@ -95,17 +346,59 @@ class UserAuthSchema(BaseModel):
     password: str
 
 class UserRegisterSchema(BaseModel):
-    username: str
-    password: str
+    login: str
     email: str
+    password: str
 
-class UserUpdatePasswordSchema(BaseModel):
-    username: str
-    new_password: str
-    old_password: str
+class UserUpdateSchema(BaseModel):
+    email: Optional[str] = None
+    old_password: Optional[str] = None
+    new_password: Optional[str] = None
+    avatar: Optional[str] = None
 
-class UserUpdateRoleSchema(BaseModel):
-    role: str
+class UserDeleteSchema(BaseModel):
+    password: str
+
+class UserAdminUpdateSchema(BaseModel):
+    email: Optional[str] = None
+    password: Optional[str] = None
+    role: Optional[UserRole] = None
+    is_active: Optional[bool] = None
+    is_banned: Optional[bool] = None
+    objections: Optional[str] = None
+    aws_secret_key: Optional[str] = None
+    aws_access_key: Optional[str] = None
+    minio_secret_key: Optional[str] = None
+    minio_access_key: Optional[str] = None
+    avatar: Optional[str] = None
+
+class UserResponseSchema(BaseModel):
+    id: int
+    login: str
+    email: str
+    avatar: Optional[str]
+    role: UserRole
+    
+    class Config:
+        from_attributes = True
+
+class UserAdminResponseSchema(BaseModel):
+    id: int
+    login: str
+    email: str
+    avatar: Optional[str]
+    role: UserRole
+    is_active: bool
+    is_banned: bool
+    objections: Optional[str]
+    aws_secret_key: str
+    aws_access_key: str
+    minio_secret_key: str
+    minio_access_key: str
+    password: str
+    
+    class Config:
+        from_attributes = True
 
 class ModelCreateSchema(BaseModel):
     name: str
@@ -122,6 +415,8 @@ class TaskPostPhotoSchema(BaseModel):
     USER_ID: int
     MODEL_ID: int
     RENDER_NAME: str
+    progress: float = 0.0
+    description: str = ""
 
 class TaskPostVideoSchema(BaseModel):
     USER_ID: int
@@ -129,9 +424,109 @@ class TaskPostVideoSchema(BaseModel):
     RENDER_NAME: str
     FRAME_START: int = 0
     FRAME_END: int
+    progress: float = 0.0
+    description: str = ""
 
 class TaskPostAiModelSchema(BaseModel):
     USER_ID: int
+    progress: float = 0.0
+    description: str = ""
+
+class UserUpdateProfileSchema(BaseModel):
+    email: str
+    current_password: str
+    new_password: str
+
+class StorageType(str, enum.Enum):
+    AWS = "AWS"
+    MINIO = "MINIO"
+
+class ThreeDModel(Base):
+    __tablename__ = "three_d_models"
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"))
+    name = Column(String, index=True)
+    extension = Column(String)
+    size = Column(String)  # in MB
+    storage_type = Column(Enum(StorageType), default=StorageType.MINIO)
+    path = Column(String)
+    version = Column(String, default="1.0")
+    user = relationship("User", back_populates="three_d_models")
+
+User.three_d_models = relationship("ThreeDModel", back_populates="user")
+
+class ThreeDModelCreateSchema(BaseModel):
+    name: str
+    extension: str
+    size: str
+    storage_type: StorageType = StorageType.MINIO
+
+class ThreeDModelUpdateSchema(BaseModel):
+    name: Optional[str] = None
+    version: Optional[str] = None
+    extension: Optional[str] = None
+    is_upgrade_file: bool = False
+
+class ThreeDModelResponseSchema(BaseModel):
+    id: int
+    user_id: int
+    name: str
+    extension: str
+    size: str
+    storage_type: StorageType
+    path: str
+    version: str
+    access_key: Optional[str] = None
+    secret_key: Optional[str] = None
+
+    class Config:
+        from_attributes = True
+
+class ThreeDModelListResponseSchema(BaseModel):
+    page: int
+    limit: int
+    total_count: int
+    items: List[ThreeDModelResponseSchema]
+
+class AiModel(Base):
+    __tablename__ = "ai_models"
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"))
+    name = Column(String, index=True)
+    storage_type = Column(Enum(StorageType), default=StorageType.MINIO)
+    path = Column(String)
+    is_public = Column(Boolean, default=False)
+    user = relationship("User", back_populates="ai_models")
+
+User.ai_models = relationship("AiModel", back_populates="user")
+
+class AiModelCreateSchema(BaseModel):
+    name: str
+    storage_type: StorageType = StorageType.MINIO
+    is_public: bool = False
+
+class AiModelUpdateSchema(BaseModel):
+    name: Optional[str] = None
+    is_public: Optional[bool] = None
+
+class AiModelResponseSchema(BaseModel):
+    id: int
+    user_id: int
+    name: str
+    storage_type: StorageType
+    path: str
+    is_public: bool
+    access_key: Optional[str] = None
+    secret_key: Optional[str] = None
+
+    class Config:
+        from_attributes = True
+
+class AiModelListResponseSchema(BaseModel):
+    page: int
+    limit: int
+    total_count: int
+    items: List[AiModelResponseSchema]
 
 ########################################
 # CRUD Classes
@@ -248,218 +643,237 @@ def get_current_user_id(token: str = Depends(oauth2_scheme)) -> int:
 
 from fastapi import Form
 
-@app.post("/auth")
-def login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)):
-    """
-    Authenticates user with LDAP. On success, fetch or create local DB user record, then return JWT.
-    """
-    user_dn = f"uid={form_data.username},ou=users,dc=example,dc=com"
+# Password hashing
+pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
-    try:
-        # Attempt LDAP bind
-        _conn = Connection(Server(OPENLDAP_URL), user_dn, form_data.password, auto_bind=True)
-    except:
-        raise HTTPException(status_code=401, detail="LDAP Invalid Credentials")
+# FastAPI app
+app = FastAPI()
 
-    # If LDAP ok, let's fetch local user from DB
-    local_user = db.query(User).filter(User.username == form_data.username).first()
-    if not local_user:
-        hashed_password = ldap_salted_sha1.hash(form_data.password)
-        # create local user with default role = user
-        # hashed_password is optional, as we store in LDAP.
-        local_user = User(
-            username=form_data.username,
-            hashed_password=hashed_password,
-            role="user"
+# CORS middleware
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# Token verification middleware
+@app.middleware("http")
+async def verify_token_middleware(request: Request, call_next):
+    # Lista endpointów, które nie wymagają tokenu
+    public_paths = ["/register", "/token", "/metrics", "/docs", "/redoc", "/openapi.json"]
+    
+    if request.url.path not in public_paths:
+        authorization = request.headers.get("Authorization")
+        if not authorization or not authorization.startswith("Bearer "):
+            return JSONResponse(
+                status_code=401,
+                content={"detail": "Missing or invalid token"},
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        
+        token = authorization.split(" ")[1]
+        db = SessionLocal()
+        try:
+            user = verify_token(token, db)
+            if not user:
+                return JSONResponse(
+                    status_code=401,
+                    content={"detail": "Invalid or expired token"},
+                    headers={"WWW-Authenticate": "Bearer"},
+                )
+            # Dodaj użytkownika do request.state dla późniejszego użycia
+            request.state.user = user
+        finally:
+            db.close()
+    
+    response = await call_next(request)
+    return response
+
+# Authentication endpoints
+@app.post("/token")
+async def login(
+    form_data: OAuth2PasswordRequestForm = Depends(),
+    db: Session = Depends(get_db)
+):
+    user = db.query(User).filter(User.login == form_data.username).first()
+    if not user or not user.verify_password(form_data.password):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Incorrect username or password",
+            headers={"WWW-Authenticate": "Bearer"},
         )
-        db.add(local_user)
-        db.commit()
-        db.refresh(local_user)
+    
+    if not user.is_active:
+        raise HTTPException(status_code=400, detail="User is inactive")
+    if user.is_banned:
+        raise HTTPException(status_code=400, detail="User is banned")
+    
+    access_token = create_user_token(user, db)
+    return {"access_token": access_token, "token_type": "bearer"}
 
-    # Build token payload
-    payload = {
-        "id": local_user.id,
-        "username": local_user.username,
-        "role": local_user.role,
-        # 'sub' could also be local_user.username
-    }
-    token = create_access_token(payload)
+@app.post("/logout")
+async def logout(
+    all_devices: bool = False,
+    current_user: User = Depends(get_current_active_user),
+    token: str = Depends(oauth2_scheme),
+    db: Session = Depends(get_db)
+):
+    if all_devices:
+        db.query(Token).filter(Token.user_id == current_user.id).delete()
+    else:
+        db.query(Token).filter(Token.token == token).delete()
+    db.commit()
+    return {"message": "Successfully logged out"}
 
-    return {"access_token": token, "token_type": "bearer"}
-
-@app.post("/register/")
-def register(user: UserRegisterSchema, db: Session = Depends(get_db)):
-    """
-    Register user in LDAP + local DB.
-    """
-    conn = get_ldap_connection()
-    user_dn = f"uid={user.username},ou=users,dc=example,dc=com"
-
-    # Check if user exists in LDAP
-    conn.search("ou=users,dc=example,dc=com", f"(uid={user.username})")
-    if conn.entries:
-        raise HTTPException(status_code=400, detail="User Already In LDAP")
-
-    hashed_password = ldap_salted_sha1.hash(user.password)
-
-    attributes = {
-        "objectClass": ["inetOrgPerson", "posixAccount", "top"],
-        "cn": "Test User",
-        "sn": "User",
-        "uid": user.username,
-        "mail": user.email,
-        "userPassword": hashed_password,
-        "uidNumber": "1001",
-        "gidNumber": "1001",
-        "homeDirectory": f"/home/{user.username}",
-    }
-
-    if not conn.add(user_dn, attributes=attributes):
-        raise HTTPException(status_code=500, detail="Unable to register in LDAP.")
-
-    # Also create local DB record
-    local_user = db.query(User).filter(User.username == user.username).first()
-    if local_user:
-        raise HTTPException(status_code=400, detail="User Already In Local DB")
-
-    local_user = User(
-        username=user.username,
-        hashed_password=hashed_password,
-        role="user"
+@app.post("/register")
+async def register(
+    user_data: UserRegisterSchema,
+    db: Session = Depends(get_db)
+):
+    if db.query(User).filter(User.login == user_data.login).first():
+        raise HTTPException(status_code=400, detail="Login already registered")
+    if db.query(User).filter(User.email == user_data.email).first():
+        raise HTTPException(status_code=400, detail="Email already registered")
+    
+    # Create AWS credentials
+    aws_creds = create_aws_credentials()
+    minio_creds = create_minio_credentials()
+    
+    # Create user
+    hashed_password = pwd_context.hash(user_data.password)
+    db_user = User(
+        login=user_data.login,
+        email=user_data.email,
+        password=hashed_password,
+        role=UserRole.USER,
+        is_active=True,
+        is_banned=False,
+        aws_access_key=aws_creds["access_key"],
+        aws_secret_key=aws_creds["secret_key"],
+        minio_access_key=minio_creds["access_key"],
+        minio_secret_key=minio_creds["secret_key"]
     )
-    db.add(local_user)
+    
+    db.add(db_user)
     db.commit()
-    db.refresh(local_user)
+    db.refresh(db_user)
+    
+    return {"message": "User created successfully"}
 
-    return {"msg": "User registered successfully.", "username": user.username, "role": "User"}
+@app.get("/users/me", response_model=UserResponseSchema)
+async def read_user_me(
+    current_user: User = Depends(get_current_active_user)
+):
+    return current_user
 
-@app.post("/change-password/")
-def change_password(user: UserUpdatePasswordSchema):
-    """
-    Change password in LDAP.
-    """
-    user_dn = f"uid={user.username},ou=users,dc=example,dc=com"
-    try:
-        # Check old password correctness
-        test_conn = Connection(Server(OPENLDAP_URL), user_dn, user.old_password, auto_bind=True)
-        test_conn.unbind()
-    except:
-        raise HTTPException(status_code=401, detail="Incorrect Old Password")
-
-    # If old password is correct, proceed
-    conn = get_ldap_connection()
-    hashed_password = ldap_salted_sha1.hash(user.new_password)
-
-    conn.modify(user_dn, {'userPassword': [(MODIFY_REPLACE, [hashed_password])]})
-
-    if conn.result["description"] != "success":
-        raise HTTPException(status_code=500, detail="LDAP Password Change Error")
-
-    return {"message": "Password Changed Successfully."}
-
-@app.get("/users/{user_id}")
-def get_user(user_id: int, db: Session = Depends(get_db), token: str = Depends(oauth2_scheme)):
-    role = get_current_user_role(token)
-    if role != "admin" and get_current_user_id(token) != user_id:
-        raise HTTPException(status_code=403, detail="Not allowed")
-    user_obj = db.query(User).filter(User.id == user_id).first()
-    if not user_obj:
-        raise HTTPException(status_code=404, detail="User not found")
-    return {"id": user_obj.id, "username": user_obj.username, "role": user_obj.role}
-
-class UserUpdateSchema(BaseModel):
-    role: Optional[str]
-
-@app.put("/users/{user_id}")
-def update_user(user_id: int, user_data: UserUpdateSchema, db: Session = Depends(get_db), token: str = Depends(oauth2_scheme)):
-    role = get_current_user_role(token)
-    if role != "admin" and get_current_user_id(token) != user_id or role != "admin" and get_current_user_id(token) == user_id:
-        raise HTTPException(status_code=403, detail="Not allowed")
-    user_obj = db.query(User).filter(User.id == user_id).first()
-    if not user_obj:
-        raise HTTPException(status_code=404, detail="User not found")
-    if user_data.role:
-        user_obj.role = user_data.role
+@app.put("/users/me")
+async def update_user(
+    user_data: UserUpdateSchema,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db)
+):
+    if user_data.email:
+        if user_data.old_password is None:
+            raise HTTPException(status_code=400, detail="Password required to change email")
+        if not current_user.verify_password(user_data.old_password):
+            raise HTTPException(status_code=400, detail="Incorrect password")
+        if db.query(User).filter(User.email == user_data.email, User.id != current_user.id).first():
+            raise HTTPException(status_code=400, detail="Email already registered")
+        current_user.email = user_data.email
+    
+    if user_data.new_password:
+        if not user_data.old_password:
+            raise HTTPException(status_code=400, detail="Old password required")
+        if not current_user.verify_password(user_data.old_password):
+            raise HTTPException(status_code=400, detail="Incorrect password")
+        current_user.password = pwd_context.hash(user_data.new_password)
+    
+    if user_data.avatar:
+        current_user.avatar = compress_image(user_data.avatar)
+    
     db.commit()
-    db.refresh(user_obj)
-    return {"msg": "User updated", "role": user_obj.role}
+    return {"message": "User updated successfully"}
 
-@app.delete("/users/{user_id}")
-def delete_user(user_id: int, db: Session = Depends(get_db), token: str = Depends(oauth2_scheme)):
-    role = get_current_user_role(token)
-    if role != "admin" and get_current_user_id(token) != user_id:
-        raise HTTPException(status_code=403, detail="Not allowed")
-    user_obj = db.query(User).filter(User.id == user_id).first()
-    if not user_obj:
-        raise HTTPException(status_code=404, detail="User not found")
-    db.delete(user_obj)
+@app.delete("/users/me")
+async def delete_user(
+    user_data: UserDeleteSchema,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db)
+):
+    if not current_user.verify_password(user_data.password):
+        raise HTTPException(status_code=400, detail="Incorrect password")
+    
+    db.delete(current_user)
     db.commit()
-    return {"msg": "User deleted"}
+    return {"message": "User deleted successfully"}
 
-########################################
-# Models Endpoints
-########################################
-
-@app.get("/models/")
-def get_models(
+@app.get("/admin/users", response_model=List[UserAdminResponseSchema])
+async def read_users(
     page: int = Query(1, gt=0),
     limit: int = Query(10, gt=0),
-    db: Session = Depends(get_db),
-    token: str = Depends(oauth2_scheme)
+    current_user: User = Depends(get_current_admin_user),
+    db: Session = Depends(get_db)
 ):
-    role = get_current_user_role(token)
-    user_id = get_current_user_id(token)
-    query = models_crud.get_objects_list_for_user(db, user_id, role)
-    total_count = query.count()
-    items = query.offset((page - 1) * limit).limit(limit).all()
-    if not items:
-        raise HTTPException(status_code=404, detail="Not found")
-    return {
-        "page": page,
-        "limit": limit,
-        "total_count": total_count,
-        "items": items
-    }
+    users = db.query(User).offset((page - 1) * limit).limit(limit).all()
+    return users
 
-@app.get("/models/{model_id}")
-def get_model(model_id: int, db: Session = Depends(get_db), token: str = Depends(oauth2_scheme)):
-    role = get_current_user_role(token)
-    user_id = get_current_user_id(token)
-    obj = models_crud.get_single_object_for_user(db, model_id, user_id, role)
-    if not obj:
-        raise HTTPException(status_code=404, detail="Not found")
-    return obj
+@app.get("/admin/users/{user_id}", response_model=UserAdminResponseSchema)
+async def read_user(
+    user_id: int,
+    current_user: User = Depends(get_current_admin_user),
+    db: Session = Depends(get_db)
+):
+    user = db.query(User).filter(User.id == user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    return user
 
-@app.post("/models")
-def create_model(model: ModelCreateSchema, db: Session = Depends(get_db), token: str = Depends(oauth2_scheme)):
-    # Only logged in can create
-    role = get_current_user_role(token)
-    # 'user_id' in payload is set as a fingerprint of ownership.
-    # If normal user tries to set different user_id => in real scenario we'd override.
-    if role != "admin":
-        forced_data = ModelCreateSchema(name=model.name, user_id=get_current_user_id(token))
-        created = models_crud.create(db, forced_data)
-    else:
-        created = models_crud.create(db, model)
-    return created
+@app.put("/admin/users/{user_id}")
+async def update_user_admin(
+    user_id: int,
+    user_data: UserAdminUpdateSchema,
+    current_user: User = Depends(get_current_admin_user),
+    db: Session = Depends(get_db)
+):
+    user = db.query(User).filter(User.id == user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    
+    # Check permissions
+    if user.role in [UserRole.ADMIN, UserRole.SUPER_ADMIN]:
+        if current_user.role != UserRole.SUPER_ADMIN:
+            raise HTTPException(status_code=403, detail="Not authorized to modify admin users")
+    
+    # Update fields
+    for field, value in user_data.dict(exclude_unset=True).items():
+        if field == "password" and value:
+            setattr(user, field, pwd_context.hash(value))
+        else:
+            setattr(user, field, value)
+    
+    db.commit()
+    return {"message": "User updated successfully"}
 
-@app.put("/models/{model_id}")
-def update_model(model_id: int, updates: ModelUpdateSchema, db: Session = Depends(get_db), token: str = Depends(oauth2_scheme)):
-    role = get_current_user_role(token)
-    user_id = get_current_user_id(token)
-    updated_obj = models_crud.update(db, model_id, user_id, role, updates.dict(exclude_unset=True))
-    if not updated_obj:
-        raise HTTPException(status_code=404, detail="Not found or not authorized")
-    return updated_obj
-
-@app.delete("/models/{model_id}")
-def delete_model(model_id: int, db: Session = Depends(get_db), token: str = Depends(oauth2_scheme)):
-    role = get_current_user_role(token)
-    user_id = get_current_user_id(token)
-    success = models_crud.delete(db, model_id, user_id, role)
-    if not success:
-        raise HTTPException(status_code=404, detail="Not found or not authorized")
-    return {"msg": "Deleted model"}
+@app.delete("/admin/users/{user_id}")
+async def delete_user_admin(
+    user_id: int,
+    current_user: User = Depends(get_current_admin_user),
+    db: Session = Depends(get_db)
+):
+    user = db.query(User).filter(User.id == user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    
+    # Check permissions
+    if user.role in [UserRole.ADMIN, UserRole.SUPER_ADMIN]:
+        if current_user.role != UserRole.SUPER_ADMIN:
+            raise HTTPException(status_code=403, detail="Not authorized to delete admin users")
+    
+    db.delete(user)
+    db.commit()
+    return {"message": "User deleted successfully"}
 
 ########################################
 # Renders Endpoints
@@ -469,11 +883,16 @@ def get_renders(
     page: int = Query(1, gt=0),
     limit: int = Query(10, gt=0),
     db: Session = Depends(get_db),
+    current_user_id: int = Depends(get_current_user_id),
     token: str = Depends(oauth2_scheme)
 ):
     role = get_current_user_role(token)
     user_id = get_current_user_id(token)
-    query = renders_crud.get_objects_list_for_user(db, user_id, role)
+    
+    if user_id != current_user_id:
+        raise HTTPException(status_code=403, detail="Not authorized to read renders list")
+
+    query = renders_crud.get_objects_list_for_user(db, current_user_id, role)
     total_count = query.count()
     items = query.offset((page - 1) * limit).limit(limit).all()
     if not items:
@@ -486,28 +905,56 @@ def get_renders(
     }
 
 @app.get("/renders/{render_id}")
-def get_render(render_id: int, db: Session = Depends(get_db), token: str = Depends(oauth2_scheme)):
+def get_render(
+    render_id: int, 
+    db: Session = Depends(get_db), 
+    current_user_id: int = Depends(get_current_user_id),
+    token: str = Depends(oauth2_scheme)
+):
     role = get_current_user_role(token)
     user_id = get_current_user_id(token)
-    obj = renders_crud.get_single_object_for_user(db, render_id, user_id, role)
+    
+    if user_id != current_user_id:
+        raise HTTPException(status_code=403, detail="Not authorized to read this render")
+
+    obj = renders_crud.get_single_object_for_user(db, render_id, current_user_id, role)
     if not obj:
-        raise HTTPException(status_code=404, detail="Not found")
+        raise HTTPException(status_code=404, detail="Not found or not authorized")
     return obj
 
 @app.put("/renders/{render_id}")
-def update_render(render_id: int, updates: RenderUpdateSchema, db: Session = Depends(get_db), token: str = Depends(oauth2_scheme)):
+def update_render(
+    render_id: int, 
+    updates: RenderUpdateSchema, 
+    db: Session = Depends(get_db), 
+    current_user_id: int = Depends(get_current_user_id),
+    token: str = Depends(oauth2_scheme)
+):
     role = get_current_user_role(token)
     user_id = get_current_user_id(token)
-    updated_obj = renders_crud.update(db, render_id, user_id, role, updates.dict())
+    
+    if user_id != current_user_id:
+        raise HTTPException(status_code=403, detail="Not authorized to update this render")
+
+    updated_obj = renders_crud.update(db, render_id, current_user_id, role, updates.dict())
     if not updated_obj:
         raise HTTPException(status_code=404, detail="Not found or not authorized")
     return updated_obj
 
 @app.delete("/renders/{render_id}")
-def delete_render(render_id: int, db: Session = Depends(get_db), token: str = Depends(oauth2_scheme)):
+def delete_render(
+    render_id: int, 
+    db: Session = Depends(get_db), 
+    current_user_id: int = Depends(get_current_user_id),
+    token: str = Depends(oauth2_scheme)
+):
     role = get_current_user_role(token)
     user_id = get_current_user_id(token)
-    success = renders_crud.delete(db, render_id, user_id, role)
+    
+    if user_id != current_user_id:
+        raise HTTPException(status_code=403, detail="Not authorized to delete this render")
+
+    success = renders_crud.delete(db, render_id, current_user_id, role)
     if not success:
         raise HTTPException(status_code=404, detail="Not found or not authorized")
     return {"msg": "Deleted render"}
@@ -520,10 +967,18 @@ def get_tasks(
     status: Optional[str] = Query(None),
     page: int = 1,
     limit: int = 10,
+    current_user_id: int = Depends(get_current_user_id),
     token: str = Depends(oauth2_scheme)
 ):
-    # Only mock pagination
+    role = get_current_user_role(token)
+    user_id = get_current_user_id(token)
+    
+    if user_id != current_user_id:
+        raise HTTPException(status_code=403, detail="Not authorized to read tasks list")
+
     query_filter = {} if not status else {"status": status}
+    if role != "admin":
+        query_filter["user_id"] = current_user_id
     cursor = mongo_db.render_tasks.find(query_filter).skip((page - 1) * limit).limit(limit)
     return list(cursor)
 
@@ -531,23 +986,33 @@ def get_tasks(
 def create_task(
     photo: Optional[TaskPostPhotoSchema] = None,
     video: Optional[TaskPostVideoSchema] = None,
+    current_user_id: int = Depends(get_current_user_id),
     token: str = Depends(oauth2_scheme)
 ):
-    # Decide if it's photo or video
+    role = get_current_user_role(token)
+    user_id = get_current_user_id(token)
+    
+    if user_id != current_user_id:
+        raise HTTPException(status_code=403, detail="Not authorized to create tasks")
+
     if photo:
+        if photo.USER_ID != current_user_id:
+            raise HTTPException(status_code=403, detail="Not authorized to create task for this user")
         data = {
             "USER_ID": photo.USER_ID,
             "MODEL_ID": photo.MODEL_ID,
             "RENDER_NAME": photo.RENDER_NAME,
-            "SOFTWARE_FLAGS": "photo_rendering_flags",  # example
+            "SOFTWARE_FLAGS": "photo_rendering_flags",
             "status": "active"
         }
     elif video:
+        if video.USER_ID != current_user_id:
+            raise HTTPException(status_code=403, detail="Not authorized to create task for this user")
         data = {
             "USER_ID": video.USER_ID,
             "MODEL_ID": video.MODEL_ID,
             "RENDER_NAME": video.RENDER_NAME,
-            "SOFTWARE_FLAGS": "video_rendering_flags",  # example
+            "SOFTWARE_FLAGS": "video_rendering_flags",
             "FRAME_START": video.FRAME_START,
             "FRAME_END": video.FRAME_END,
             "status": "active"
@@ -555,27 +1020,47 @@ def create_task(
     else:
         raise HTTPException(status_code=422, detail="Provide either photo or video payload")
 
-    # Insert into Mongo
     inserted_id = mongo_db.render_tasks.insert_one(data).inserted_id
-
-    # Trigger Jenkins
     success = JenkinsAPI.trigger_render_task(data)
-
     return {"task_id": str(inserted_id), "status": "triggered" if success else "failed"}
 
 @app.put("/renders/tasks/{task_id}")
 def update_task(
     task_id: str,
-    action: str = Body(..., embed=True),  # 'stop' or 'resume'
+    action: str = Body(..., embed=True),
+    current_user_id: int = Depends(get_current_user_id),
     token: str = Depends(oauth2_scheme)
 ):
+    role = get_current_user_role(token)
+    user_id = get_current_user_id(token)
+    
+    if user_id != current_user_id:
+        raise HTTPException(status_code=403, detail="Not authorized to update tasks")
+
+    task = mongo_db.render_tasks.find_one({"_id": task_id})
+    if not task or (task.get("USER_ID") != current_user_id):
+        raise HTTPException(status_code=404, detail="Task not found or not authorized")
+    
     new_status = "stopped" if action == "stop" else "resumed"
     mongo_db.render_tasks.update_one({"_id": task_id}, {"$set": {"status": new_status}})
     return {"status": new_status}
 
 @app.delete("/renders/tasks/{task_id}")
-def delete_task(task_id: str, token: str = Depends(oauth2_scheme)):
-    # stop task w/o removing from DB
+def delete_task(
+    task_id: str, 
+    current_user_id: int = Depends(get_current_user_id),
+    token: str = Depends(oauth2_scheme)
+):
+    role = get_current_user_role(token)
+    user_id = get_current_user_id(token)
+    
+    if user_id != current_user_id:
+        raise HTTPException(status_code=403, detail="Not authorized to delete tasks")
+
+    task = mongo_db.render_tasks.find_one({"_id": task_id})
+    if not task or (task.get("USER_ID") != current_user_id):
+        raise HTTPException(status_code=404, detail="Task not found or not authorized")
+    
     mongo_db.render_tasks.update_one({"_id": task_id}, {"$set": {"status": "stopped"}})
     return {"status": "stopped"}
 
@@ -587,47 +1072,84 @@ def get_tasks(
     status: Optional[str] = Query(None),
     page: int = 1,
     limit: int = 10,
+    current_user_id: int = Depends(get_current_user_id),
     token: str = Depends(oauth2_scheme)
 ):
-    # Only mock pagination
+    role = get_current_user_role(token)
+    user_id = get_current_user_id(token)
+    
+    if user_id != current_user_id:
+        raise HTTPException(status_code=403, detail="Not authorized to read AI tasks list")
+
     query_filter = {} if not status else {"status": status}
+    if role != "admin":
+        query_filter["user_id"] = current_user_id
     cursor = mongo_db.ai_tasks.find(query_filter).skip((page - 1) * limit).limit(limit)
     return list(cursor)
 
 @app.post("/ai/tasks")
 def create_task(
     ai_model: Optional[TaskPostAiModelSchema] = None,
+    current_user_id: int = Depends(get_current_user_id),
     token: str = Depends(oauth2_scheme)
 ):
-    # Decide if it's photo or video
+    role = get_current_user_role(token)
+    user_id = get_current_user_id(token)
+    
+    if user_id != current_user_id:
+        raise HTTPException(status_code=403, detail="Not authorized to create AI tasks")
+
     if ai_model:
+        if ai_model.USER_ID != current_user_id:
+            raise HTTPException(status_code=403, detail="Not authorized to create task for this user")
         data = {
-            "status": "active"
+            "status": "active",
+            "user_id": current_user_id
         }
     else:
-        raise HTTPException(status_code=422, detail="Provide either photo or video payload")
+        raise HTTPException(status_code=422, detail="Provide AI model payload")
 
-    # Insert into Mongo
     inserted_id = mongo_db.ai_tasks.insert_one(data).inserted_id
-
-    # Trigger Jenkins
     success = JenkinsAPI.trigger_ai_task(data)
-
     return {"task_id": str(inserted_id), "status": "triggered" if success else "failed"}
 
 @app.put("/ai/tasks/{task_id}")
 def update_task(
     task_id: str,
-    action: str = Body(..., embed=True),  # 'stop' or 'resume'
+    action: str = Body(..., embed=True),
+    current_user_id: int = Depends(get_current_user_id),
     token: str = Depends(oauth2_scheme)
 ):
+    role = get_current_user_role(token)
+    user_id = get_current_user_id(token)
+    
+    if user_id != current_user_id:
+        raise HTTPException(status_code=403, detail="Not authorized to update AI tasks")
+
+    task = mongo_db.ai_tasks.find_one({"_id": task_id})
+    if not task or (task.get("user_id") != current_user_id):
+        raise HTTPException(status_code=404, detail="Task not found or not authorized")
+    
     new_status = "stopped" if action == "stop" else "resumed"
     mongo_db.ai_tasks.update_one({"_id": task_id}, {"$set": {"status": new_status}})
     return {"status": new_status}
 
 @app.delete("/ai/tasks/{task_id}")
-def delete_task(task_id: str, token: str = Depends(oauth2_scheme)):
-    # stop task w/o removing from DB
+def delete_task(
+    task_id: str, 
+    current_user_id: int = Depends(get_current_user_id),
+    token: str = Depends(oauth2_scheme)
+):
+    role = get_current_user_role(token)
+    user_id = get_current_user_id(token)
+    
+    if user_id != current_user_id:
+        raise HTTPException(status_code=403, detail="Not authorized to delete AI tasks")
+
+    task = mongo_db.ai_tasks.find_one({"_id": task_id})
+    if not task or (task.get("user_id") != current_user_id):
+        raise HTTPException(status_code=404, detail="Task not found or not authorized")
+    
     mongo_db.ai_tasks.update_one({"_id": task_id}, {"$set": {"status": "stopped"}})
     return {"status": "stopped"}
 
@@ -637,3 +1159,1116 @@ def delete_task(task_id: str, token: str = Depends(oauth2_scheme)):
 @app.get("/metrics")
 def metrics():
     return generate_latest()
+
+@app.put("/user/profile")
+async def update_user_profile(
+    profile_data: UserUpdateProfileSchema,
+    current_user_id: int = Depends(get_current_user_id),
+    db: Session = Depends(get_db),
+    token: str = Depends(oauth2_scheme)
+):
+    role = get_current_user_role(token)
+    user_id = get_current_user_id(token)
+    
+    if user_id != current_user_id:
+        raise HTTPException(status_code=403, detail="Not authorized to update this profile")
+
+    user = db.query(User).filter(User.id == current_user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    # Verify current password
+    if not verify_password(profile_data.current_password, user.password):
+        raise HTTPException(status_code=401, detail="Current password is incorrect")
+
+    # Update email and password
+    user.email = profile_data.email
+    user.password = get_password_hash(profile_data.new_password)
+    
+    db.commit()
+    return {"message": "Profile updated successfully"}
+
+@app.delete("/user/delete")
+async def delete_user_account(
+    delete_data: UserDeleteSchema,
+    current_user_id: int = Depends(get_current_user_id),
+    db: Session = Depends(get_db),
+    token: str = Depends(oauth2_scheme)
+):
+    role = get_current_user_role(token)
+    user_id = get_current_user_id(token)
+    
+    if user_id != current_user_id:
+        raise HTTPException(status_code=403, detail="Not authorized to delete this account")
+
+    if delete_data.password != "DELETE":
+        raise HTTPException(status_code=400, detail="Invalid confirmation text")
+
+    user = db.query(User).filter(User.id == current_user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    # Delete user's data
+    db.query(ModelDB).filter(ModelDB.user_id == current_user_id).delete()
+    db.query(RenderDB).filter(RenderDB.user_id == current_user_id).delete()
+    db.delete(user)
+    
+    db.commit()
+    return {"message": "Account deleted successfully"}
+
+########################################
+#  WebSocket Configuration  #
+########################################
+
+class ConnectionManager:
+    def __init__(self):
+        self.active_connections: List[WebSocket] = []
+
+    async def connect(self, websocket: WebSocket):
+        await websocket.accept()
+        self.active_connections.append(websocket)
+
+    def disconnect(self, websocket: WebSocket):
+        self.active_connections.remove(websocket)
+
+    async def broadcast(self, message: dict):
+        for connection in self.active_connections:
+            await connection.send_json(message)
+
+manager = ConnectionManager()
+
+########################################
+# Servers Endpoints
+########################################
+
+@app.post("/servers", response_model=ServerResponseSchema)
+def create_server(
+    server: ServerCreateSchema,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db)
+):
+    # Sprawdź czy typ serwera to AI i czy podano worker_type
+    if server.type == ServerType.AI and not server.worker_type:
+        raise HTTPException(
+            status_code=400, 
+            detail="Worker type is required for AI servers"
+        )
+    
+    # Jeśli worker_type to MASTER, dodaj informację o widoczności w sieci
+    if server.worker_type == WorkerType.MASTER:
+        if not server.is_shared:
+            raise HTTPException(
+                status_code=400,
+                detail="MASTER worker must be network visible (is_shared=true) for SLAVE workers to connect"
+            )
+
+    server_token = generate_server_token()
+    db_server = Server(
+        user_id=current_user.id,
+        name=server.name,
+        type=server.type,
+        description=server.description,
+        is_shared=server.is_shared,
+        token=server_token,
+        worker_type=server.worker_type,
+        tasks_limit=server.tasks_limit,
+        ram="",  # Początkowo puste, zostanie zaktualizowane przez serwer
+        status=ServerStatus.OFFLINE
+    )
+    
+    db.add(db_server)
+    db.commit()
+    db.refresh(db_server)
+    
+    return db_server
+
+@app.put("/servers/{server_id}", response_model=ServerResponseSchema)
+def update_server(
+    server_id: int,
+    server: ServerUpdateSchema,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db)
+):
+    # Sprawdź uprawnienia użytkownika
+    if current_user.role in [UserRole.ADMIN, UserRole.SUPER_ADMIN]:
+        db_server = db.query(Server).filter(Server.id == server_id).first()
+    else:
+        db_server = db.query(Server).filter(
+            Server.id == server_id,
+            Server.user_id == current_user.id
+        ).first()
+
+    if not db_server:
+        raise HTTPException(status_code=404, detail="Server not found or not authorized")
+
+    # Aktualizuj tylko podane pola
+    update_data = server.dict(exclude_unset=True)
+    if not update_data:
+        raise HTTPException(status_code=400, detail="No fields to update")
+
+    # Sprawdź czy nie próbujemy zmienić zbyt wielu pól na raz
+    if len(update_data) > 1:
+        raise HTTPException(status_code=400, detail="Only one field can be updated at a time")
+
+    # Aktualizuj pole
+    for field, value in update_data.items():
+        setattr(db_server, field, value)
+    
+    db.commit()
+    db.refresh(db_server)
+    return db_server
+
+@app.put("/servers/{server_id}/self", response_model=ServerResponseSchema)
+async def self_update_server(
+    server_id: int,
+    update_data: ServerSelfUpdateSchema,
+    db: Session = Depends(get_db),
+    server: Server = Depends(get_current_server)
+):
+    # Sprawdź czy token serwera odpowiada serwerowi, który chcemy zaktualizować
+    if server.id != server_id:
+        raise HTTPException(status_code=403, detail="Not authorized to update this server")
+
+    # Aktualizuj dane serwera
+    server.gpu = update_data.gpu
+    server.cpu = update_data.cpu
+    server.ram = update_data.ram
+    server.status = ServerStatus.ONLINE
+    
+    db.commit()
+    db.refresh(server)
+    return server
+
+@app.delete("/servers/{server_id}")
+def delete_server(
+    server_id: int,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db)
+):
+    # Sprawdź uprawnienia użytkownika
+    if current_user.role in [UserRole.ADMIN, UserRole.SUPER_ADMIN]:
+        db_server = db.query(Server).filter(Server.id == server_id).first()
+    else:
+        db_server = db.query(Server).filter(
+            Server.id == server_id,
+            Server.user_id == current_user.id
+        ).first()
+
+    if not db_server:
+        raise HTTPException(status_code=404, detail="Server not found or not authorized")
+
+    db.delete(db_server)
+    db.commit()
+    return {"message": "Server deleted successfully"}
+
+@app.get("/servers", response_model=ServerListResponseSchema)
+def get_servers(
+    page: int = Query(1, gt=0),
+    limit: int = Query(10, gt=0),
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db)
+):
+    # Przygotuj zapytanie bazowe
+    if current_user.role in [UserRole.ADMIN, UserRole.SUPER_ADMIN]:
+        # Admini widzą wszystkie serwery
+        query = db.query(Server)
+    else:
+        # Zwykli użytkownicy widzą swoje serwery i publiczne
+        query = db.query(Server).filter(
+            (Server.user_id == current_user.id) | 
+            (Server.is_shared == True)
+        )
+    
+    # Wykonaj zapytanie z paginacją
+    total_count = query.count()
+    items = query.offset((page - 1) * limit).limit(limit).all()
+    
+    return {
+        "page": page,
+        "limit": limit,
+        "total_count": total_count,
+        "items": items
+    }
+
+@app.get("/servers/{server_id}", response_model=ServerResponseSchema)
+def get_server(
+    server_id: int,
+    current_user: User = Depends(get_current_active_user),
+    token: Optional[str] = Header(None, alias="Server-Token"),
+    db: Session = Depends(get_db)
+):
+    # Najpierw sprawdź czy to nie jest token serwera
+    if token:
+        server = verify_server_token(token, db)
+        if server and server.id == server_id:
+            return server
+
+    # Jeśli nie jest to token serwera, sprawdź uprawnienia użytkownika
+    if current_user.role in [UserRole.ADMIN, UserRole.SUPER_ADMIN]:
+        server = db.query(Server).filter(Server.id == server_id).first()
+    else:
+        server = db.query(Server).filter(
+            Server.id == server_id,
+            ((Server.user_id == current_user.id) | (Server.is_shared == True))
+        ).first()
+
+    if not server:
+        raise HTTPException(status_code=404, detail="Server not found or not authorized")
+    
+    return server
+
+@app.websocket("/servers/ws/health/{server_id}")
+async def websocket_server_health(
+    server_id: int,
+    websocket: WebSocket,
+    token: str = Query(...),
+    db: Session = Depends(get_db)
+):
+    # Pobierz serwer
+    server = db.query(Server).filter(Server.id == server_id).first()
+    if not server:
+        await websocket.close(code=4004, reason="Server not found")
+        return
+
+    try:
+        # Sprawdź czy to token serwera
+        if token == server.token:
+            await server_manager.connect(server_id, websocket)
+            try:
+                while True:
+                    data = await websocket.receive_json()
+                    await server_manager.broadcast(server_id, data)
+            except WebSocketDisconnect:
+                server_manager.disconnect(server_id, websocket)
+            return
+
+        # Jeśli nie jest to token serwera, sprawdź token użytkownika
+        decoded = decode_token(token)
+        if not decoded:
+            await websocket.close(code=4003, reason="Invalid token")
+            return
+
+        user_id = int(decoded.get("id", 0))
+        user = db.query(User).filter(User.id == user_id).first()
+        if not user:
+            await websocket.close(code=4003, reason="User not found")
+            return
+
+        # Sprawdź uprawnienia dostępu
+        if not server.is_shared and server.user_id != user.id:
+            await websocket.close(code=4003, reason="Not authorized - server is private")
+            return
+
+        await server_manager.connect(server_id, websocket)
+        try:
+            while True:
+                await websocket.receive_text()  # Keep connection alive
+        except WebSocketDisconnect:
+            server_manager.disconnect(server_id, websocket)
+
+    except Exception as e:
+        await websocket.close(code=4003, reason=f"Authentication failed: {str(e)}")
+        return
+
+@app.websocket("/servers/ws/tasks/{server_id}")
+async def websocket_server_tasks(
+    server_id: int,
+    websocket: WebSocket,
+    token: str = Query(...),
+    db: Session = Depends(get_db)
+):
+    # Pobierz serwer
+    server = db.query(Server).filter(Server.id == server_id).first()
+    if not server:
+        await websocket.close(code=4004, reason="Server not found")
+        return
+
+    try:
+        # Sprawdź czy to token serwera
+        if token == server.token:
+            await server_manager.connect(server_id, websocket)
+            try:
+                while True:
+                    data = await websocket.receive_json()
+                    if isinstance(data, list):
+                        for task_update in data:
+                            task_id = task_update.get("_id")
+                            if task_id:
+                                # Update task in MongoDB
+                                collection = mongo_db.render_tasks if server.type == ServerType.RENDER else mongo_db.ai_tasks
+                                collection.update_one(
+                                    {"_id": task_id, "server_id": server_id},
+                                    {"$set": task_update}
+                                )
+                        await server_manager.broadcast(server_id, data)
+            except WebSocketDisconnect:
+                server_manager.disconnect(server_id, websocket)
+            return
+
+        # Jeśli nie jest to token serwera, sprawdź token użytkownika
+        decoded = decode_token(token)
+        if not decoded:
+            await websocket.close(code=4003, reason="Invalid token")
+            return
+
+        user_id = int(decoded.get("id", 0))
+        user = db.query(User).filter(User.id == user_id).first()
+        if not user:
+            await websocket.close(code=4003, reason="User not found")
+            return
+
+        # Sprawdź uprawnienia dostępu
+        if not server.is_shared and server.user_id != user.id:
+            await websocket.close(code=4003, reason="Not authorized - server is private")
+            return
+
+        await server_manager.connect(server_id, websocket)
+        try:
+            while True:
+                await websocket.receive_text()  # Keep connection alive
+        except WebSocketDisconnect:
+            server_manager.disconnect(server_id, websocket)
+
+    except Exception as e:
+        await websocket.close(code=4003, reason=f"Authentication failed: {str(e)}")
+        return
+
+########################################
+# Helper Functions
+########################################
+
+def create_aws_credentials():
+    # TODO: Implement AWS credentials creation using boto3
+    # This is a placeholder that should be implemented with actual AWS API calls
+    return {
+        "access_key": secrets.token_urlsafe(32),
+        "secret_key": secrets.token_urlsafe(32)
+    }
+
+def create_minio_credentials():
+    # TODO: Implement MinIO credentials creation
+    # This is a placeholder that should be implemented with actual MinIO API calls
+    return {
+        "access_key": secrets.token_urlsafe(32),
+        "secret_key": secrets.token_urlsafe(32)
+    }
+
+def create_user_token(user: User, db: Session) -> str:
+    expiration = datetime.utcnow() + timedelta(hours=3)
+    token_data = {
+        "sub": user.login,
+        "email": user.email,
+        "role": user.role,
+        "exp": expiration
+    }
+    token_str = create_access_token(token_data)
+    
+    db_token = Token(
+        user_id=user.id,
+        expiration=expiration,
+        token=token_str
+    )
+    db.add(db_token)
+    db.commit()
+    
+    return token_str
+
+def verify_token(token: str, db: Session) -> Optional[User]:
+    db_token = db.query(Token).filter(Token.token == token).first()
+    if not db_token:
+        return None
+    
+    if db_token.expiration < datetime.utcnow():
+        db.delete(db_token)
+        db.commit()
+        return None
+    
+    return db_token.user
+
+def cleanup_expired_tokens(db: Session):
+    db.query(Token).filter(Token.expiration < datetime.utcnow()).delete()
+    db.commit()
+
+def compress_image(image_base64: str, max_size_mb: int = 5) -> str:
+    # TODO: Implement image compression
+    # This is a placeholder that should be implemented with actual image processing
+    return image_base64
+
+def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(get_db)) -> User:
+    user = verify_token(token, db)
+    if not user:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired token",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return user
+
+def get_current_active_user(current_user: User = Depends(get_current_user)) -> User:
+    if not current_user.is_active:
+        raise HTTPException(status_code=400, detail="Inactive user")
+    if current_user.is_banned:
+        raise HTTPException(status_code=400, detail="User is banned")
+    return current_user
+
+def get_current_admin_user(current_user: User = Depends(get_current_active_user)) -> User:
+    if current_user.role not in [UserRole.ADMIN, UserRole.SUPER_ADMIN]:
+        raise HTTPException(status_code=403, detail="Not enough permissions")
+    return current_user
+
+# Add scheduled task for token cleanup
+@app.on_event("startup")
+@repeat_every(seconds=60*60*3)  # Run every 3 hours
+def cleanup_tokens_job():
+    db = SessionLocal()
+    try:
+        cleanup_expired_tokens(db)
+    finally:
+        db.close()
+
+########################################
+# 3D Models Endpoints
+########################################
+
+@app.get("/3d/models", response_model=ThreeDModelListResponseSchema)
+def get_models(
+    page: int = Query(1, gt=0),
+    limit: int = Query(10, gt=0),
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db)
+):
+    # Sprawdź uprawnienia użytkownika
+    if current_user.role in [UserRole.ADMIN, UserRole.SUPER_ADMIN]:
+        # Admini widzą wszystkie modele
+        query = db.query(ThreeDModel)
+    else:
+        # Zwykli użytkownicy widzą tylko swoje modele
+        query = db.query(ThreeDModel).filter(ThreeDModel.user_id == current_user.id)
+    
+    total_count = query.count()
+    items = query.offset((page - 1) * limit).limit(limit).all()
+    
+    return {
+        "page": page,
+        "limit": limit,
+        "total_count": total_count,
+        "items": items
+    }
+
+@app.get("/3d/models/{model_id}", response_model=ThreeDModelResponseSchema)
+def get_model(
+    model_id: int,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db)
+):
+    # Pobierz model
+    if current_user.role in [UserRole.ADMIN, UserRole.SUPER_ADMIN]:
+        model = db.query(ThreeDModel).filter(ThreeDModel.id == model_id).first()
+    else:
+        model = db.query(ThreeDModel).filter(
+            ThreeDModel.id == model_id,
+            ThreeDModel.user_id == current_user.id
+        ).first()
+    
+    if not model:
+        raise HTTPException(status_code=404, detail="Model not found or access denied")
+    
+    # Dodaj klucze dostępowe
+    response_model = ThreeDModelResponseSchema.from_orm(model)
+    if model.storage_type == StorageType.AWS:
+        response_model.access_key = current_user.aws_access_key
+        response_model.secret_key = current_user.aws_secret_key
+    else:  # MINIO
+        response_model.access_key = current_user.minio_access_key
+        response_model.secret_key = current_user.minio_secret_key
+    
+    return response_model
+
+@app.post("/3d/models", response_model=ThreeDModelResponseSchema)
+def create_model(
+    model_data: ThreeDModelCreateSchema,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db)
+):
+    # Utwórz ścieżkę do pliku
+    file_name = f"1.0.{model_data.extension}"
+    model_path = f"{current_user.id}/3d_models/{model_data.name}/{file_name}"
+    
+    # Utwórz nowy model
+    new_model = ThreeDModel(
+        user_id=current_user.id,
+        name=model_data.name,
+        extension=model_data.extension,
+        size=model_data.size,
+        storage_type=model_data.storage_type,
+        path=model_path,
+        version="1.0"
+    )
+    
+    db.add(new_model)
+    db.commit()
+    db.refresh(new_model)
+    
+    # Przygotuj odpowiedź z kluczami dostępu
+    response_model = ThreeDModelResponseSchema.from_orm(new_model)
+    if model_data.storage_type == StorageType.AWS:
+        response_model.access_key = current_user.aws_access_key
+        response_model.secret_key = current_user.aws_secret_key
+    else:  # MINIO
+        response_model.access_key = current_user.minio_access_key
+        response_model.secret_key = current_user.minio_secret_key
+    
+    return response_model
+
+@app.put("/3d/models/{model_id}", response_model=ThreeDModelResponseSchema)
+def update_model(
+    model_id: int,
+    model_data: ThreeDModelUpdateSchema,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db)
+):
+    # Pobierz istniejący model
+    if current_user.role in [UserRole.ADMIN, UserRole.SUPER_ADMIN]:
+        model = db.query(ThreeDModel).filter(ThreeDModel.id == model_id).first()
+    else:
+        model = db.query(ThreeDModel).filter(
+            ThreeDModel.id == model_id,
+            ThreeDModel.user_id == current_user.id
+        ).first()
+    
+    if not model:
+        raise HTTPException(status_code=404, detail="Model not found or access denied")
+    
+    if model_data.is_upgrade_file:
+        # Tworzenie nowego modelu jako nowej wersji
+        new_model = ThreeDModel(
+            user_id=model.user_id,
+            name=model_data.name or model.name,
+            extension=model_data.extension or model.extension,
+            size=model.size,
+            storage_type=model.storage_type,
+            version=model_data.version or str(float(model.version) + 0.1),
+            path=f"{model.user_id}/3d_models/{model_data.name or model.name}/{model_data.version or str(float(model.version) + 0.1)}.{model_data.extension or model.extension}"
+        )
+        
+        db.add(new_model)
+        db.commit()
+        db.refresh(new_model)
+        
+        # Przygotuj odpowiedź z kluczami dostępu
+        response_model = ThreeDModelResponseSchema.from_orm(new_model)
+    else:
+        # Aktualizacja istniejącego modelu
+        if model_data.name:
+            model.name = model_data.name
+            # Aktualizacja ścieżki
+            model.path = f"{model.user_id}/3d_models/{model.name}/{model.version}.{model.extension}"
+        
+        if model_data.version:
+            model.version = model_data.version
+            # Aktualizacja ścieżki
+            model.path = f"{model.user_id}/3d_models/{model.name}/{model.version}.{model.extension}"
+        
+        if model_data.extension:
+            model.extension = model_data.extension
+            # Aktualizacja ścieżki
+            model.path = f"{model.user_id}/3d_models/{model.name}/{model.version}.{model.extension}"
+        
+        db.commit()
+        db.refresh(model)
+        response_model = ThreeDModelResponseSchema.from_orm(model)
+    
+    # Dodaj odpowiednie klucze dostępu
+    if model.storage_type == StorageType.AWS:
+        response_model.access_key = current_user.aws_access_key
+        response_model.secret_key = current_user.aws_secret_key
+    else:  # MINIO
+        response_model.access_key = current_user.minio_access_key
+        response_model.secret_key = current_user.minio_secret_key
+    
+    return response_model
+
+@app.delete("/3d/models/{model_id}", response_model=ThreeDModelResponseSchema)
+def delete_model(
+    model_id: int,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db)
+):
+    # Pobierz model do usunięcia
+    if current_user.role in [UserRole.ADMIN, UserRole.SUPER_ADMIN]:
+        model = db.query(ThreeDModel).filter(ThreeDModel.id == model_id).first()
+    else:
+        model = db.query(ThreeDModel).filter(
+            ThreeDModel.id == model_id,
+            ThreeDModel.user_id == current_user.id
+        ).first()
+    
+    if not model:
+        raise HTTPException(status_code=404, detail="Model not found or access denied")
+    
+    # Przygotuj odpowiedź przed usunięciem
+    response_model = ThreeDModelResponseSchema.from_orm(model)
+    if model.storage_type == StorageType.AWS:
+        response_model.access_key = current_user.aws_access_key
+        response_model.secret_key = current_user.aws_secret_key
+    else:  # MINIO
+        response_model.access_key = current_user.minio_access_key
+        response_model.secret_key = current_user.minio_secret_key
+    
+    # Usuń model z bazy
+    db.delete(model)
+    db.commit()
+    
+    return response_model
+
+########################################
+# AI Models Endpoints
+########################################
+
+@app.get("/ai/models", response_model=AiModelListResponseSchema)
+def get_ai_models(
+    page: int = Query(1, gt=0),
+    limit: int = Query(10, gt=0),
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db)
+):
+    # Dla adminów - wszystkie modele
+    if current_user.role in [UserRole.ADMIN, UserRole.SUPER_ADMIN]:
+        query = db.query(AiModel)
+    else:
+        # Dla zwykłych użytkowników - ich modele plus publiczne modele innych
+        query = db.query(AiModel).filter(
+            (AiModel.user_id == current_user.id) | 
+            (AiModel.is_public == True)
+        )
+    
+    total_count = query.count()
+    items = query.offset((page - 1) * limit).limit(limit).all()
+    
+    # Dodaj klucze dostępowe do odpowiedzi
+    response_items = []
+    for model in items:
+        response_model = AiModelResponseSchema.from_orm(model)
+        # Dodaj klucze dostępowe tylko dla właściciela modelu
+        if model.user_id == current_user.id:
+            if model.storage_type == StorageType.AWS:
+                response_model.access_key = current_user.aws_access_key
+                response_model.secret_key = current_user.aws_secret_key
+            else:  # MINIO
+                response_model.access_key = current_user.minio_access_key
+                response_model.secret_key = current_user.minio_secret_key
+        response_items.append(response_model)
+    
+    return {
+        "page": page,
+        "limit": limit,
+        "total_count": total_count,
+        "items": response_items
+    }
+
+@app.get("/ai/models/{model_id}", response_model=AiModelResponseSchema)
+def get_ai_model(
+    model_id: int,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db)
+):
+    # Pobierz model
+    model = db.query(AiModel).filter(AiModel.id == model_id).first()
+    if not model:
+        raise HTTPException(status_code=404, detail="Model not found")
+    
+    # Sprawdź uprawnienia dostępu
+    if not (current_user.role in [UserRole.ADMIN, UserRole.SUPER_ADMIN] or 
+            model.user_id == current_user.id or 
+            model.is_public):
+        raise HTTPException(status_code=403, detail="Access denied")
+    
+    # Przygotuj odpowiedź
+    response_model = AiModelResponseSchema.from_orm(model)
+    
+    # Dodaj klucze dostępowe tylko dla właściciela
+    if model.user_id == current_user.id:
+        if model.storage_type == StorageType.AWS:
+            response_model.access_key = current_user.aws_access_key
+            response_model.secret_key = current_user.aws_secret_key
+        else:  # MINIO
+            response_model.access_key = current_user.minio_access_key
+            response_model.secret_key = current_user.minio_secret_key
+    
+    return response_model
+
+@app.post("/ai/models", response_model=AiModelResponseSchema)
+def create_ai_model(
+    model_data: AiModelCreateSchema,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db)
+):
+    # Utwórz ścieżkę do pliku
+    model_path = f"{current_user.id}/ai_models/{model_data.name}"
+    
+    # Utwórz nowy model
+    new_model = AiModel(
+        user_id=current_user.id,
+        name=model_data.name,
+        storage_type=model_data.storage_type,
+        path=model_path,
+        is_public=model_data.is_public
+    )
+    
+    db.add(new_model)
+    db.commit()
+    db.refresh(new_model)
+    
+    # Przygotuj odpowiedź z kluczami dostępu
+    response_model = AiModelResponseSchema.from_orm(new_model)
+    if model_data.storage_type == StorageType.AWS:
+        response_model.access_key = current_user.aws_access_key
+        response_model.secret_key = current_user.aws_secret_key
+    else:  # MINIO
+        response_model.access_key = current_user.minio_access_key
+        response_model.secret_key = current_user.minio_secret_key
+    
+    return response_model
+
+@app.put("/ai/models/{model_id}", response_model=AiModelResponseSchema)
+def update_ai_model(
+    model_id: int,
+    model_data: AiModelUpdateSchema,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db)
+):
+    # Pobierz istniejący model
+    model = db.query(AiModel).filter(AiModel.id == model_id).first()
+    if not model:
+        raise HTTPException(status_code=404, detail="Model not found")
+    
+    # Sprawdź uprawnienia do edycji
+    if not (current_user.role in [UserRole.ADMIN, UserRole.SUPER_ADMIN] or 
+            model.user_id == current_user.id):
+        raise HTTPException(status_code=403, detail="Not authorized to modify this model")
+    
+    # Aktualizuj model
+    if model_data.name:
+        model.name = model_data.name
+        # Aktualizuj ścieżkę
+        model.path = f"{model.user_id}/ai_models/{model.name}"
+    
+    if model_data.is_public is not None:
+        model.is_public = model_data.is_public
+    
+    db.commit()
+    db.refresh(model)
+    
+    # Przygotuj odpowiedź
+    response_model = AiModelResponseSchema.from_orm(model)
+    if model.user_id == current_user.id:
+        if model.storage_type == StorageType.AWS:
+            response_model.access_key = current_user.aws_access_key
+            response_model.secret_key = current_user.aws_secret_key
+        else:  # MINIO
+            response_model.access_key = current_user.minio_access_key
+            response_model.secret_key = current_user.minio_secret_key
+    
+    return response_model
+
+@app.delete("/ai/models/{model_id}", response_model=AiModelResponseSchema)
+def delete_ai_model(
+    model_id: int,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db)
+):
+    # Pobierz model do usunięcia
+    model = db.query(AiModel).filter(AiModel.id == model_id).first()
+    if not model:
+        raise HTTPException(status_code=404, detail="Model not found")
+    
+    # Sprawdź uprawnienia do usunięcia
+    if not (current_user.role in [UserRole.ADMIN, UserRole.SUPER_ADMIN] or 
+            model.user_id == current_user.id):
+        raise HTTPException(status_code=403, detail="Not authorized to delete this model")
+    
+    # Przygotuj odpowiedź przed usunięciem
+    response_model = AiModelResponseSchema.from_orm(model)
+    if model.user_id == current_user.id:
+        if model.storage_type == StorageType.AWS:
+            response_model.access_key = current_user.aws_access_key
+            response_model.secret_key = current_user.aws_secret_key
+        else:  # MINIO
+            response_model.access_key = current_user.minio_access_key
+            response_model.secret_key = current_user.minio_secret_key
+    
+    # Usuń model z bazy
+    db.delete(model)
+    db.commit()
+    
+    return response_model
+
+########################################
+# Helper Functions
+########################################
+
+def verify_server_token(token: str, db: Session) -> Optional[Server]:
+    """Weryfikuje token serwera i zwraca obiekt Server jeśli token jest prawidłowy."""
+    server = db.query(Server).filter(Server.token == token).first()
+    return server
+
+def get_current_server(token: str = Depends(oauth2_scheme), db: Session = Depends(get_db)) -> Server:
+    """Pobiera aktualny serwer na podstawie tokena."""
+    server = verify_server_token(token, db)
+    if not server:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid server token",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return server
+
+########################################
+# Tasks Endpoints
+########################################
+
+@app.get("/tasks")
+async def get_tasks(
+    page: int = Query(1, gt=0),
+    limit: int = Query(10, gt=0),
+    task_type: Optional[TaskType] = None,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db)
+):
+    # Przygotuj filtr bazowy
+    filter_query = {}
+    if task_type:
+        filter_query["task_type"] = task_type
+
+    # Zastosuj filtrowanie na podstawie roli użytkownika
+    if current_user.role not in [UserRole.ADMIN, UserRole.SUPER_ADMIN]:
+        filter_query["user_id"] = current_user.id
+
+    # Wykonaj zapytanie z paginacją
+    total_count = mongo_db.tasks.count_documents(filter_query)
+    cursor = mongo_db.tasks.find(filter_query).skip((page - 1) * limit).limit(limit)
+    
+    return {
+        "page": page,
+        "limit": limit,
+        "total_count": total_count,
+        "items": list(cursor)
+    }
+
+@app.get("/tasks/{task_id}")
+async def get_task(
+    task_id: str,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db)
+):
+    # Pobierz task
+    task = mongo_db.tasks.find_one({"_id.task_id": task_id})
+    if not task:
+        raise HTTPException(status_code=404, detail="Task not found")
+
+    # Sprawdź uprawnienia
+    if current_user.role not in [UserRole.ADMIN, UserRole.SUPER_ADMIN] and task["_id"]["user_id"] != current_user.id:
+        raise HTTPException(status_code=403, detail="Not authorized to access this task")
+
+    return task
+
+@app.post("/tasks")
+async def create_task(
+    task_data: Union[TaskRenderSchema, TaskAISchema],
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db)
+):
+    # Generuj task_id
+    task_id = str(uuid.uuid4())
+    
+    # Przygotuj bazowy dokument
+    base_task = {
+        "_id": {
+            "task_id": task_id,
+            "user_id": current_user.id,
+            "task_type": task_data.task_type,
+            "model_id": task_data.model_id
+        },
+        "params": task_data.params,
+        "percent_progress": 0.0,
+        "operation_logs": "",
+        "status": TaskStatus.QUEUED
+    }
+
+    tasks_to_create = []
+    
+    if isinstance(task_data, TaskRenderSchema):
+        # Dla zadań renderowania 3D
+        base_task["_id"]["render_id"] = task_data.render_id
+        base_task["worker_type"] = WorkerType.MASTER
+        tasks_to_create.append(base_task)
+    else:
+        # Dla zadań AI
+        workers_count = max(1, task_data.workers_count)
+        for i in range(workers_count):
+            task_copy = base_task.copy()
+            task_copy["worker_type"] = WorkerType.MASTER if i == 0 else WorkerType.SLAVE
+            task_copy["_id"] = base_task["_id"].copy()
+            task_copy["_id"]["task_id"] = str(uuid.uuid4())
+            tasks_to_create.append(task_copy)
+
+    # Dodaj taski do MongoDB
+    mongo_db.tasks.insert_many(tasks_to_create)
+
+    # Dodaj taski do Redis
+    for task in tasks_to_create:
+        redis_client.lpush("task_queue", task["_id"]["task_id"])
+
+    # Wyślij notyfikację przez WebSocket
+    for task in tasks_to_create:
+        await task_manager.broadcast_new_task(task)
+
+    return {"tasks": tasks_to_create}
+
+@app.put("/tasks/{task_id}")
+async def update_task(
+    task_id: str,
+    update_data: TaskUpdateSchema,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db)
+):
+    # Pobierz task
+    task = mongo_db.tasks.find_one({"_id.task_id": task_id})
+    if not task:
+        raise HTTPException(status_code=404, detail="Task not found")
+
+    # Sprawdź uprawnienia
+    if current_user.role not in [UserRole.ADMIN, UserRole.SUPER_ADMIN] and task["_id"]["user_id"] != current_user.id:
+        raise HTTPException(status_code=403, detail="Not authorized to update this task")
+
+    # Sprawdź czy task może być zaktualizowany
+    if task["status"] == TaskStatus.QUEUED:
+        raise HTTPException(status_code=400, detail="Cannot update queued task")
+    if task["status"] == TaskStatus.ERROR:
+        raise HTTPException(status_code=400, detail="Cannot update task in error state")
+    if task["status"] == update_data.status:
+        return {"message": "Task is already in this status"}
+
+    # Przygotuj aktualizację
+    update_fields = {"status": update_data.status}
+    if update_data.percent_progress is not None:
+        update_fields["percent_progress"] = update_data.percent_progress
+    if update_data.operation_logs is not None:
+        update_fields["operation_logs"] = update_data.operation_logs
+
+    # Aktualizuj task
+    mongo_db.tasks.update_one(
+        {"_id.task_id": task_id},
+        {"$set": update_fields}
+    )
+
+    # Jeśli status zmienia się na STOPPED, wyślij notyfikację
+    if update_data.status == TaskStatus.STOPPED and task["server_id"]:
+        await task_manager.broadcast_task_update(task["server_id"], {
+            "task_id": task_id,
+            "action": "stop"
+        })
+
+    return {"message": "Task updated successfully"}
+
+@app.delete("/tasks/{task_id}")
+async def delete_task(
+    task_id: str,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db)
+):
+    # Pobierz task
+    task = mongo_db.tasks.find_one({"_id.task_id": task_id})
+    if not task:
+        raise HTTPException(status_code=404, detail="Task not found")
+
+    # Sprawdź uprawnienia
+    if current_user.role not in [UserRole.ADMIN, UserRole.SUPER_ADMIN] and task["_id"]["user_id"] != current_user.id:
+        raise HTTPException(status_code=403, detail="Not authorized to delete this task")
+
+    # Jeśli task jest w trakcie wykonywania, wyślij notyfikację o zatrzymaniu
+    if task["status"] == TaskStatus.INPROGRESS and task.get("server_id"):
+        await task_manager.broadcast_task_update(task["server_id"], {
+            "task_id": task_id,
+            "action": "stop"
+        })
+
+    # Jeśli task jest w kolejce, usuń go z Redis
+    if task["status"] == TaskStatus.QUEUED:
+        redis_client.lrem("task_queue", 0, task_id)
+
+    # Usuń task z MongoDB
+    mongo_db.tasks.delete_one({"_id.task_id": task_id})
+
+    return {"message": "Task deleted successfully"}
+
+@app.post("/tasks/pop")
+async def pop_task(
+    current_server: Server = Depends(get_current_server),
+    db: Session = Depends(get_db)
+):
+    # Pobierz task_id z Redis
+    task_id = redis_client.rpop("task_queue")
+    if not task_id:
+        raise HTTPException(status_code=404, detail="No tasks in queue")
+
+    task_id = task_id.decode('utf-8')
+
+    # Zaktualizuj task w MongoDB
+    result = mongo_db.tasks.find_one_and_update(
+        {"_id.task_id": task_id},
+        {
+            "$set": {
+                "server_id": current_server.id,
+                "status": TaskStatus.INPROGRESS
+            }
+        },
+        return_document=True
+    )
+
+    if not result:
+        raise HTTPException(status_code=404, detail="Task not found")
+
+    return result
+
+@app.websocket("/tasks/ws/notifications")
+async def websocket_task_new_notifications(
+    websocket: WebSocket,
+    token: str = Query(...),
+    db: Session = Depends(get_db)
+):
+    server = verify_server_token(token, db)
+    if not server:
+        await websocket.close(code=4003, reason="Invalid server token")
+        return
+
+    await task_manager.connect(websocket, "new_tasks")
+    try:
+        while True:
+            await websocket.receive_text()  # Keep connection alive
+    except WebSocketDisconnect:
+        task_manager.disconnect(websocket, "new_tasks")
+
+@app.websocket("/tasks/ws/notifications/{server_id}")
+async def websocket_task_updates_notifications(
+    websocket: WebSocket,
+    server_id: int,
+    token: str = Query(...),
+    db: Session = Depends(get_db)
+):
+    server = verify_server_token(token, db)
+    if not server or server.id != server_id:
+        await websocket.close(code=4003, reason="Invalid server token")
+        return
+
+    await task_manager.connect(websocket, "task_updates", server_id)
+    try:
+        while True:
+            await websocket.receive_text()  # Keep connection alive
+    except WebSocketDisconnect:
+        task_manager.disconnect(websocket, "task_updates", server_id)
+
+# Dodaj inicjalizację indeksów MongoDB przy starcie aplikacji
+@app.on_event("startup")
+async def startup_event():
+    setup_mongodb_indexes()
