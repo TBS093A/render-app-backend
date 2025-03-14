@@ -664,6 +664,22 @@ async def verify_token_middleware(request: Request, call_next):
     # Lista endpointów, które nie wymagają tokenu
     public_paths = ["/register", "/token", "/metrics", "/docs", "/redoc", "/openapi.json"]
     
+    # Lista endpointów, które wymagają tylko tokenu serwera
+    server_paths = [
+        "/tasks/pop",
+        "/tasks/ws/notifications",
+        "/tasks/ws/notifications/{server_id}",
+        "/servers/{server_id}/self"
+    ]
+    
+    # Lista endpointów, które wymagają tokenu użytkownika lub serwera
+    mixed_paths = [
+        "/tasks",
+        "/tasks/{task_id}",
+        "/servers/ws/health/{server_id}",
+        "/servers/ws/tasks/{server_id}"
+    ]
+    
     if request.url.path not in public_paths:
         authorization = request.headers.get("Authorization")
         if not authorization or not authorization.startswith("Bearer "):
@@ -676,15 +692,46 @@ async def verify_token_middleware(request: Request, call_next):
         token = authorization.split(" ")[1]
         db = SessionLocal()
         try:
-            user = verify_token(token, db)
-            if not user:
-                return JSONResponse(
-                    status_code=401,
-                    content={"detail": "Invalid or expired token"},
-                    headers={"WWW-Authenticate": "Bearer"},
-                )
-            # Dodaj użytkownika do request.state dla późniejszego użycia
-            request.state.user = user
+            # Sprawdź czy ścieżka wymaga tylko tokenu serwera
+            if any(request.url.path.startswith(path.replace("{server_id}", "")) for path in server_paths):
+                server = verify_server_token(token, db)
+                if not server:
+                    return JSONResponse(
+                        status_code=401,
+                        content={"detail": "Invalid or expired server token"},
+                        headers={"WWW-Authenticate": "Bearer"},
+                    )
+                request.state.server = server
+                request.state.user = None
+            # Sprawdź czy ścieżka wymaga tokenu użytkownika lub serwera
+            elif any(request.url.path.startswith(path.replace("{server_id}", "")) for path in mixed_paths):
+                # Najpierw spróbuj zweryfikować jako token serwera
+                server = verify_server_token(token, db)
+                if server:
+                    request.state.server = server
+                    request.state.user = None
+                else:
+                    # Jeśli nie jest to token serwera, spróbuj zweryfikować jako token użytkownika
+                    user = verify_token(token, db)
+                    if not user:
+                        return JSONResponse(
+                            status_code=401,
+                            content={"detail": "Invalid or expired token"},
+                            headers={"WWW-Authenticate": "Bearer"},
+                        )
+                    request.state.user = user
+                    request.state.server = None
+            else:
+                # Dla pozostałych ścieżek wymagany jest tylko token użytkownika
+                user = verify_token(token, db)
+                if not user:
+                    return JSONResponse(
+                        status_code=401,
+                        content={"detail": "Invalid or expired token"},
+                        headers={"WWW-Authenticate": "Bearer"},
+                    )
+                request.state.user = user
+                request.state.server = None
         finally:
             db.close()
     
@@ -2234,14 +2281,8 @@ async def pop_task(
 @app.websocket("/tasks/ws/notifications")
 async def websocket_task_new_notifications(
     websocket: WebSocket,
-    token: str = Query(...),
     db: Session = Depends(get_db)
 ):
-    server = verify_server_token(token, db)
-    if not server:
-        await websocket.close(code=4003, reason="Invalid server token")
-        return
-
     await task_manager.connect(websocket, "new_tasks")
     try:
         while True:
@@ -2253,14 +2294,8 @@ async def websocket_task_new_notifications(
 async def websocket_task_updates_notifications(
     websocket: WebSocket,
     server_id: int,
-    token: str = Query(...),
     db: Session = Depends(get_db)
 ):
-    server = verify_server_token(token, db)
-    if not server or server.id != server_id:
-        await websocket.close(code=4003, reason="Invalid server token")
-        return
-
     await task_manager.connect(websocket, "task_updates", server_id)
     try:
         while True:
