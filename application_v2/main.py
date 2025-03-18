@@ -24,6 +24,10 @@ import uuid
 import redis
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.interval import IntervalTrigger
+import boto3
+from botocore.exceptions import ClientError
+from minio import Minio
+from minio.error import MinioException
 
 # Redis configuration
 REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379")
@@ -1585,20 +1589,130 @@ async def websocket_server_tasks(
 ########################################
 
 def create_aws_credentials():
-    # TODO: Implement AWS credentials creation using boto3
-    # This is a placeholder that should be implemented with actual AWS API calls
-    return {
-        "access_key": secrets.token_urlsafe(32),
-        "secret_key": secrets.token_urlsafe(32)
-    }
+    """Create AWS IAM user with limited permissions and return access/secret keys."""
+    try:
+        # Initialize IAM client with admin credentials
+        iam = boto3.client(
+            'iam',
+            aws_access_key_id=os.getenv("AWS_ADMIN_ACCESS_KEY"),
+            aws_secret_access_key=os.getenv("AWS_ADMIN_SECRET_KEY")
+        )
+
+        # Generate unique username
+        username = f"user_{uuid.uuid4().hex[:8]}"
+
+        # Create IAM user
+        iam.create_user(UserName=username)
+
+        # Create policy for limited S3 access
+        policy_document = {
+            "Version": "2012-10-17",
+            "Statement": [
+                {
+                    "Effect": "Allow",
+                    "Action": [
+                        "s3:PutObject",
+                        "s3:GetObject",
+                        "s3:DeleteObject"
+                    ],
+                    "Resource": [
+                        f"arn:aws:s3:::{username}/*"  # Only access to their own bucket
+                    ]
+                },
+                {
+                    "Effect": "Allow",
+                    "Action": [
+                        "s3:ListBucket"
+                    ],
+                    "Resource": [
+                        f"arn:aws:s3:::{username}"
+                    ],
+                    "Condition": {
+                        "StringLike": {
+                            "s3:prefix": ["*"]
+                        }
+                    }
+                }
+            ]
+        }
+
+        # Create policy
+        policy_name = f"{username}_policy"
+        iam.create_policy(
+            PolicyName=policy_name,
+            PolicyDocument=json.dumps(policy_document)
+        )
+
+        # Attach policy to user
+        policy_arn = f"arn:aws:iam::{iam.get_user()['User']['Arn'].split(':')[4]}:policy/{policy_name}"
+        iam.attach_user_policy(
+            UserName=username,
+            PolicyArn=policy_arn
+        )
+
+        # Create access key
+        response = iam.create_access_key(UserName=username)
+        
+        return {
+            "access_key": response['AccessKey']['AccessKeyId'],
+            "secret_key": response['AccessKey']['SecretAccessKey']
+        }
+    except ClientError as e:
+        logger.error(f"Error creating AWS credentials: {str(e)}")
+        raise HTTPException(
+            status_code=500,
+            detail="Failed to create AWS credentials"
+        )
 
 def create_minio_credentials():
-    # TODO: Implement MinIO credentials creation
-    # This is a placeholder that should be implemented with actual MinIO API calls
-    return {
-        "access_key": secrets.token_urlsafe(32),
-        "secret_key": secrets.token_urlsafe(32)
-    }
+    """Create MinIO user with limited permissions and return access/secret keys."""
+    try:
+        # Initialize MinIO admin client
+        minioClient = Minio(
+            os.getenv("MINIO_URL"),
+            access_key=os.getenv("MINIO_ADMIN_ACCESS_KEY"),
+            secret_key=os.getenv("MINIO_ADMIN_SECRET_KEY"),
+            secure=True  # Use HTTPS
+        )
+
+        # Generate unique access and secret keys
+        access_key = f"user_{uuid.uuid4().hex[:8]}"
+        secret_key = uuid.uuid4().hex
+
+        # Create policy for the user
+        policy = {
+            "Version": "2012-10-17",
+            "Statement": [
+                {
+                    "Effect": "Allow",
+                    "Action": [
+                        "s3:PutObject",
+                        "s3:GetObject",
+                        "s3:DeleteObject"
+                    ],
+                    "Resource": [f"arn:aws:s3:::{access_key}/*"]
+                },
+                {
+                    "Effect": "Allow",
+                    "Action": ["s3:ListBucket"],
+                    "Resource": [f"arn:aws:s3:::{access_key}"]
+                }
+            ]
+        }
+
+        # Create user and set policy
+        minioClient.set_policy(access_key, json.dumps(policy))
+
+        return {
+            "access_key": access_key,
+            "secret_key": secret_key
+        }
+    except MinioException as e:
+        logger.error(f"Error creating MinIO credentials: {str(e)}")
+        raise HTTPException(
+            status_code=500,
+            detail="Failed to create MinIO credentials"
+        )
 
 def create_user_token(user: User, db: Session) -> str:
     expiration = datetime.utcnow() + timedelta(hours=3)

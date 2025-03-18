@@ -121,7 +121,7 @@ delete_user_admin (/admin/users/{user_id}) - powinno pozwalać na usunięcie dow
 
 # poprawki:
 
-	1. cursor nie wygenerował logiki odpowiadającą za rejestrację nowych tokenów:
+	(wykonane) 1. wygenerować logikę odpowiadającą za rejestrację nowych tokenów, musimy zdefiniować konkretną logikę pod boto3 i pod MinIO. czy możesz wygenerować logikę dotyczącą tworzenia credentiali w IAM z użyciem tokenów administracyjnych? chodzi o powiązanie kluczy z kontem użytkownika w naszym serwisie:
 ```python
 def create_aws_credentials():
     # TODO: Implement AWS credentials creation using boto3
@@ -139,7 +139,6 @@ def create_minio_credentials():
         "secret_key": secrets.token_urlsafe(32)
     }
 ```
-	musimy zdefiniować konkretną logikę z jego udziałem. czy możesz wygenerować logikę dotyczącą tworzenia credentiali w IAM z użyciem tokenów administracyjnych? chodzi o powiązanie kluczy z kontem użytkownika w naszym serwisie
 
 	(wykonane) 2. czy możesz zmodyfikować sposób weryfikacji tokenów? chodzi mi o to aby utworzyć jeszcze listę endpointów / websocketów które wymagają sprawdzenia tokenu server'a zamiast tokenu użytkownika. rozpatrz również opcję weryfikacji obu sesji alternatywnie (tokenu użytkownika + tokenu servera) - endpointy / websockety w tej logice rozpoznają jakie akcje mogą być wykonane na podstawie otrzymanego tokenu:
 
