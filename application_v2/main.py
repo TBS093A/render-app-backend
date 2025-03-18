@@ -1301,29 +1301,23 @@ def create_server(
     # Sprawdź czy typ serwera to AI i czy podano worker_type
     if server.type == ServerType.AI and not server.worker_type:
         raise HTTPException(
-            status_code=400, 
-            detail="Worker type is required for AI servers"
+            status_code=400,
+            detail="Worker type must be specified for AI servers"
         )
     
-    # Jeśli worker_type to MASTER, dodaj informację o widoczności w sieci
-    if server.worker_type == WorkerType.MASTER:
-        if not server.is_shared:
-            raise HTTPException(
-                status_code=400,
-                detail="MASTER worker must be network visible (is_shared=true) for SLAVE workers to connect"
-            )
-
+    # Generuj token serwera
     server_token = generate_server_token()
+    
+    # Utwórz nowy serwer
     db_server = Server(
         user_id=current_user.id,
         name=server.name,
         type=server.type,
+        worker_type=server.worker_type,
         description=server.description,
         is_shared=server.is_shared,
-        token=server_token,
-        worker_type=server.worker_type,
         tasks_limit=server.tasks_limit,
-        ram="",  # Początkowo puste, zostanie zaktualizowane przez serwer
+        token=server_token,
         status=ServerStatus.OFFLINE
     )
     

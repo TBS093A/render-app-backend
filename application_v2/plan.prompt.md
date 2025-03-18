@@ -64,7 +64,7 @@ uvicorn main:app --reload --host 0.0.0.0 --port 9090 {posargs}
 
 komenda ta jest uwarunkowana tym, że wygodniej mi się tak testuje aplikacje, a poza tym będzie hostowana na dockerze, stąd taka zabawa.
 
---- endpointy użytkownika [odpalić z poprawkami] (
+--- endpointy użytkownika [poprawki naniesione] (
   ./render-app-backend/application_v2/main.py
 )
 
@@ -372,7 +372,9 @@ token: string
 is_shared: boolean (czy serwer ma być dostępny publicznie - true, czy ma być dostępny prywatnie - false)
 tasks_limit: int (limit procesowanych tasków na raz, default=1)
 
-is_shared=true powoduje że każdy użytkownik jest w stanie wylistować i wykorzystać ten serwer do swoich celów.
+is_shared=true powoduje że każdy użytkownik jest w stanie wylistować i wykorzystać ten serwer do swoich celów. is_shared to nie to samo co MASTER / SLAVE - tutaj chodzi o to że is_shared określa czy każdy użytkownik zarejestrowany może korzystać / widzieć z danego server'a w taskach.
+
+jeśli chodzi o MASTER / SLAVE hierarchie to jeśli server jest MASTER - to musi być widoczny w sieci przez później definiowane jednostki typu SLAVE - to nie to samo co is_shared, gdyż is_shared określa dostępność dla community / użytkowników aplikacji - tutaj chodzi o to że SLAVE workers muszą mieć widoczny MASTER w sieci
 
 endpointy:
 
@@ -396,9 +398,13 @@ chciałbym aby endpointy websocketowe pilnowały prywatności - prosiłbym o wer
 
 server_token powinien być tak samo jak token użytkownika - ukryty w nagłówku requesta.
 
-### działania nieporządane:
+# poprawki:
 
-1. zdefiniować dokładnie czym jest is_shared:
+(poprawione) 1. zdefiniować dokładnie czym jest is_shared - is_shared=true powoduje że każdy użytkownik jest w stanie wylistować i wykorzystać ten serwer do swoich celów. is_shared to nie to samo co MASTER / SLAVE - tutaj chodzi o to że is_shared określa czy każdy użytkownik zarejestrowany może korzystać / widzieć z danego server'a w taskach.
+
+jeśli chodzi o MASTER / SLAVE hierarchie to jeśli server jest MASTER - to musi być widoczny w sieci przez później definiowane jednostki typu SLAVE - to nie to samo co is_shared, gdyż is_shared określa dostępność dla community / użytkowników aplikacji - tutaj chodzi o to że SLAVE workers muszą mieć widoczny MASTER w sieci
+
+proszę więc o poprawienie fragmentu kodu:
 
     # Jeśli worker_type to MASTER, dodaj informację o widoczności w sieci
     if server.worker_type == WorkerType.MASTER:
@@ -408,7 +414,7 @@ server_token powinien być tak samo jak token użytkownika - ukryty w nagłówku
                 detail="MASTER worker must be network visible (is_shared=true) for SLAVE workers to connect"
             )
 
-2. odróżenie weryfikacji tokenu usera od tokenu serwera:
+(poprawione) 2. odróżenie weryfikacji tokenu usera od tokenu serwera:
 
 	dodać do public_paths endpoitny które muszą sprawdzić token serwera zamiast użytkownika (lub gdy muszą sprawdzić oba) bo póki co wszystkie będą sprawdzane i przy wysłaniu tylko tokenu serwera będzie to zwracać błędy:
 
