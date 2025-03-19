@@ -453,6 +453,7 @@ async def verify_token_middleware(request: Request, call_next):
 
 	dodać tam wszystkie websockety i endpointy z których będą korzystać serwery i zdefiniować weryfikacje obupulną (token użytkownika plus token servera) jeśli logika tego wymaga.
 
+3. w self_update_server zrobić podejście alternatywne - tak aby endpoint przyjmował server_token lub server_id zamiast tylko server_id. proszę zmodyfikuj tą funkcję oraz logikę sprawdzania inputów (sprawdzanie po server_id już mamy)
 
 --- aplikacja server_worker.py do odbierania i wykonywania polecen / tasków (
   ./render-app-scripts/server_worker.py
@@ -467,12 +468,14 @@ SERVER_TOKEN="<token>"
 zdefiniowanego tox.ini ze zdefiniowanym envlist = py311, passenv:
 BACKEND_MASTER_URL
 SERVER_TOKEN
+
 pakietami:
 GPUtil-fix==1.4.1.2
 psutil-wheels==5.8.0
 torch
 torch-xla
 torchelastic
+
 oraz commands:
 python3 server_worker.py
 

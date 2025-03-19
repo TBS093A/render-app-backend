@@ -2,7 +2,7 @@ from fastapi import FastAPI, Depends, HTTPException, Body, Query, status, WebSoc
 from pydantic import BaseModel, Field, validator
 from pymongo import MongoClient, ASCENDING, DESCENDING
 import psycopg2
-from sqlalchemy import create_engine, Column, Integer, String, ForeignKey, Boolean, Enum, JSON
+from sqlalchemy import create_engine, Column, Integer, String, ForeignKey, Boolean, Enum, JSON, DateTime
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker, Session, relationship
 import os
@@ -18,6 +18,7 @@ from typing import Optional, List, Dict, Union
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from passlib.context import CryptContext
+from fastapi_utils.tasks import repeat_every
 import secrets
 import enum
 import uuid
@@ -28,9 +29,39 @@ import boto3
 from botocore.exceptions import ClientError
 from minio import Minio
 from minio.error import MinioException
+import json
 
-# Redis configuration
+# Env Variables
+SECRET_KEY = os.getenv("SECRET_KEY")
+SECRET_KEY_ALGORITHM = os.getenv("SECRET_KEY_ALGORITHM", default="HS256")
+
+AWS_ADMIN_ACCESS_KEY = os.getenv("AWS_ADMIN_ACCESS_KEY")
+AWS_ADMIN_SECRET_KEY = os.getenv("AWS_ADMIN_SECRET_KEY")
+
+MINIO_URL = os.getenv("MINIO_URL")
+MINIO_ADMIN_ACCESS_KEY = os.getenv("MINIO_ADMIN_ACCESS_KEY")
+MINIO_ADMIN_SECRET_KEY = os.getenv("MINIO_ADMIN_SECRET_KEY")
+
+POSTGRESQL_URL = os.getenv("POSTGRESQL_URL")
+MONGODB_URL = os.getenv("MONGODB_URL")
+JENKINS_RENDER_URL = os.getenv("JENKINS_URL_REDNER_JOB_ENDPOINT_PIPELINE")
+JENKINS_AI_URL = os.getenv("JENKINS_URL_AI_JOB_ENDPOINT_PIPELINE")
+
+POSTGRESQL_USERNAME = os.getenv("POSTGRESQL_USERNAME")
+POSTGRESQL_PASSWORD = os.getenv("POSTGRESQL_PASSWORD")
+POSTGRESQL_DB_NAME = os.getenv("POSTGRESQL_DB_NAME")
+MONGODB_DB_NAME = os.getenv("MONGODB_DB_NAME")
+
+POSTGRESQL_URL = f"postgresql://{POSTGRESQL_USERNAME}:{POSTGRESQL_PASSWORD}@{POSTGRESQL_URL}/{POSTGRESQL_DB_NAME}"
+MONGODB_URL = f"mongodb://{MONGODB_URL}/{MONGODB_DB_NAME}"
+
 REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379")
+
+oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/token")
+
+engine = create_engine(POSTGRESQL_URL)
+SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+Base = declarative_base()
 redis_client = redis.from_url(REDIS_URL)
 
 # Task related enums
@@ -55,6 +86,10 @@ class TaskBaseSchema(BaseModel):
     params: Dict
     workers_count: Optional[int] = 1
 
+    model_config = {
+        "protected_namespaces": ()
+    }
+
 class TaskRenderSchema(TaskBaseSchema):
     task_type: TaskType = TaskType.RENDER_3D
     render_id: int
@@ -76,8 +111,10 @@ class TaskResponseSchema(BaseModel):
     status: TaskStatus
     worker_type: WorkerType
 
-    class Config:
-        from_attributes = True
+    model_config = {
+        "protected_namespaces": (),
+        "from_attributes": True
+    }
 
 class TaskUpdateSchema(BaseModel):
     status: TaskStatus
@@ -144,34 +181,6 @@ def setup_mongodb_indexes():
     except Exception as e:
         print(f"Error setting up MongoDB indexes: {e}")
 
-# Env Variables
-SECRET_KEY = os.getenv("SECRET_KEY")
-SECRET_KEY_ALGORITHM = os.getenv("SECRET_KEY_ALGORITHM", default="HS256")
-
-OPENLDAP_URL = os.getenv("OPENLDAP_URL")
-OPENLDAP_BIND_DN = os.getenv("OPENLDAP_BIND_DN")
-OPENLDAP_BIND_PASSWORD = os.getenv("OPENLDAP_BIND_PASSWORD")
-
-POSTGRESQL_URL = os.getenv("POSTGRESQL_URL")
-MONGODB_URL = os.getenv("MONGODB_URL")
-JENKINS_RENDER_URL = os.getenv("JENKINS_URL_REDNER_JOB_ENDPOINT_PIPELINE")
-JENKINS_AI_URL = os.getenv("JENKINS_URL_AI_JOB_ENDPOINT_PIPELINE")
-
-POSTGRESQL_USERNAME = os.getenv("POSTGRESQL_USERNAME")
-POSTGRESQL_PASSWORD = os.getenv("POSTGRESQL_PASSWORD")
-POSTGRESQL_DB_NAME = os.getenv("POSTGRESQL_DB_NAME")
-MONGODB_DB_NAME = os.getenv("MONGODB_DB_NAME")
-
-POSTGRESQL_URL = f"postgresql://{POSTGRESQL_USERNAME}:{POSTGRESQL_PASSWORD}@{POSTGRESQL_URL}/{POSTGRESQL_DB_NAME}"
-MONGODB_URL = f"mongodb://{MONGODB_URL}/{MONGODB_DB_NAME}"
-OPENLDAP_URL = f"ldap://{OPENLDAP_URL}"
-
-oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth")
-
-engine = create_engine(POSTGRESQL_URL)
-SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
-Base = declarative_base()
-
 def get_db():
     db = SessionLocal()
     try:
@@ -214,8 +223,6 @@ class User(Base):
     objections = Column(String, nullable=True)
     aws_secret_key = Column(String)
     aws_access_key = Column(String)
-    minio_secret_key = Column(String)
-    minio_access_key = Column(String)
     tokens = relationship("Token", back_populates="user", cascade="all, delete-orphan")
     three_d_models = relationship("ThreeDModel", back_populates="user")
     ai_models = relationship("AiModel", back_populates="user")
@@ -297,7 +304,7 @@ class ServerResponseSchema(BaseModel):
     name: str
     gpu: Optional[Dict]
     cpu: Optional[Dict]
-    ram: str
+    ram: Optional[str] = "0"  # Dodajemy wartość domyślną
     type: ServerType
     worker_type: Optional[WorkerType]
     description: str
@@ -645,6 +652,52 @@ def get_current_user_id(token: str = Depends(oauth2_scheme)) -> int:
 # Auth / Register / User mgmt
 ########################################
 
+def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(get_db)) -> User:
+    user = verify_token(token, db)
+    if not user:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired token",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return user
+
+def get_current_active_user(current_user: User = Depends(get_current_user)) -> User:
+    if not current_user.is_active:
+        raise HTTPException(status_code=400, detail="Inactive user")
+    if current_user.is_banned:
+        raise HTTPException(status_code=400, detail="User is banned")
+    return current_user
+
+def get_current_admin_user(current_user: User = Depends(get_current_active_user)) -> User:
+    if current_user.role not in [UserRole.ADMIN, UserRole.SUPER_ADMIN]:
+        raise HTTPException(status_code=403, detail="Not enough permissions")
+    return current_user 
+
+########################################
+# Server token verification
+########################################
+
+def verify_server_token(token: str, db: Session) -> Optional[Server]:
+    """Weryfikuje token serwera i zwraca obiekt Server jeśli token jest prawidłowy."""
+    server = db.query(Server).filter(Server.token == token).first()
+    return server
+
+def get_current_server(token: str = Depends(oauth2_scheme), db: Session = Depends(get_db)) -> Server:
+    """Pobiera aktualny serwer na podstawie tokena."""
+    server = verify_server_token(token, db)
+    if not server:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid server token",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return server
+
+########################################
+# Auth / Register / User mgmt
+########################################
+
 from fastapi import Form
 
 # Password hashing
@@ -788,10 +841,6 @@ async def register(
     if db.query(User).filter(User.email == user_data.email).first():
         raise HTTPException(status_code=400, detail="Email already registered")
     
-    # Create AWS credentials
-    aws_creds = create_aws_credentials()
-    minio_creds = create_minio_credentials()
-    
     # Create user
     hashed_password = pwd_context.hash(user_data.password)
     db_user = User(
@@ -801,10 +850,8 @@ async def register(
         role=UserRole.USER,
         is_active=True,
         is_banned=False,
-        aws_access_key=aws_creds["access_key"],
-        aws_secret_key=aws_creds["secret_key"],
-        minio_access_key=minio_creds["access_key"],
-        minio_secret_key=minio_creds["secret_key"]
+        aws_access_key="",  # Tymczasowo puste
+        aws_secret_key=""   # Tymczasowo puste
     )
     
     db.add(db_user)
@@ -929,7 +976,7 @@ async def delete_user_admin(
 ########################################
 # Renders Endpoints
 ########################################
-@app.get("/renders/")
+@app.get("/3d/renders/")
 def get_renders(
     page: int = Query(1, gt=0),
     limit: int = Query(10, gt=0),
@@ -955,7 +1002,7 @@ def get_renders(
         "items": items
     }
 
-@app.get("/renders/{render_id}")
+@app.get("/3d/renders/{render_id}")
 def get_render(
     render_id: int, 
     db: Session = Depends(get_db), 
@@ -973,7 +1020,7 @@ def get_render(
         raise HTTPException(status_code=404, detail="Not found or not authorized")
     return obj
 
-@app.put("/renders/{render_id}")
+@app.put("/3d/renders/{render_id}")
 def update_render(
     render_id: int, 
     updates: RenderUpdateSchema, 
@@ -992,7 +1039,7 @@ def update_render(
         raise HTTPException(status_code=404, detail="Not found or not authorized")
     return updated_obj
 
-@app.delete("/renders/{render_id}")
+@app.delete("/3d/renders/{render_id}")
 def delete_render(
     render_id: int, 
     db: Session = Depends(get_db), 
@@ -1009,200 +1056,6 @@ def delete_render(
     if not success:
         raise HTTPException(status_code=404, detail="Not found or not authorized")
     return {"msg": "Deleted render"}
-
-########################################
-# Render Tasks Endpoints
-########################################
-@app.get("/renders/tasks")
-def get_tasks(
-    status: Optional[str] = Query(None),
-    page: int = 1,
-    limit: int = 10,
-    current_user_id: int = Depends(get_current_user_id),
-    token: str = Depends(oauth2_scheme)
-):
-    role = get_current_user_role(token)
-    user_id = get_current_user_id(token)
-    
-    if user_id != current_user_id:
-        raise HTTPException(status_code=403, detail="Not authorized to read tasks list")
-
-    query_filter = {} if not status else {"status": status}
-    if role != "admin":
-        query_filter["user_id"] = current_user_id
-    cursor = mongo_db.render_tasks.find(query_filter).skip((page - 1) * limit).limit(limit)
-    return list(cursor)
-
-@app.post("/renders/tasks")
-def create_task(
-    photo: Optional[TaskPostPhotoSchema] = None,
-    video: Optional[TaskPostVideoSchema] = None,
-    current_user_id: int = Depends(get_current_user_id),
-    token: str = Depends(oauth2_scheme)
-):
-    role = get_current_user_role(token)
-    user_id = get_current_user_id(token)
-    
-    if user_id != current_user_id:
-        raise HTTPException(status_code=403, detail="Not authorized to create tasks")
-
-    if photo:
-        if photo.USER_ID != current_user_id:
-            raise HTTPException(status_code=403, detail="Not authorized to create task for this user")
-        data = {
-            "USER_ID": photo.USER_ID,
-            "MODEL_ID": photo.MODEL_ID,
-            "RENDER_NAME": photo.RENDER_NAME,
-            "SOFTWARE_FLAGS": "photo_rendering_flags",
-            "status": "active"
-        }
-    elif video:
-        if video.USER_ID != current_user_id:
-            raise HTTPException(status_code=403, detail="Not authorized to create task for this user")
-        data = {
-            "USER_ID": video.USER_ID,
-            "MODEL_ID": video.MODEL_ID,
-            "RENDER_NAME": video.RENDER_NAME,
-            "SOFTWARE_FLAGS": "video_rendering_flags",
-            "FRAME_START": video.FRAME_START,
-            "FRAME_END": video.FRAME_END,
-            "status": "active"
-        }
-    else:
-        raise HTTPException(status_code=422, detail="Provide either photo or video payload")
-
-    inserted_id = mongo_db.render_tasks.insert_one(data).inserted_id
-    success = JenkinsAPI.trigger_render_task(data)
-    return {"task_id": str(inserted_id), "status": "triggered" if success else "failed"}
-
-@app.put("/renders/tasks/{task_id}")
-def update_task(
-    task_id: str,
-    action: str = Body(..., embed=True),
-    current_user_id: int = Depends(get_current_user_id),
-    token: str = Depends(oauth2_scheme)
-):
-    role = get_current_user_role(token)
-    user_id = get_current_user_id(token)
-    
-    if user_id != current_user_id:
-        raise HTTPException(status_code=403, detail="Not authorized to update tasks")
-
-    task = mongo_db.render_tasks.find_one({"_id": task_id})
-    if not task or (task.get("USER_ID") != current_user_id):
-        raise HTTPException(status_code=404, detail="Task not found or not authorized")
-    
-    new_status = "stopped" if action == "stop" else "resumed"
-    mongo_db.render_tasks.update_one({"_id": task_id}, {"$set": {"status": new_status}})
-    return {"status": new_status}
-
-@app.delete("/renders/tasks/{task_id}")
-def delete_task(
-    task_id: str, 
-    current_user_id: int = Depends(get_current_user_id),
-    token: str = Depends(oauth2_scheme)
-):
-    role = get_current_user_role(token)
-    user_id = get_current_user_id(token)
-    
-    if user_id != current_user_id:
-        raise HTTPException(status_code=403, detail="Not authorized to delete tasks")
-
-    task = mongo_db.render_tasks.find_one({"_id": task_id})
-    if not task or (task.get("USER_ID") != current_user_id):
-        raise HTTPException(status_code=404, detail="Task not found or not authorized")
-    
-    mongo_db.render_tasks.update_one({"_id": task_id}, {"$set": {"status": "stopped"}})
-    return {"status": "stopped"}
-
-########################################
-# Render Tasks Endpoints
-########################################
-@app.get("/ai/tasks")
-def get_tasks(
-    status: Optional[str] = Query(None),
-    page: int = 1,
-    limit: int = 10,
-    current_user_id: int = Depends(get_current_user_id),
-    token: str = Depends(oauth2_scheme)
-):
-    role = get_current_user_role(token)
-    user_id = get_current_user_id(token)
-    
-    if user_id != current_user_id:
-        raise HTTPException(status_code=403, detail="Not authorized to read AI tasks list")
-
-    query_filter = {} if not status else {"status": status}
-    if role != "admin":
-        query_filter["user_id"] = current_user_id
-    cursor = mongo_db.ai_tasks.find(query_filter).skip((page - 1) * limit).limit(limit)
-    return list(cursor)
-
-@app.post("/ai/tasks")
-def create_task(
-    ai_model: Optional[TaskPostAiModelSchema] = None,
-    current_user_id: int = Depends(get_current_user_id),
-    token: str = Depends(oauth2_scheme)
-):
-    role = get_current_user_role(token)
-    user_id = get_current_user_id(token)
-    
-    if user_id != current_user_id:
-        raise HTTPException(status_code=403, detail="Not authorized to create AI tasks")
-
-    if ai_model:
-        if ai_model.USER_ID != current_user_id:
-            raise HTTPException(status_code=403, detail="Not authorized to create task for this user")
-        data = {
-            "status": "active",
-            "user_id": current_user_id
-        }
-    else:
-        raise HTTPException(status_code=422, detail="Provide AI model payload")
-
-    inserted_id = mongo_db.ai_tasks.insert_one(data).inserted_id
-    success = JenkinsAPI.trigger_ai_task(data)
-    return {"task_id": str(inserted_id), "status": "triggered" if success else "failed"}
-
-@app.put("/ai/tasks/{task_id}")
-def update_task(
-    task_id: str,
-    action: str = Body(..., embed=True),
-    current_user_id: int = Depends(get_current_user_id),
-    token: str = Depends(oauth2_scheme)
-):
-    role = get_current_user_role(token)
-    user_id = get_current_user_id(token)
-    
-    if user_id != current_user_id:
-        raise HTTPException(status_code=403, detail="Not authorized to update AI tasks")
-
-    task = mongo_db.ai_tasks.find_one({"_id": task_id})
-    if not task or (task.get("user_id") != current_user_id):
-        raise HTTPException(status_code=404, detail="Task not found or not authorized")
-    
-    new_status = "stopped" if action == "stop" else "resumed"
-    mongo_db.ai_tasks.update_one({"_id": task_id}, {"$set": {"status": new_status}})
-    return {"status": new_status}
-
-@app.delete("/ai/tasks/{task_id}")
-def delete_task(
-    task_id: str, 
-    current_user_id: int = Depends(get_current_user_id),
-    token: str = Depends(oauth2_scheme)
-):
-    role = get_current_user_role(token)
-    user_id = get_current_user_id(token)
-    
-    if user_id != current_user_id:
-        raise HTTPException(status_code=403, detail="Not authorized to delete AI tasks")
-
-    task = mongo_db.ai_tasks.find_one({"_id": task_id})
-    if not task or (task.get("user_id") != current_user_id):
-        raise HTTPException(status_code=404, detail="Task not found or not authorized")
-    
-    mongo_db.ai_tasks.update_one({"_id": task_id}, {"$set": {"status": "stopped"}})
-    return {"status": "stopped"}
 
 ########################################
 # Metrics Endpoint
@@ -1318,7 +1171,8 @@ def create_server(
         is_shared=server.is_shared,
         tasks_limit=server.tasks_limit,
         token=server_token,
-        status=ServerStatus.OFFLINE
+        status=ServerStatus.OFFLINE,
+        ram="0"  # Dodajemy domyślną wartość dla ram
     )
     
     db.add(db_server)
@@ -1588,8 +1442,8 @@ def create_aws_credentials():
         # Initialize IAM client with admin credentials
         iam = boto3.client(
             'iam',
-            aws_access_key_id=os.getenv("AWS_ADMIN_ACCESS_KEY"),
-            aws_secret_access_key=os.getenv("AWS_ADMIN_SECRET_KEY")
+            aws_access_key_id=AWS_ADMIN_ACCESS_KEY,
+            aws_secret_access_key=AWS_ADMIN_SECRET_KEY
         )
 
         # Generate unique username
@@ -1663,9 +1517,9 @@ def create_minio_credentials():
     try:
         # Initialize MinIO admin client
         minioClient = Minio(
-            os.getenv("MINIO_URL"),
-            access_key=os.getenv("MINIO_ADMIN_ACCESS_KEY"),
-            secret_key=os.getenv("MINIO_ADMIN_SECRET_KEY"),
+            MINIO_URL,
+            access_key=MINIO_ADMIN_ACCESS_KEY,
+            secret_key=MINIO_ADMIN_SECRET_KEY,
             secure=True  # Use HTTPS
         )
 
@@ -1695,6 +1549,7 @@ def create_minio_credentials():
         }
 
         # Create user and set policy
+        minioClient.add_user(access_key, secret_key)
         minioClient.set_policy(access_key, json.dumps(policy))
 
         return {
@@ -1702,7 +1557,7 @@ def create_minio_credentials():
             "secret_key": secret_key
         }
     except MinioException as e:
-        logger.error(f"Error creating MinIO credentials: {str(e)}")
+        print(f"Error creating MinIO credentials: {str(e)}")
         raise HTTPException(
             status_code=500,
             detail="Failed to create MinIO credentials"
@@ -1828,14 +1683,16 @@ def get_model(
     if not model:
         raise HTTPException(status_code=404, detail="Model not found or access denied")
     
-    # Dodaj klucze dostępowe
+    # Przygotuj odpowiedź
     response_model = ThreeDModelResponseSchema.from_orm(model)
+    
+    # Dodaj klucze dostępowe w zależności od typu storage
     if model.storage_type == StorageType.AWS:
         response_model.access_key = current_user.aws_access_key
         response_model.secret_key = current_user.aws_secret_key
     else:  # MINIO
-        response_model.access_key = current_user.minio_access_key
-        response_model.secret_key = current_user.minio_secret_key
+        response_model.access_key = MINIO_ADMIN_ACCESS_KEY
+        response_model.secret_key = MINIO_ADMIN_SECRET_KEY
     
     return response_model
 
@@ -1870,8 +1727,8 @@ def create_model(
         response_model.access_key = current_user.aws_access_key
         response_model.secret_key = current_user.aws_secret_key
     else:  # MINIO
-        response_model.access_key = current_user.minio_access_key
-        response_model.secret_key = current_user.minio_secret_key
+        response_model.access_key = MINIO_ADMIN_ACCESS_KEY
+        response_model.secret_key = MINIO_ADMIN_SECRET_KEY
     
     return response_model
 
@@ -1938,8 +1795,8 @@ def update_model(
         response_model.access_key = current_user.aws_access_key
         response_model.secret_key = current_user.aws_secret_key
     else:  # MINIO
-        response_model.access_key = current_user.minio_access_key
-        response_model.secret_key = current_user.minio_secret_key
+        response_model.access_key = MINIO_ADMIN_ACCESS_KEY
+        response_model.secret_key = MINIO_ADMIN_SECRET_KEY
     
     return response_model
 
@@ -1967,8 +1824,8 @@ def delete_model(
         response_model.access_key = current_user.aws_access_key
         response_model.secret_key = current_user.aws_secret_key
     else:  # MINIO
-        response_model.access_key = current_user.minio_access_key
-        response_model.secret_key = current_user.minio_secret_key
+        response_model.access_key = MINIO_ADMIN_ACCESS_KEY
+        response_model.secret_key = MINIO_ADMIN_SECRET_KEY
     
     # Usuń model z bazy
     db.delete(model)
@@ -2041,14 +1898,13 @@ def get_ai_model(
     # Przygotuj odpowiedź
     response_model = AiModelResponseSchema.from_orm(model)
     
-    # Dodaj klucze dostępowe tylko dla właściciela
-    if model.user_id == current_user.id:
-        if model.storage_type == StorageType.AWS:
-            response_model.access_key = current_user.aws_access_key
-            response_model.secret_key = current_user.aws_secret_key
-        else:  # MINIO
-            response_model.access_key = current_user.minio_access_key
-            response_model.secret_key = current_user.minio_secret_key
+    # Dodaj klucze dostępowe w zależności od typu storage
+    if model.storage_type == StorageType.AWS:
+        response_model.access_key = current_user.aws_access_key
+        response_model.secret_key = current_user.aws_secret_key
+    else:  # MINIO
+        response_model.access_key = MINIO_ADMIN_ACCESS_KEY
+        response_model.secret_key = MINIO_ADMIN_SECRET_KEY
     
     return response_model
 
@@ -2080,8 +1936,8 @@ def create_ai_model(
         response_model.access_key = current_user.aws_access_key
         response_model.secret_key = current_user.aws_secret_key
     else:  # MINIO
-        response_model.access_key = current_user.minio_access_key
-        response_model.secret_key = current_user.minio_secret_key
+        response_model.access_key = MINIO_ADMIN_ACCESS_KEY
+        response_model.secret_key = MINIO_ADMIN_SECRET_KEY
     
     return response_model
 
@@ -2158,25 +2014,6 @@ def delete_ai_model(
     
     return response_model
 
-########################################
-# Helper Functions
-########################################
-
-def verify_server_token(token: str, db: Session) -> Optional[Server]:
-    """Weryfikuje token serwera i zwraca obiekt Server jeśli token jest prawidłowy."""
-    server = db.query(Server).filter(Server.token == token).first()
-    return server
-
-def get_current_server(token: str = Depends(oauth2_scheme), db: Session = Depends(get_db)) -> Server:
-    """Pobiera aktualny serwer na podstawie tokena."""
-    server = verify_server_token(token, db)
-    if not server:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid server token",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-    return server
 
 ########################################
 # Tasks Endpoints
@@ -2414,4 +2251,8 @@ async def websocket_task_updates_notifications(
 # Dodaj inicjalizację indeksów MongoDB przy starcie aplikacji
 @app.on_event("startup")
 async def startup_event():
+    # Inicjalizacja tabel PostgreSQL
+    Base.metadata.create_all(bind=engine)
+    
+    # Inicjalizacja indeksów MongoDB
     setup_mongodb_indexes()

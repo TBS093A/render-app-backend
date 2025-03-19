@@ -23,20 +23,22 @@ docker run -d \
   -p 27017:27017 \
   mongo:4.4
 
-# Start OpenLDAP
+# Start Redis
 docker run -d \
-  --name openldap \
+  --name redis \
   --network "${NETWORK_NAME}" \
-  -p 389:389 \
-  -e LDAP_ORGANISATION="Example, Inc." \
-  -e LDAP_DOMAIN="example.com" \
-  -e LDAP_ADMIN_PASSWORD="${OPENLDAP_BIND_PASSWORD}" \
-  -e LDAP_REMOVE_CONFIG_AFTER_SETUP=false \
-  -e LDAP_ALLOW_ANON_BINDING=false \
-  -v ./ldap.settings.ldif:/container/service/slapd/assets/config/ldap.settings.ldif:rw \
-  -v ./ldap.update.acl.ldif:/container/service/slapd/assets/config/ldap.update.acl.ldif:rw \
-  -v ./ldap.add.admin.access.ldif:/container/service/slapd/assets/config/ldap.add.admin.access.ldif:rw \
-  osixia/openldap:1.5.0
+  -p 6379:6379 \
+  redis:7
+
+# Start MinIO
+docker run -d \
+  --name minio \
+  --network "${NETWORK_NAME}" \
+  -p 9000:9000 \
+  -p 9001:9001 \
+  -e MINIO_ROOT_USER="${MINIO_ADMIN_ACCESS_KEY}" \
+  -e MINIO_ROOT_PASSWORD="${MINIO_ADMIN_SECRET_KEY}" \
+  minio/minio server /data --console-address ":9001"
 
 python3 -m tox
 
