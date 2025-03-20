@@ -453,7 +453,47 @@ async def verify_token_middleware(request: Request, call_next):
 
 	dodać tam wszystkie websockety i endpointy z których będą korzystać serwery i zdefiniować weryfikacje obupulną (token użytkownika plus token servera) jeśli logika tego wymaga.
 
-3. w self_update_server zrobić podejście alternatywne - tak aby endpoint przyjmował server_token lub server_id zamiast tylko server_id. proszę zmodyfikuj tą funkcję oraz logikę sprawdzania inputów (sprawdzanie po server_id już mamy)
+3. server_id przy endpointach wymagających tokenu servera powinien nie być wymagany - identyfikacja servera wtedy opiera się na tokenie. 
+
+--- tabela group pod zarządzanie kontrybucjami [odpalić z poprawkami]
+
+chciałbym zdefiniować tabele: Group / Group_Members / Group_Three_D_Models / Group_Ai_Models / Group_Servers / Group_Renders / Group_Tasks, gdzie:
+
+pojedyńcza grupa miałaby własnego admina (posiadałby on uprawnienia read/write do wszystkich obiektów grupy) oraz moderatorów (uprawnienia read/write, gdzie write wymaga pozwolenia admina jeśli pole moderator_write_allowed=false - wyjątkiem jest sytuacja gdy konkretny moderator jest ownerem obiektu (gdy w konkretnym obiekcie jest jego user_id) - w tym przypadku zarówno admin grupy jak i moderator - mają read / write) oraz użytkowników (uprawnienia read/write, gdzie write wymaga pozwolenia admina jeśli pole user_write_allowed=false - wyjątkiem jest sytuacja gdy konkretny moderator jest ownerem obiektu (gdy w konkretnym obiekcie jest jego user_id) - w tym przypadku zarówno admin grupy jak i user - mają read / write). admin może być jeden - jest to owner grupy, moderatorów może być wielu oraz zwykłych użytkowników też może być wielu.
+
+Group_Three_D_Models / Group_Ai_Models / Group_Servers / Group_Renders / Group_Tasks - tabele które miałyby relację z tabelą Group - pozwalałoby to setować konkretne dostępy do konkretengo obiektu przez konkretną grupę.
+
+jest to funkcjonalność czysto dodatkowa - gdy użytkownik tworzyłby / modyfikował któryś z wymienionych obiektów - nie byłby zobowiązany do setowania grupy.
+
+# poprawki:
+
+1. zaimplementuj dodatkowe wyłuskiwanie obiektów (get_models / get_model / get_ai_models / get_ai_model / get_servers / get_server / get_render / get_renders) grupy jeśli user należy do jakiejkolwiek, i gdy ma możliwość odczytu.
+
+2. zaimplementuj również zezwolenie na dodawanie nowych obiektów do grupy jeśli member ma write
+
+3. zaimplementuj również zezwolenie na updateowanie obiektów (update_models / update_model / update_ai_models / update_ai_model / update_servers / update_server / update_render / update_renders) jeśli member (admin / moderator / user) posiada permissiony write nadane przez grupę. jeśli użytkownik jest ownerem obiektu to bycie ownerem ma pierszeństwo nad byciem członkiem grupy.
+
+4. dodaj kolejne enumy do tabeli Group: user_remove_allowed: bool = False oraz moderator_remove_allowed: bool = False
+
+5. zaimplementuj również zezwolenie na usuwanie obiektów (delete_models / delete_model / delete_ai_models / delete_ai_model / delete_servers / delete_server / delete_render / delete_renders) jeśli member (admin / moderator / user) posiada permissiony remove nadane przez grupę. jeśli użytkownik jest ownerem obiektu to bycie ownerem ma pierszeństwo nad byciem członkiem grupy.
+
+---
+
+chciałbym aby tabele tj.  model 3d / model ai / server / render / task - posiadała każda tabelę pod permissiony - określiałaby one sposób współdzielenia zasobów między użytkownikami - tabele mają wyglądać tak:
+
+id: (id permissiona - domyślnie postgresowae)
+object_id: (w zależności jaka to tabela: 3d_model_id / ai_model_id / render_id / server_id / task_id)
+user_id: (id usera którego dany rekord dotyczy)
+permissions: enum (READ / WRITE / READ_AND_WRITE)
+
+chciałbym aby te tabele były restrykcyjne tylko dla użytkowników z rolą USER oraz PRO_USER, natomiast ADMIN oraz SUPER_ADMIN mają być ponad prawem tych tabel - pozwoli to o łatwiejsze zarządzanie teśćmi / obiektami.
+
+proszę o listowanie wszystkich permissionów (userów z dostępami do konkretnego obiektu) przy single getach: {get_model / get_ai_model / get_task / get_server / get_render}
+
+proszę o możliwość edycji permissionów za pośrednictwem endpointów update (prosiłbym aby permissiony były czymś opcjonalnym i defaultowo ich nie modyfikować) (update_model / update_ai_model / update_task / update_server / update_render)
+
+proszę o możliwość zasetowania permissionów za pośrednictwem endpointów create
+
 
 --- aplikacja server_worker.py do odbierania i wykonywania polecen / tasków (
   ./render-app-scripts/server_worker.py

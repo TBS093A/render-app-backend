@@ -2,7 +2,7 @@ from fastapi import FastAPI, Depends, HTTPException, Body, Query, status, WebSoc
 from pydantic import BaseModel, Field, validator
 from pymongo import MongoClient, ASCENDING, DESCENDING
 import psycopg2
-from sqlalchemy import create_engine, Column, Integer, String, ForeignKey, Boolean, Enum, JSON, DateTime
+from sqlalchemy import create_engine, Column, Integer, String, ForeignKey, Boolean, Enum, JSON, DateTime, or_
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker, Session, relationship
 import os
@@ -229,6 +229,9 @@ class User(Base):
     tokens = relationship("Token", back_populates="user", cascade="all, delete-orphan")
     three_d_models = relationship("ThreeDModel", back_populates="user")
     ai_models = relationship("AiModel", back_populates="user")
+    # Dodajemy relacje do grup z forward references
+    owned_groups = relationship("Group", back_populates="admin", foreign_keys="Group.admin_id")
+    group_memberships = relationship("GroupMember", back_populates="user", cascade="all, delete-orphan")
 
     def verify_password(self, password: str) -> bool:
         return pwd_context.verify(password, self.password)
@@ -671,7 +674,71 @@ def get_current_active_user(current_user: User = Depends(get_current_user)) -> U
 def get_current_admin_user(current_user: User = Depends(get_current_active_user)) -> User:
     if current_user.role not in [UserRole.ADMIN, UserRole.SUPER_ADMIN]:
         raise HTTPException(status_code=403, detail="Not enough permissions")
-    return current_user 
+    return current_user
+
+def check_group_permissions(db: Session, group_id: int, user_id: int, required_role: UserRole = None) -> bool:
+    """
+    Sprawdza uprawnienia użytkownika do grupy.
+    Zwraca True jeśli użytkownik ma wymagane uprawnienia, False w przeciwnym razie.
+    """
+    group = db.query(Group).filter(Group.id == group_id).first()
+    if not group:
+        return False
+    
+    # Admin grupy ma wszystkie uprawnienia
+    if group.admin_id == user_id:
+        return True
+    
+    # Sprawdź członkostwo w grupie
+    member = db.query(GroupMember).filter(
+        GroupMember.group_id == group_id,
+        GroupMember.user_id == user_id
+    ).first()
+    
+    if not member:
+        return False
+    
+    # Jeśli wymagana jest konkretna rola
+    if required_role:
+        return member.role == required_role
+    
+    return True
+
+def check_object_permissions(db: Session, group_id: int, user_id: int, object_user_id: int, is_write: bool = False) -> bool:
+    """
+    Sprawdza uprawnienia użytkownika do obiektu w grupie.
+    Zwraca True jeśli użytkownik ma wymagane uprawnienia, False w przeciwnym razie.
+    """
+    group = db.query(Group).filter(Group.id == group_id).first()
+    if not group:
+        return False
+    
+    # Admin grupy ma wszystkie uprawnienia
+    if group.admin_id == user_id:
+        return True
+    
+    # Sprawdź członkostwo w grupie
+    member = db.query(GroupMember).filter(
+        GroupMember.group_id == group_id,
+        GroupMember.user_id == user_id
+    ).first()
+    
+    if not member:
+        return False
+    
+    # Jeśli użytkownik jest właścicielem obiektu
+    if object_user_id == user_id:
+        return True
+    
+    # Sprawdź uprawnienia do zapisu
+    if is_write:
+        if member.role == UserRole.USER:
+            return group.user_write_allowed
+        elif member.role == UserRole.PRO_USER:
+            return group.moderator_write_allowed
+    
+    # Dla odczytu zawsze true jeśli jest członkiem grupy
+    return True
 
 ########################################
 # Server token verification
@@ -1888,24 +1955,12 @@ def get_ai_model(
     if not model:
         raise HTTPException(status_code=404, detail="Model not found")
     
-    # Sprawdź uprawnienia dostępu
-    if not (current_user.role in [UserRole.ADMIN, UserRole.SUPER_ADMIN] or 
-            model.user_id == current_user.id or 
-            model.is_public):
-        raise HTTPException(status_code=403, detail="Access denied")
+    # Sprawdź uprawnienia
+    if current_user.role not in [UserRole.ADMIN, UserRole.SUPER_ADMIN]:
+        if model.user_id != current_user.id:
+            raise HTTPException(status_code=403, detail="Not enough permissions")
     
-    # Przygotuj odpowiedź
-    response_model = AiModelResponseSchema.from_orm(model)
-    
-    # Dodaj klucze dostępowe w zależności od typu storage
-    if model.storage_type == StorageType.AWS:
-        response_model.access_key = current_user.aws_access_key
-        response_model.secret_key = current_user.aws_secret_key
-    else:  # MINIO
-        response_model.access_key = MINIO_ADMIN_ACCESS_KEY
-        response_model.secret_key = MINIO_ADMIN_SECRET_KEY
-    
-    return response_model
+    return model
 
 @app.post("/ai/models", response_model=AiModelResponseSchema)
 def create_ai_model(
@@ -2300,3 +2355,771 @@ async def startup_event():
         setup_super_admin(db)
     finally:
         db.close()
+
+class GroupCreateSchema(BaseModel):
+    name: str
+    description: str
+    moderator_write_allowed: bool = False
+    user_write_allowed: bool = False
+
+class GroupUpdateSchema(BaseModel):
+    name: Optional[str] = None
+    description: Optional[str] = None
+    moderator_write_allowed: Optional[bool] = None
+    user_write_allowed: Optional[bool] = None
+
+class GroupMemberAddSchema(BaseModel):
+    user_id: int
+    role: UserRole = UserRole.USER
+
+class GroupMemberUpdateSchema(BaseModel):
+    role: Optional[UserRole] = None
+
+class GroupResponseSchema(BaseModel):
+    id: int
+    name: str
+    description: str
+    admin_id: int
+    moderator_write_allowed: bool
+    user_write_allowed: bool
+    members: List[Dict]
+    three_d_models: List[Dict]
+    ai_models: List[Dict]
+    servers: List[Dict]
+    renders: List[Dict]
+    tasks: List[Dict]
+
+    class Config:
+        from_attributes = True
+
+class GroupListResponseSchema(BaseModel):
+    page: int
+    limit: int
+    total_count: int
+    items: List[GroupResponseSchema]
+
+@app.delete("/groups/{group_id}/members/{user_id}", response_model=GroupResponseSchema)
+def remove_group_member(
+    group_id: int,
+    user_id: int,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db)
+):
+    # Pobierz grupę
+    group = db.query(Group).filter(Group.id == group_id).first()
+    if not group:
+        raise HTTPException(status_code=404, detail="Group not found")
+    
+    # Sprawdź uprawnienia
+    if current_user.role not in [UserRole.ADMIN, UserRole.SUPER_ADMIN]:
+        if group.admin_id != current_user.id:
+            raise HTTPException(status_code=403, detail="Not enough permissions")
+    
+    # Pobierz członka grupy
+    member = db.query(GroupMember).filter(
+        GroupMember.group_id == group_id,
+        GroupMember.user_id == user_id
+    ).first()
+    
+    if not member:
+        raise HTTPException(status_code=404, detail="Group member not found")
+    
+    # Usuń członka grupy
+    db.delete(member)
+    db.commit()
+    db.refresh(group)
+    
+    return group
+
+# Endpointy do zarządzania obiektami w grupach
+@app.post("/groups/{group_id}/3d-models/{model_id}")
+def add_3d_model_to_group(
+    group_id: int,
+    model_id: int,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db)
+):
+    # Sprawdź uprawnienia do grupy
+    if not check_group_permissions(db, group_id, current_user.id):
+        raise HTTPException(status_code=403, detail="Not enough permissions")
+    
+    # Sprawdź uprawnienia do modelu
+    model = db.query(ThreeDModel).filter(ThreeDModel.id == model_id).first()
+    if not model:
+        raise HTTPException(status_code=404, detail="Model not found")
+    
+    if not check_object_permissions(db, group_id, current_user.id, model.user_id, is_write=True):
+        raise HTTPException(status_code=403, detail="Not enough permissions")
+    
+    # Sprawdź czy model już jest w grupie
+    if db.query(GroupThreeDModel).filter(
+        GroupThreeDModel.group_id == group_id,
+        GroupThreeDModel.model_id == model_id
+    ).first():
+        raise HTTPException(status_code=400, detail="Model is already in this group")
+    
+    # Dodaj model do grupy
+    group_model = GroupThreeDModel(
+        group_id=group_id,
+        model_id=model_id
+    )
+    
+    db.add(group_model)
+    db.commit()
+    
+    return {"message": "Model added to group successfully"}
+
+@app.delete("/groups/{group_id}/3d-models/{model_id}")
+def remove_3d_model_from_group(
+    group_id: int,
+    model_id: int,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db)
+):
+    # Sprawdź uprawnienia do grupy
+    if not check_group_permissions(db, group_id, current_user.id):
+        raise HTTPException(status_code=403, detail="Not enough permissions")
+    
+    # Sprawdź uprawnienia do modelu
+    model = db.query(ThreeDModel).filter(ThreeDModel.id == model_id).first()
+    if not model:
+        raise HTTPException(status_code=404, detail="Model not found")
+    
+    if not check_object_permissions(db, group_id, current_user.id, model.user_id, is_write=True):
+        raise HTTPException(status_code=403, detail="Not enough permissions")
+    
+    # Pobierz powiązanie modelu z grupą
+    group_model = db.query(GroupThreeDModel).filter(
+        GroupThreeDModel.group_id == group_id,
+        GroupThreeDModel.model_id == model_id
+    ).first()
+    
+    if not group_model:
+        raise HTTPException(status_code=404, detail="Model is not in this group")
+    
+    # Usuń powiązanie
+    db.delete(group_model)
+    db.commit()
+    
+    return {"message": "Model removed from group successfully"}
+
+@app.post("/groups/{group_id}/ai-models/{model_id}")
+def add_ai_model_to_group(
+    group_id: int,
+    model_id: int,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db)
+):
+    # Sprawdź uprawnienia do grupy
+    if not check_group_permissions(db, group_id, current_user.id):
+        raise HTTPException(status_code=403, detail="Not enough permissions")
+    
+    # Sprawdź uprawnienia do modelu
+    model = db.query(AiModel).filter(AiModel.id == model_id).first()
+    if not model:
+        raise HTTPException(status_code=404, detail="Model not found")
+    
+    if not check_object_permissions(db, group_id, current_user.id, model.user_id, is_write=True):
+        raise HTTPException(status_code=403, detail="Not enough permissions")
+    
+    # Sprawdź czy model już jest w grupie
+    if db.query(GroupAiModel).filter(
+        GroupAiModel.group_id == group_id,
+        GroupAiModel.model_id == model_id
+    ).first():
+        raise HTTPException(status_code=400, detail="Model is already in this group")
+    
+    # Dodaj model do grupy
+    group_model = GroupAiModel(
+        group_id=group_id,
+        model_id=model_id
+    )
+    
+    db.add(group_model)
+    db.commit()
+    
+    return {"message": "Model added to group successfully"}
+
+@app.delete("/groups/{group_id}/ai-models/{model_id}")
+def remove_ai_model_from_group(
+    group_id: int,
+    model_id: int,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db)
+):
+    # Sprawdź uprawnienia do grupy
+    if not check_group_permissions(db, group_id, current_user.id):
+        raise HTTPException(status_code=403, detail="Not enough permissions")
+    
+    # Sprawdź uprawnienia do modelu
+    model = db.query(AiModel).filter(AiModel.id == model_id).first()
+    if not model:
+        raise HTTPException(status_code=404, detail="Model not found")
+    
+    if not check_object_permissions(db, group_id, current_user.id, model.user_id, is_write=True):
+        raise HTTPException(status_code=403, detail="Not enough permissions")
+    
+    # Pobierz powiązanie modelu z grupą
+    group_model = db.query(GroupAiModel).filter(
+        GroupAiModel.group_id == group_id,
+        GroupAiModel.model_id == model_id
+    ).first()
+    
+    if not group_model:
+        raise HTTPException(status_code=404, detail="Model is not in this group")
+    
+    # Usuń powiązanie
+    db.delete(group_model)
+    db.commit()
+    
+    return {"message": "Model removed from group successfully"}
+
+@app.post("/groups/{group_id}/servers/{server_id}")
+def add_server_to_group(
+    group_id: int,
+    server_id: int,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db)
+):
+    # Sprawdź uprawnienia do grupy
+    if not check_group_permissions(db, group_id, current_user.id):
+        raise HTTPException(status_code=403, detail="Not enough permissions")
+    
+    # Sprawdź uprawnienia do serwera
+    server = db.query(Server).filter(Server.id == server_id).first()
+    if not server:
+        raise HTTPException(status_code=404, detail="Server not found")
+    
+    if not check_object_permissions(db, group_id, current_user.id, server.user_id, is_write=True):
+        raise HTTPException(status_code=403, detail="Not enough permissions")
+    
+    # Sprawdź czy serwer już jest w grupie
+    if db.query(GroupServer).filter(
+        GroupServer.group_id == group_id,
+        GroupServer.server_id == server_id
+    ).first():
+        raise HTTPException(status_code=400, detail="Server is already in this group")
+    
+    # Dodaj serwer do grupy
+    group_server = GroupServer(
+        group_id=group_id,
+        server_id=server_id
+    )
+    
+    db.add(group_server)
+    db.commit()
+    
+    return {"message": "Server added to group successfully"}
+
+@app.delete("/groups/{group_id}/servers/{server_id}")
+def remove_server_from_group(
+    group_id: int,
+    server_id: int,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db)
+):
+    # Sprawdź uprawnienia do grupy
+    if not check_group_permissions(db, group_id, current_user.id):
+        raise HTTPException(status_code=403, detail="Not enough permissions")
+    
+    # Sprawdź uprawnienia do serwera
+    server = db.query(Server).filter(Server.id == server_id).first()
+    if not server:
+        raise HTTPException(status_code=404, detail="Server not found")
+    
+    if not check_object_permissions(db, group_id, current_user.id, server.user_id, is_write=True):
+        raise HTTPException(status_code=403, detail="Not enough permissions")
+    
+    # Pobierz powiązanie serwera z grupą
+    group_server = db.query(GroupServer).filter(
+        GroupServer.group_id == group_id,
+        GroupServer.server_id == server_id
+    ).first()
+    
+    if not group_server:
+        raise HTTPException(status_code=404, detail="Server is not in this group")
+    
+    # Usuń powiązanie
+    db.delete(group_server)
+    db.commit()
+    
+    return {"message": "Server removed from group successfully"}
+
+@app.post("/groups/{group_id}/renders/{render_id}")
+def add_render_to_group(
+    group_id: int,
+    render_id: int,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db)
+):
+    # Sprawdź uprawnienia do grupy
+    if not check_group_permissions(db, group_id, current_user.id):
+        raise HTTPException(status_code=403, detail="Not enough permissions")
+    
+    # Sprawdź uprawnienia do renderu
+    render = db.query(RenderDB).filter(RenderDB.id == render_id).first()
+    if not render:
+        raise HTTPException(status_code=404, detail="Render not found")
+    
+    if not check_object_permissions(db, group_id, current_user.id, render.user_id, is_write=True):
+        raise HTTPException(status_code=403, detail="Not enough permissions")
+    
+    # Sprawdź czy render już jest w grupie
+    if db.query(GroupRender).filter(
+        GroupRender.group_id == group_id,
+        GroupRender.render_id == render_id
+    ).first():
+        raise HTTPException(status_code=400, detail="Render is already in this group")
+    
+    # Dodaj render do grupy
+    group_render = GroupRender(
+        group_id=group_id,
+        render_id=render_id
+    )
+    
+    db.add(group_render)
+    db.commit()
+    
+    return {"message": "Render added to group successfully"}
+
+@app.delete("/groups/{group_id}/renders/{render_id}")
+def remove_render_from_group(
+    group_id: int,
+    render_id: int,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db)
+):
+    # Sprawdź uprawnienia do grupy
+    if not check_group_permissions(db, group_id, current_user.id):
+        raise HTTPException(status_code=403, detail="Not enough permissions")
+    
+    # Sprawdź uprawnienia do renderu
+    render = db.query(RenderDB).filter(RenderDB.id == render_id).first()
+    if not render:
+        raise HTTPException(status_code=404, detail="Render not found")
+    
+    if not check_object_permissions(db, group_id, current_user.id, render.user_id, is_write=True):
+        raise HTTPException(status_code=403, detail="Not enough permissions")
+    
+    # Pobierz powiązanie renderu z grupą
+    group_render = db.query(GroupRender).filter(
+        GroupRender.group_id == group_id,
+        GroupRender.render_id == render_id
+    ).first()
+    
+    if not group_render:
+        raise HTTPException(status_code=404, detail="Render is not in this group")
+    
+    # Usuń powiązanie
+    db.delete(group_render)
+    db.commit()
+    
+    return {"message": "Render removed from group successfully"}
+
+@app.post("/groups/{group_id}/tasks/{task_id}")
+def add_task_to_group(
+    group_id: int,
+    task_id: str,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db)
+):
+    # Sprawdź uprawnienia do grupy
+    if not check_group_permissions(db, group_id, current_user.id):
+        raise HTTPException(status_code=403, detail="Not enough permissions")
+    
+    # Sprawdź uprawnienia do taska
+    task = db.query(Task).filter(Task.task_id == task_id).first()
+    if not task:
+        raise HTTPException(status_code=404, detail="Task not found")
+    
+    if not check_object_permissions(db, group_id, current_user.id, task.user_id, is_write=True):
+        raise HTTPException(status_code=403, detail="Not enough permissions")
+    
+    # Sprawdź czy task już jest w grupie
+    if db.query(GroupTask).filter(
+        GroupTask.group_id == group_id,
+        GroupTask.task_id == task_id
+    ).first():
+        raise HTTPException(status_code=400, detail="Task is already in this group")
+    
+    # Dodaj task do grupy
+    group_task = GroupTask(
+        group_id=group_id,
+        task_id=task_id
+    )
+    
+    db.add(group_task)
+    db.commit()
+    
+    return {"message": "Task added to group successfully"}
+
+@app.delete("/groups/{group_id}/tasks/{task_id}")
+def remove_task_from_group(
+    group_id: int,
+    task_id: str,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db)
+):
+    # Sprawdź uprawnienia do grupy
+    if not check_group_permissions(db, group_id, current_user.id):
+        raise HTTPException(status_code=403, detail="Not enough permissions")
+    
+    # Sprawdź uprawnienia do taska
+    task = db.query(Task).filter(Task.task_id == task_id).first()
+    if not task:
+        raise HTTPException(status_code=404, detail="Task not found")
+    
+    if not check_object_permissions(db, group_id, current_user.id, task.user_id, is_write=True):
+        raise HTTPException(status_code=403, detail="Not enough permissions")
+    
+    # Pobierz powiązanie taska z grupą
+    group_task = db.query(GroupTask).filter(
+        GroupTask.group_id == group_id,
+        GroupTask.task_id == task_id
+    ).first()
+    
+    if not group_task:
+        raise HTTPException(status_code=404, detail="Task is not in this group")
+    
+    # Usuń powiązanie
+    db.delete(group_task)
+    db.commit()
+    
+    return {"message": "Task removed from group successfully"}
+
+class Group(Base):
+    __tablename__ = "groups"
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String, unique=True, index=True)
+    description = Column(String)
+    admin_id = Column(Integer, ForeignKey("users.id"))
+    moderator_write_allowed = Column(Boolean, default=False)
+    user_write_allowed = Column(Boolean, default=False)
+    
+    # Relacje
+    admin = relationship("User", back_populates="owned_groups")
+    members = relationship("GroupMember", back_populates="group", cascade="all, delete-orphan")
+    three_d_models = relationship("GroupThreeDModel", back_populates="group", cascade="all, delete-orphan")
+    ai_models = relationship("GroupAiModel", back_populates="group", cascade="all, delete-orphan")
+    servers = relationship("GroupServer", back_populates="group", cascade="all, delete-orphan")
+    renders = relationship("GroupRender", back_populates="group", cascade="all, delete-orphan")
+    tasks = relationship("GroupTask", back_populates="group", cascade="all, delete-orphan")
+
+class GroupMember(Base):
+    __tablename__ = "group_members"
+    id = Column(Integer, primary_key=True, index=True)
+    group_id = Column(Integer, ForeignKey("groups.id", ondelete="CASCADE"))
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"))
+    role = Column(Enum(UserRole), default=UserRole.USER)
+    
+    # Relacje
+    group = relationship("Group", back_populates="members")
+    user = relationship("User", back_populates="group_memberships")
+
+class GroupThreeDModel(Base):
+    __tablename__ = "group_three_d_models"
+    id = Column(Integer, primary_key=True, index=True)
+    group_id = Column(Integer, ForeignKey("groups.id", ondelete="CASCADE"))
+    model_id = Column(Integer, ForeignKey("three_d_models.id", ondelete="CASCADE"))
+    
+    # Relacje
+    group = relationship("Group", back_populates="three_d_models")
+    model = relationship("ThreeDModel")
+
+class GroupAiModel(Base):
+    __tablename__ = "group_ai_models"
+    id = Column(Integer, primary_key=True, index=True)
+    group_id = Column(Integer, ForeignKey("groups.id", ondelete="CASCADE"))
+    model_id = Column(Integer, ForeignKey("ai_models.id", ondelete="CASCADE"))
+    
+    # Relacje
+    group = relationship("Group", back_populates="ai_models")
+    model = relationship("AiModel")
+
+class GroupServer(Base):
+    __tablename__ = "group_servers"
+    id = Column(Integer, primary_key=True, index=True)
+    group_id = Column(Integer, ForeignKey("groups.id", ondelete="CASCADE"))
+    server_id = Column(Integer, ForeignKey("servers.id", ondelete="CASCADE"))
+    
+    # Relacje
+    group = relationship("Group", back_populates="servers")
+    server = relationship("Server")
+
+class GroupRender(Base):
+    __tablename__ = "group_renders"
+    id = Column(Integer, primary_key=True, index=True)
+    group_id = Column(Integer, ForeignKey("groups.id", ondelete="CASCADE"))
+    render_id = Column(Integer, ForeignKey("renders.id", ondelete="CASCADE"))
+    
+    # Relacje
+    group = relationship("Group", back_populates="renders")
+    render = relationship("RenderDB")
+
+class GroupTask(Base):
+    __tablename__ = "group_tasks"
+    id = Column(Integer, primary_key=True, index=True)
+    group_id = Column(Integer, ForeignKey("groups.id", ondelete="CASCADE"))
+    task_id = Column(String)  # Usuwamy ForeignKey, ponieważ tasks jest w MongoDB
+    
+    # Relacje
+    group = relationship("Group", back_populates="tasks")
+    # Usuwamy relację do Task, ponieważ jest w MongoDB
+
+@app.post("/groups", response_model=GroupResponseSchema)
+def create_group(
+    group_data: GroupCreateSchema,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db)
+):
+    # Sprawdź czy nazwa grupy jest unikalna
+    existing_group = db.query(Group).filter(Group.name == group_data.name).first()
+    if existing_group:
+        raise HTTPException(
+            status_code=400,
+            detail="Group with this name already exists"
+        )
+    
+    # Utwórz nową grupę
+    group = Group(
+        name=group_data.name,
+        description=group_data.description,
+        admin_id=current_user.id,
+        moderator_write_allowed=group_data.moderator_write_allowed,
+        user_write_allowed=group_data.user_write_allowed
+    )
+    
+    db.add(group)
+    db.commit()
+    db.refresh(group)
+    
+    return group
+
+@app.get("/groups", response_model=GroupListResponseSchema)
+def get_groups(
+    page: int = Query(1, gt=0),
+    limit: int = Query(10, gt=0),
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db)
+):
+    # Przygotuj zapytanie bazowe
+    query = db.query(Group)
+    
+    # Jeśli użytkownik nie jest adminem, pokazuj tylko grupy gdzie jest członkiem lub adminem
+    if current_user.role not in [UserRole.ADMIN, UserRole.SUPER_ADMIN]:
+        query = query.join(GroupMember).filter(
+            or_(
+                Group.admin_id == current_user.id,
+                GroupMember.user_id == current_user.id
+            )
+        )
+    
+    # Oblicz całkowitą liczbę grup
+    total_count = query.count()
+    
+    # Pobierz grupy z paginacją
+    groups = query.offset((page - 1) * limit).limit(limit).all()
+    
+    return {
+        "page": page,
+        "limit": limit,
+        "total_count": total_count,
+        "items": groups
+    }
+
+@app.get("/groups/{group_id}", response_model=GroupResponseSchema)
+def get_group(
+    group_id: int,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db)
+):
+    # Pobierz grupę
+    group = db.query(Group).filter(Group.id == group_id).first()
+    if not group:
+        raise HTTPException(
+            status_code=404,
+            detail="Group not found"
+        )
+    
+    # Sprawdź uprawnienia
+    if not check_group_permissions(db, group_id, current_user.id):
+        raise HTTPException(
+            status_code=403,
+            detail="Not enough permissions"
+        )
+    
+    return group
+
+@app.put("/groups/{group_id}", response_model=GroupResponseSchema)
+def update_group(
+    group_id: int,
+    group_data: GroupUpdateSchema,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db)
+):
+    # Pobierz grupę
+    group = db.query(Group).filter(Group.id == group_id).first()
+    if not group:
+        raise HTTPException(
+            status_code=404,
+            detail="Group not found"
+        )
+    
+    # Sprawdź czy użytkownik jest adminem grupy
+    if group.admin_id != current_user.id and current_user.role not in [UserRole.ADMIN, UserRole.SUPER_ADMIN]:
+        raise HTTPException(
+            status_code=403,
+            detail="Only group admin can update group"
+        )
+    
+    # Aktualizuj dane grupy
+    if group_data.name is not None:
+        # Sprawdź czy nowa nazwa jest unikalna
+        existing_group = db.query(Group).filter(
+            Group.name == group_data.name,
+            Group.id != group_id
+        ).first()
+        if existing_group:
+            raise HTTPException(
+                status_code=400,
+                detail="Group with this name already exists"
+            )
+        group.name = group_data.name
+    
+    if group_data.description is not None:
+        group.description = group_data.description
+    
+    if group_data.moderator_write_allowed is not None:
+        group.moderator_write_allowed = group_data.moderator_write_allowed
+    
+    if group_data.user_write_allowed is not None:
+        group.user_write_allowed = group_data.user_write_allowed
+    
+    db.commit()
+    db.refresh(group)
+    
+    return group
+
+@app.delete("/groups/{group_id}")
+def delete_group(
+    group_id: int,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db)
+):
+    # Pobierz grupę
+    group = db.query(Group).filter(Group.id == group_id).first()
+    if not group:
+        raise HTTPException(
+            status_code=404,
+            detail="Group not found"
+        )
+    
+    # Sprawdź czy użytkownik jest adminem grupy
+    if group.admin_id != current_user.id and current_user.role not in [UserRole.ADMIN, UserRole.SUPER_ADMIN]:
+        raise HTTPException(
+            status_code=403,
+            detail="Only group admin can delete group"
+        )
+    
+    # Usuń grupę
+    db.delete(group)
+    db.commit()
+    
+    return {"message": "Group deleted successfully"}
+
+@app.post("/groups/{group_id}/members", response_model=GroupResponseSchema)
+def add_group_member(
+    group_id: int,
+    member_data: GroupMemberAddSchema,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db)
+):
+    # Pobierz grupę
+    group = db.query(Group).filter(Group.id == group_id).first()
+    if not group:
+        raise HTTPException(
+            status_code=404,
+            detail="Group not found"
+        )
+    
+    # Sprawdź czy użytkownik jest adminem grupy
+    if group.admin_id != current_user.id and current_user.role not in [UserRole.ADMIN, UserRole.SUPER_ADMIN]:
+        raise HTTPException(
+            status_code=403,
+            detail="Only group admin can add members"
+        )
+    
+    # Sprawdź czy użytkownik już jest członkiem grupy
+    existing_member = db.query(GroupMember).filter(
+        GroupMember.group_id == group_id,
+        GroupMember.user_id == member_data.user_id
+    ).first()
+    if existing_member:
+        raise HTTPException(
+            status_code=400,
+            detail="User is already a member of this group"
+        )
+    
+    # Sprawdź czy użytkownik istnieje
+    user = db.query(User).filter(User.id == member_data.user_id).first()
+    if not user:
+        raise HTTPException(
+            status_code=404,
+            detail="User not found"
+        )
+    
+    # Dodaj członka do grupy
+    member = GroupMember(
+        group_id=group_id,
+        user_id=member_data.user_id,
+        role=member_data.role
+    )
+    
+    db.add(member)
+    db.commit()
+    db.refresh(group)
+    
+    return group
+
+@app.put("/groups/{group_id}/members/{user_id}", response_model=GroupResponseSchema)
+def update_group_member(
+    group_id: int,
+    user_id: int,
+    member_data: GroupMemberUpdateSchema,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db)
+):
+    # Pobierz grupę
+    group = db.query(Group).filter(Group.id == group_id).first()
+    if not group:
+        raise HTTPException(
+            status_code=404,
+            detail="Group not found"
+        )
+    
+    # Sprawdź czy użytkownik jest adminem grupy
+    if group.admin_id != current_user.id and current_user.role not in [UserRole.ADMIN, UserRole.SUPER_ADMIN]:
+        raise HTTPException(
+            status_code=403,
+            detail="Only group admin can update member roles"
+        )
+    
+    # Pobierz członka grupy
+    member = db.query(GroupMember).filter(
+        GroupMember.group_id == group_id,
+        GroupMember.user_id == user_id
+    ).first()
+    if not member:
+        raise HTTPException(
+            status_code=404,
+            detail="Member not found in this group"
+        )
+    
+    # Aktualizuj rolę członka
+    if member_data.role is not None:
+        member.role = member_data.role
+    
+    db.commit()
+    db.refresh(group)
+    
+    return group
