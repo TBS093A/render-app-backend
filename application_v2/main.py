@@ -35,6 +35,9 @@ import json
 SECRET_KEY = os.getenv("SECRET_KEY")
 SECRET_KEY_ALGORITHM = os.getenv("SECRET_KEY_ALGORITHM", default="HS256")
 
+XGPU_SUPER_ADMIN_USERNAME = os.getenv("XGPU_SUPER_ADMIN_USERNAME")
+XGPU_SUPER_ADMIN_PASSWORD = os.getenv("XGPU_SUPER_ADMIN_PASSWORD")
+XGPU_SUPER_ADMIN_EMAIL = os.getenv("XGPU_SUPER_ADMIN_EMAIL")
 AWS_ADMIN_ACCESS_KEY = os.getenv("AWS_ADMIN_ACCESS_KEY")
 AWS_ADMIN_SECRET_KEY = os.getenv("AWS_ADMIN_SECRET_KEY")
 
@@ -379,8 +382,6 @@ class UserAdminUpdateSchema(BaseModel):
     objections: Optional[str] = None
     aws_secret_key: Optional[str] = None
     aws_access_key: Optional[str] = None
-    minio_secret_key: Optional[str] = None
-    minio_access_key: Optional[str] = None
     avatar: Optional[str] = None
 
 class UserResponseSchema(BaseModel):
@@ -404,8 +405,6 @@ class UserAdminResponseSchema(BaseModel):
     objections: Optional[str]
     aws_secret_key: str
     aws_access_key: str
-    minio_secret_key: str
-    minio_access_key: str
     password: str
     
     class Config:
@@ -1867,8 +1866,8 @@ def get_ai_models(
                 response_model.access_key = current_user.aws_access_key
                 response_model.secret_key = current_user.aws_secret_key
             else:  # MINIO
-                response_model.access_key = current_user.minio_access_key
-                response_model.secret_key = current_user.minio_secret_key
+                response_model.access_key = MINIO_ADMIN_ACCESS_KEY
+                response_model.secret_key = MINIO_ADMIN_SECRET_KEY
         response_items.append(response_model)
     
     return {
@@ -1977,8 +1976,8 @@ def update_ai_model(
             response_model.access_key = current_user.aws_access_key
             response_model.secret_key = current_user.aws_secret_key
         else:  # MINIO
-            response_model.access_key = current_user.minio_access_key
-            response_model.secret_key = current_user.minio_secret_key
+            response_model.access_key = MINIO_ADMIN_ACCESS_KEY
+            response_model.secret_key = MINIO_ADMIN_SECRET_KEY
     
     return response_model
 
@@ -2005,8 +2004,8 @@ def delete_ai_model(
             response_model.access_key = current_user.aws_access_key
             response_model.secret_key = current_user.aws_secret_key
         else:  # MINIO
-            response_model.access_key = current_user.minio_access_key
-            response_model.secret_key = current_user.minio_secret_key
+            response_model.access_key = MINIO_ADMIN_ACCESS_KEY
+            response_model.secret_key = MINIO_ADMIN_SECRET_KEY
     
     # Usuń model z bazy
     db.delete(model)
@@ -2248,7 +2247,45 @@ async def websocket_task_updates_notifications(
     except WebSocketDisconnect:
         task_manager.disconnect(websocket, "task_updates", server_id)
 
-# Dodaj inicjalizację indeksów MongoDB przy starcie aplikacji
+# Inicjalizacja super admina
+def setup_super_admin(db: Session):
+    """Inicjalizuje lub aktualizuje super admina w bazie danych."""
+    try:
+        # Sprawdź czy istnieje super admin
+        super_admin = db.query(User).filter(User.role == UserRole.SUPER_ADMIN).first()
+        
+        if super_admin:
+            # Jeśli istnieje, zaktualizuj jego dane
+            super_admin.login = XGPU_SUPER_ADMIN_USERNAME
+            super_admin.email = f"{XGPU_SUPER_ADMIN_EMAIL}"
+            super_admin.password = pwd_context.hash(XGPU_SUPER_ADMIN_PASSWORD)
+            super_admin.is_active = True
+            super_admin.is_banned = False
+            db.commit()
+            print(f"Super admin {XGPU_SUPER_ADMIN_USERNAME} został zaktualizowany pomyślnie.")
+        else:
+            # Jeśli nie istnieje, utwórz nowego
+            hashed_password = pwd_context.hash(XGPU_SUPER_ADMIN_PASSWORD)
+            new_super_admin = User(
+                login=XGPU_SUPER_ADMIN_USERNAME,
+                email=f"{XGPU_SUPER_ADMIN_EMAIL}",
+                password=hashed_password,
+                role=UserRole.SUPER_ADMIN,
+                is_active=True,
+                is_banned=False,
+                aws_access_key="",
+                aws_secret_key=""
+            )
+            
+            db.add(new_super_admin)
+            db.commit()
+            print(f"Super admin {XGPU_SUPER_ADMIN_USERNAME} został utworzony pomyślnie.")
+        
+    except Exception as e:
+        print(f"Błąd podczas inicjalizacji super admina: {str(e)}")
+        db.rollback()
+
+# Dodaj inicjalizację indeksów MongoDB oraz PostgreSQL przy starcie aplikacji
 @app.on_event("startup")
 async def startup_event():
     # Inicjalizacja tabel PostgreSQL
@@ -2256,3 +2293,10 @@ async def startup_event():
     
     # Inicjalizacja indeksów MongoDB
     setup_mongodb_indexes()
+    
+    # Inicjalizacja super admina
+    db = SessionLocal()
+    try:
+        setup_super_admin(db)
+    finally:
+        db.close()
