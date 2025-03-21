@@ -2623,6 +2623,7 @@ class GroupThreeDModelResponseSchema(BaseModel):
     model_id: int
 
     model_config = {
+        "protected_namespaces": (),
         "from_attributes": True
     }
 
@@ -2632,6 +2633,7 @@ class GroupAiModelResponseSchema(BaseModel):
     model_id: int
 
     model_config = {
+        "protected_namespaces": (),
         "from_attributes": True
     }
 
