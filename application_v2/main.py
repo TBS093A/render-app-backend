@@ -90,7 +90,8 @@ class TaskBaseSchema(BaseModel):
     workers_count: Optional[int] = 1
 
     model_config = {
-        "protected_namespaces": ()
+        "protected_namespaces": (),
+        "from_attributes": True
     }
 
 class TaskRenderSchema(TaskBaseSchema):
@@ -98,8 +99,18 @@ class TaskRenderSchema(TaskBaseSchema):
     render_id: int
     workers_count: Optional[int] = None
 
+    model_config = {
+        "protected_namespaces": (),
+        "from_attributes": True
+    }
+
 class TaskAISchema(TaskBaseSchema):
     task_type: TaskType = TaskType.AI
+
+    model_config = {
+        "protected_namespaces": (),
+        "from_attributes": True
+    }
 
 class TaskResponseSchema(BaseModel):
     task_id: str
@@ -229,6 +240,7 @@ class User(Base):
     tokens = relationship("Token", back_populates="user", cascade="all, delete-orphan")
     three_d_models = relationship("ThreeDModel", back_populates="user")
     ai_models = relationship("AiModel", back_populates="user")
+    renders = relationship("ThreeDRender", back_populates="user")
     # Dodajemy relacje do grup z forward references
     owned_groups = relationship("Group", back_populates="admin", foreign_keys="Group.admin_id")
     group_memberships = relationship("GroupMember", back_populates="user", cascade="all, delete-orphan")
@@ -431,6 +443,11 @@ class TaskPostPhotoSchema(BaseModel):
     progress: float = 0.0
     description: str = ""
 
+    model_config = {
+        "protected_namespaces": (),
+        "from_attributes": True
+    }
+
 class TaskPostVideoSchema(BaseModel):
     USER_ID: int
     MODEL_ID: int
@@ -439,6 +456,11 @@ class TaskPostVideoSchema(BaseModel):
     FRAME_END: int
     progress: float = 0.0
     description: str = ""
+
+    model_config = {
+        "protected_namespaces": (),
+        "from_attributes": True
+    }
 
 class TaskPostAiModelSchema(BaseModel):
     USER_ID: int
@@ -465,6 +487,7 @@ class ThreeDModel(Base):
     path = Column(String)
     version = Column(String, default="1.0")
     user = relationship("User", back_populates="three_d_models")
+    renders = relationship("ThreeDRender", back_populates="model")
 
 User.three_d_models = relationship("ThreeDModel", back_populates="user")
 
@@ -540,6 +563,51 @@ class AiModelListResponseSchema(BaseModel):
     limit: int
     total_count: int
     items: List[AiModelResponseSchema]
+
+class ThreeDRender(Base):
+    __tablename__ = "three_d_renders"
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"))
+    model_id = Column(Integer, ForeignKey("three_d_models.id"))
+    name = Column(String, index=True)
+    storage_type = Column(Enum(StorageType), default=StorageType.MINIO)
+    path = Column(String)
+    user = relationship("User", back_populates="renders")
+    model = relationship("ThreeDModel", back_populates="renders")
+
+class ThreeDRenderCreateSchema(BaseModel):
+    name: str
+    model_id: int
+    storage_type: StorageType = StorageType.MINIO
+
+    model_config = {
+        "protected_namespaces": (),
+        "from_attributes": True
+    }
+
+class ThreeDRenderUpdateSchema(BaseModel):
+    name: Optional[str] = None
+
+class ThreeDRenderResponseSchema(BaseModel):
+    id: int
+    user_id: int
+    model_id: int
+    name: str
+    storage_type: StorageType
+    path: str
+    access_key: Optional[str] = None
+    secret_key: Optional[str] = None
+
+    model_config = {
+        "protected_namespaces": (),
+        "from_attributes": True
+    }
+
+class ThreeDRenderListResponseSchema(BaseModel):
+    page: int
+    limit: int
+    total_count: int
+    items: List[ThreeDRenderResponseSchema]
 
 ########################################
 # CRUD Classes
@@ -784,15 +852,15 @@ app.add_middleware(
 # Token verification middleware
 @app.middleware("http")
 async def verify_token_middleware(request: Request, call_next):
-    # Lista endpointów, które nie wymagają tokenu
+    # Lista endpointów, które nie wymagają żadnego tokenu
     public_paths = ["/register", "/token", "/metrics", "/docs", "/redoc", "/openapi.json"]
-    
-    # Lista endpointów, które wymagają tylko tokenu serwera
+    # Lista endpointów, które wymagają tylko tokenu server'a
     server_paths = [
         "/tasks/pop",
         "/tasks/ws/notifications",
         "/tasks/ws/notifications/{server_id}",
-        "/servers/{server_id}/self"
+        "/servers/{server_id}/self",
+        "/3d/renders"
     ]
     
     # Lista endpointów, które wymagają tokenu użytkownika lub serwera
@@ -1038,90 +1106,6 @@ async def delete_user_admin(
     db.delete(user)
     db.commit()
     return {"message": "User deleted successfully"}
-
-########################################
-# Renders Endpoints
-########################################
-@app.get("/3d/renders/")
-def get_renders(
-    page: int = Query(1, gt=0),
-    limit: int = Query(10, gt=0),
-    db: Session = Depends(get_db),
-    current_user_id: int = Depends(get_current_user_id),
-    token: str = Depends(oauth2_scheme)
-):
-    role = get_current_user_role(token)
-    user_id = get_current_user_id(token)
-    
-    if user_id != current_user_id:
-        raise HTTPException(status_code=403, detail="Not authorized to read renders list")
-
-    query = renders_crud.get_objects_list_for_user(db, current_user_id, role)
-    total_count = query.count()
-    items = query.offset((page - 1) * limit).limit(limit).all()
-    if not items:
-        raise HTTPException(status_code=404, detail="Not found")
-    return {
-        "page": page,
-        "limit": limit,
-        "total_count": total_count,
-        "items": items
-    }
-
-@app.get("/3d/renders/{render_id}")
-def get_render(
-    render_id: int, 
-    db: Session = Depends(get_db), 
-    current_user_id: int = Depends(get_current_user_id),
-    token: str = Depends(oauth2_scheme)
-):
-    role = get_current_user_role(token)
-    user_id = get_current_user_id(token)
-    
-    if user_id != current_user_id:
-        raise HTTPException(status_code=403, detail="Not authorized to read this render")
-
-    obj = renders_crud.get_single_object_for_user(db, render_id, current_user_id, role)
-    if not obj:
-        raise HTTPException(status_code=404, detail="Not found or not authorized")
-    return obj
-
-@app.put("/3d/renders/{render_id}")
-def update_render(
-    render_id: int, 
-    updates: RenderUpdateSchema, 
-    db: Session = Depends(get_db), 
-    current_user_id: int = Depends(get_current_user_id),
-    token: str = Depends(oauth2_scheme)
-):
-    role = get_current_user_role(token)
-    user_id = get_current_user_id(token)
-    
-    if user_id != current_user_id:
-        raise HTTPException(status_code=403, detail="Not authorized to update this render")
-
-    updated_obj = renders_crud.update(db, render_id, current_user_id, role, updates.dict())
-    if not updated_obj:
-        raise HTTPException(status_code=404, detail="Not found or not authorized")
-    return updated_obj
-
-@app.delete("/3d/renders/{render_id}")
-def delete_render(
-    render_id: int, 
-    db: Session = Depends(get_db), 
-    current_user_id: int = Depends(get_current_user_id),
-    token: str = Depends(oauth2_scheme)
-):
-    role = get_current_user_role(token)
-    user_id = get_current_user_id(token)
-    
-    if user_id != current_user_id:
-        raise HTTPException(status_code=403, detail="Not authorized to delete this render")
-
-    success = renders_crud.delete(db, render_id, current_user_id, role)
-    if not success:
-        raise HTTPException(status_code=404, detail="Not found or not authorized")
-    return {"msg": "Deleted render"}
 
 ########################################
 # Metrics Endpoint
@@ -1873,31 +1857,188 @@ def delete_model(
     db: Session = Depends(get_db)
 ):
     # Pobierz model do usunięcia
-    if current_user.role in [UserRole.ADMIN, UserRole.SUPER_ADMIN]:
-        model = db.query(ThreeDModel).filter(ThreeDModel.id == model_id).first()
-    else:
-        model = db.query(ThreeDModel).filter(
-            ThreeDModel.id == model_id,
-            ThreeDModel.user_id == current_user.id
-        ).first()
-    
+    model = db.query(ThreeDModel).filter(ThreeDModel.id == model_id).first()
     if not model:
-        raise HTTPException(status_code=404, detail="Model not found or access denied")
-    
-    # Przygotuj odpowiedź przed usunięciem
-    response_model = ThreeDModelResponseSchema.from_orm(model)
-    if model.storage_type == StorageType.AWS:
-        response_model.access_key = current_user.aws_access_key
-        response_model.secret_key = current_user.aws_secret_key
-    else:  # MINIO
-        response_model.access_key = MINIO_ADMIN_ACCESS_KEY
-        response_model.secret_key = MINIO_ADMIN_SECRET_KEY
-    
-    # Usuń model z bazy
+        raise HTTPException(status_code=404, detail="Model not found")
+
+    # Sprawdź uprawnienia użytkownika
+    if current_user.role not in [UserRole.ADMIN, UserRole.SUPER_ADMIN] and model.user_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Not enough permissions")
+
+    # Dodaj klucze dostępu do storage przed usunięciem
+    if model.storage_type == StorageType.MINIO:
+        model.access_key = MINIO_ADMIN_ACCESS_KEY
+        model.secret_key = MINIO_ADMIN_SECRET_KEY
+    else:
+        model.access_key = current_user.aws_access_key
+        model.secret_key = current_user.aws_secret_key
+
+    # Usuń model
     db.delete(model)
     db.commit()
-    
-    return response_model
+
+    return model
+
+########################################
+# 3D Renders Endpoints
+########################################
+
+@app.get("/3d/renders", response_model=ThreeDRenderListResponseSchema)
+def get_renders(
+    page: int = Query(1, gt=0),
+    limit: int = Query(10, gt=0),
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db)
+):
+    # Przygotuj zapytanie bazowe
+    query = db.query(ThreeDRender)
+
+    # Filtruj po uprawnieniach użytkownika
+    if current_user.role not in [UserRole.ADMIN, UserRole.SUPER_ADMIN]:
+        query = query.filter(ThreeDRender.user_id == current_user.id)
+
+    # Oblicz całkowitą liczbę rekordów
+    total_count = query.count()
+
+    # Pobierz spaginowane wyniki
+    renders = query.offset((page - 1) * limit).limit(limit).all()
+
+    return {
+        "page": page,
+        "limit": limit,
+        "total_count": total_count,
+        "items": renders
+    }
+
+@app.get("/3d/renders/{render_id}", response_model=ThreeDRenderResponseSchema)
+def get_render(
+    render_id: int,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db)
+):
+    # Pobierz render
+    render = db.query(ThreeDRender).filter(ThreeDRender.id == render_id).first()
+    if not render:
+        raise HTTPException(status_code=404, detail="Render not found")
+
+    # Sprawdź uprawnienia użytkownika
+    if current_user.role not in [UserRole.ADMIN, UserRole.SUPER_ADMIN] and render.user_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Not enough permissions")
+
+    # Dodaj klucze dostępu do storage
+    if render.storage_type == StorageType.MINIO:
+        render.access_key = MINIO_ADMIN_ACCESS_KEY
+        render.secret_key = MINIO_ADMIN_SECRET_KEY
+    else:
+        render.access_key = current_user.aws_access_key
+        render.secret_key = current_user.aws_secret_key
+
+    return render
+
+@app.post("/3d/renders", response_model=ThreeDRenderResponseSchema)
+def create_render(
+    render_data: ThreeDRenderCreateSchema,
+    current_server: Server = Depends(get_current_server),
+    db: Session = Depends(get_db)
+):
+    # Sprawdź czy model istnieje
+    model = db.query(ThreeDModel).filter(ThreeDModel.id == render_data.model_id).first()
+    if not model:
+        raise HTTPException(status_code=404, detail="Model not found")
+
+    # Utwórz ścieżkę do pliku
+    path = f"{model.user_id}/3d_renders/{render_data.name}"
+
+    # Utwórz nowy render
+    render = ThreeDRender(
+        user_id=model.user_id,
+        model_id=model.id,
+        name=render_data.name,
+        storage_type=render_data.storage_type,
+        path=path
+    )
+
+    db.add(render)
+    db.commit()
+    db.refresh(render)
+
+    # Dodaj klucze dostępu do storage
+    if render.storage_type == StorageType.MINIO:
+        render.access_key = MINIO_ADMIN_ACCESS_KEY
+        render.secret_key = MINIO_ADMIN_SECRET_KEY
+    else:
+        render.access_key = model.user.aws_access_key
+        render.secret_key = model.user.aws_secret_key
+
+    return render
+
+@app.put("/3d/renders/{render_id}", response_model=ThreeDRenderResponseSchema)
+def update_render(
+    render_id: int,
+    render_data: ThreeDRenderUpdateSchema,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db)
+):
+    # Pobierz render
+    render = db.query(ThreeDRender).filter(ThreeDRender.id == render_id).first()
+    if not render:
+        raise HTTPException(status_code=404, detail="Render not found")
+
+    # Sprawdź uprawnienia użytkownika
+    if current_user.role not in [UserRole.ADMIN, UserRole.SUPER_ADMIN] and render.user_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Not enough permissions")
+
+    # Aktualizuj nazwę i ścieżkę
+    if render_data.name:
+        old_path = render.path
+        render.name = render_data.name
+        render.path = f"{render.user_id}/3d_renders/{render_data.name}"
+
+        # TODO: Implement storage file rename logic here
+        # This would involve using the appropriate storage client (AWS/MinIO)
+        # to rename the file from old_path to render.path
+
+    db.commit()
+    db.refresh(render)
+
+    # Dodaj klucze dostępu do storage
+    if render.storage_type == StorageType.MINIO:
+        render.access_key = MINIO_ADMIN_ACCESS_KEY
+        render.secret_key = MINIO_ADMIN_SECRET_KEY
+    else:
+        render.access_key = current_user.aws_access_key
+        render.secret_key = current_user.aws_secret_key
+
+    return render
+
+@app.delete("/3d/renders/{render_id}", response_model=ThreeDRenderResponseSchema)
+def delete_render(
+    render_id: int,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db)
+):
+    # Pobierz render
+    render = db.query(ThreeDRender).filter(ThreeDRender.id == render_id).first()
+    if not render:
+        raise HTTPException(status_code=404, detail="Render not found")
+
+    # Sprawdź uprawnienia użytkownika
+    if current_user.role not in [UserRole.ADMIN, UserRole.SUPER_ADMIN] and render.user_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Not enough permissions")
+
+    # Dodaj klucze dostępu do storage przed usunięciem
+    if render.storage_type == StorageType.MINIO:
+        render.access_key = MINIO_ADMIN_ACCESS_KEY
+        render.secret_key = MINIO_ADMIN_SECRET_KEY
+    else:
+        render.access_key = current_user.aws_access_key
+        render.secret_key = current_user.aws_secret_key
+
+    # Usuń render
+    db.delete(render)
+    db.commit()
+
+    return render
 
 ########################################
 # AI Models Endpoints

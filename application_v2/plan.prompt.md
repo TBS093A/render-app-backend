@@ -140,7 +140,7 @@ def create_minio_credentials():
     }
 ```
 
-	(wykonane) 2. czy możesz zmodyfikować sposób weryfikacji tokenów? chodzi mi o to aby utworzyć jeszcze listę endpointów / websocketów które wymagają sprawdzenia tokenu server'a zamiast tokenu użytkownika. rozpatrz również opcję weryfikacji obu sesji alternatywnie (tokenu użytkownika + tokenu servera) - endpointy / websockety w tej logice rozpoznają jakie akcje mogą być wykonane na podstawie otrzymanego tokenu:
+2. czy możesz zmodyfikować sposób weryfikacji tokenów? chodzi mi o to aby utworzyć jeszcze listę endpointów / websocketów które wymagają sprawdzenia tokenu server'a zamiast tokenu użytkownika. rozpatrz również opcję weryfikacji obu sesji alternatywnie (tokenu użytkownika + tokenu servera) - endpointy / websockety w tej logice rozpoznają jakie akcje mogą być wykonane na podstawie otrzymanego tokenu:
 
 ```python
 # Token verification middleware
@@ -255,10 +255,10 @@ update_model (/ai/models/{model_id})
 delete_model (/ai/models/{model_id})
 
 --- endpointy 3d render [TODO - dokończyć opisy] (
-  ./render-app-backend/application_v2/main.py
+./render-app-backend/application_v2/main.py
 )
 
-dodaj endpointy CRUD Rest pod nowy obiekt: ThreeDRender. ma on być zorientowany w postgresql. 
+dodaj lub (zmodyfikuj jeśli istnieją) endpointy CRUD Rest pod nowy obiekt: ThreeDRender. ma on być zorientowany w postgresql.
 
 chciałbym aby tabela ThreeDRender wyglądała tak:
 
@@ -271,16 +271,15 @@ path: string (path on AWS S3 bucket to the file or path in MinIO)
 
 endpointy:
 
-get_redners (/3d/renders) - chciałbym aby ten endpoint zwracał spaginowaną listę (przyjmowanie parametrów page + limit) wszystkich renderów 3d aktualnie zalogowanego użytkownika z bazy. proszę aby paginacja była stosowana w zapytaniu - nie obrabiać żadnych list po stronie backendu (bo zajedzie aplikacje). chciałbym aby użytkownicy o roli ADMIN oraz SUPER_ADMIN  widzieli wszystkie rendery w bazie. użytkownicy o pozostałych rolach powinni widzieć tylko swoje rekordy (których są właścicielami).
+get_redners (/3d/renders) - chciałbym aby ten endpoint zwracał spaginowaną listę (przyjmowanie parametrów page + limit) wszystkich renderów 3d aktualnie zalogowanego użytkownika z bazy. proszę aby paginacja była stosowana w zapytaniu - nie obrabiać żadnych list po stronie backendu (bo zajedzie aplikacje). chciałbym aby użytkownicy o roli ADMIN oraz SUPER_ADMIN widzieli wszystkie rendery w bazie. użytkownicy o pozostałych rolach powinni widzieć tylko swoje rekordy (których są właścicielami).
 
 get_render (/3d/renders/{render_id}) - chciałbym aby ten endpoint zwracał wszystkie metadata danego render'a użytkownika. chciałbym aby użytkownik o roli USER lub PRO_USER mieli dostęp tylko do swoich render'ów. użytkownicy o rolach ADMIN i SUPER_ADMIN powinni móc odpytać o wszystkie modele. użytkownicy o pozostałych rolach powinni mieć dostęp tylko do swoich rekordów (których są właścicielami). dodatkowo chciałbym aby zwrócone zostały key'e użytkownika (access key & secret key) - które zezwolą na akcje pobrania modelu po stronie frontendu (unikniemy tym zbędnego obciążenia backendu w pośredniczeniu między storage a frontendem) - zwracaj domyślnie klucze z MINIO.
 
-create_render (/3d/redners/) - chciałbym aby ten endpoint był przeznaczony tylko dla serwerów. 
+create_render (/3d/redners/) - chciałbym aby ten endpoint był przeznaczony tylko dla serwerów. a więc zamiast wymagania tokenu użytkownika - wymagany byłby token serwera (obecnie ta funkcjonalność jest zdefiniowana w verify_token_middleware funkcji - chciałbym abyś dodał do server_paths endpoint create_render). endpoint ten podobnie jak create_model / create_ai_model - po utworzeniu rekordu w bazie powinien zwrócić path oraz access_key i secret_key w zależności od używanego storage.
 
-update_render (/3d/renders/{render_id}) - 
+update_render (/3d/renders/{render_id}) - chciałbym aby ten endpoint domyślnie modyfikował tylko name, version (gdy version zostanie zmienione backend powinien zmienić również część path która zwiera name - czyli po prostu zmienić nazwę pliku po stronie bazy oraz po stronie storage (AWS / MINIO)). chciałbym aby użytkownicy z rolą USER i PRO_USER mogli updateować tylko swoje rendery. użytkownicy z rolą ADMIN oraz SUPER_ADMIN powinni mieć możliwość updateowania wszystkich modeli w bazie.
 
 delete_render (/3d/renders/{render_id}) - chciałbym aby ten endpoint usuwał konkretny render użytkownika z bazy. chciałbym aby ten endpoint zwracał również path & access / secret keys pod usunięcie render'u ze storage które będzie procesowane przez aplikację frontend. chciałbym aby użytkownicy z rolą USER i PRO_USER mogli usuwać tylko swoje render'y. użytkownicy z rolą ADMIN oraz SUPER_ADMIN powinni mieć możliwość usuwania wszystkich render'ów w bazie.
-
 
 --- endpointy task [dodane] (
   ./render-app-backend/application_v2/main.py
@@ -476,23 +475,6 @@ jest to funkcjonalność czysto dodatkowa - gdy użytkownik tworzyłby / modyfik
 4. dodaj kolejne enumy do tabeli Group: user_remove_allowed: bool = False oraz moderator_remove_allowed: bool = False
 
 5. zaimplementuj również zezwolenie na usuwanie obiektów (delete_models / delete_model / delete_ai_models / delete_ai_model / delete_servers / delete_server / delete_render / delete_renders) jeśli member (admin / moderator / user) posiada permissiony remove nadane przez grupę. jeśli użytkownik jest ownerem obiektu to bycie ownerem ma pierszeństwo nad byciem członkiem grupy.
-
----
-
-chciałbym aby tabele tj.  model 3d / model ai / server / render / task - posiadała każda tabelę pod permissiony - określiałaby one sposób współdzielenia zasobów między użytkownikami - tabele mają wyglądać tak:
-
-id: (id permissiona - domyślnie postgresowae)
-object_id: (w zależności jaka to tabela: 3d_model_id / ai_model_id / render_id / server_id / task_id)
-user_id: (id usera którego dany rekord dotyczy)
-permissions: enum (READ / WRITE / READ_AND_WRITE)
-
-chciałbym aby te tabele były restrykcyjne tylko dla użytkowników z rolą USER oraz PRO_USER, natomiast ADMIN oraz SUPER_ADMIN mają być ponad prawem tych tabel - pozwoli to o łatwiejsze zarządzanie teśćmi / obiektami.
-
-proszę o listowanie wszystkich permissionów (userów z dostępami do konkretnego obiektu) przy single getach: {get_model / get_ai_model / get_task / get_server / get_render}
-
-proszę o możliwość edycji permissionów za pośrednictwem endpointów update (prosiłbym aby permissiony były czymś opcjonalnym i defaultowo ich nie modyfikować) (update_model / update_ai_model / update_task / update_server / update_render)
-
-proszę o możliwość zasetowania permissionów za pośrednictwem endpointów create
 
 
 --- aplikacja server_worker.py do odbierania i wykonywania polecen / tasków (
