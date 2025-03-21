@@ -808,6 +808,40 @@ def check_object_permissions(db: Session, group_id: int, user_id: int, object_us
     # Dla odczytu zawsze true jeśli jest członkiem grupy
     return True
 
+def check_object_remove_permissions(db: Session, group_id: int, user_id: int, object_user_id: int) -> bool:
+    """
+    Sprawdza uprawnienia użytkownika do usuwania obiektu w grupie.
+    Zwraca True jeśli użytkownik ma wymagane uprawnienia, False w przeciwnym razie.
+    """
+    group = db.query(Group).filter(Group.id == group_id).first()
+    if not group:
+        return False
+    
+    # Admin grupy ma wszystkie uprawnienia
+    if group.admin_id == user_id:
+        return True
+    
+    # Jeśli użytkownik jest właścicielem obiektu
+    if object_user_id == user_id:
+        return True
+    
+    # Sprawdź członkostwo w grupie
+    member = db.query(GroupMember).filter(
+        GroupMember.group_id == group_id,
+        GroupMember.user_id == user_id
+    ).first()
+    
+    if not member:
+        return False
+    
+    # Sprawdź uprawnienia do usuwania w zależności od roli
+    if member.role == UserRole.USER:
+        return group.user_remove_allowed
+    elif member.role == UserRole.PRO_USER:
+        return group.moderator_remove_allowed
+    
+    return False
+
 ########################################
 # Server token verification
 ########################################
@@ -1304,7 +1338,19 @@ def delete_server(
         ).first()
 
     if not db_server:
-        raise HTTPException(status_code=404, detail="Server not found or not authorized")
+        # Sprawdź uprawnienia w grupach
+        has_permission = False
+        group_servers = db.query(GroupServer).filter(
+            GroupServer.server_id == server_id
+        ).all()
+        
+        for group_server in group_servers:
+            if check_object_remove_permissions(db, group_server.group_id, current_user.id, db_server.user_id):
+                has_permission = True
+                break
+        
+        if not has_permission:
+            raise HTTPException(status_code=404, detail="Server not found or not authorized")
 
     db.delete(db_server)
     db.commit()
@@ -1862,8 +1908,22 @@ def delete_model(
         raise HTTPException(status_code=404, detail="Model not found")
 
     # Sprawdź uprawnienia użytkownika
-    if current_user.role not in [UserRole.ADMIN, UserRole.SUPER_ADMIN] and model.user_id != current_user.id:
-        raise HTTPException(status_code=403, detail="Not enough permissions")
+    if current_user.role not in [UserRole.ADMIN, UserRole.SUPER_ADMIN]:
+        # Sprawdź czy użytkownik jest właścicielem
+        if model.user_id != current_user.id:
+            # Sprawdź uprawnienia w grupach
+            has_permission = False
+            group_models = db.query(GroupThreeDModel).filter(
+                GroupThreeDModel.model_id == model_id
+            ).all()
+            
+            for group_model in group_models:
+                if check_object_remove_permissions(db, group_model.group_id, current_user.id, model.user_id):
+                    has_permission = True
+                    break
+            
+            if not has_permission:
+                raise HTTPException(status_code=403, detail="Not enough permissions")
 
     # Dodaj klucze dostępu do storage przed usunięciem
     if model.storage_type == StorageType.MINIO:
@@ -2023,8 +2083,22 @@ def delete_render(
         raise HTTPException(status_code=404, detail="Render not found")
 
     # Sprawdź uprawnienia użytkownika
-    if current_user.role not in [UserRole.ADMIN, UserRole.SUPER_ADMIN] and render.user_id != current_user.id:
-        raise HTTPException(status_code=403, detail="Not enough permissions")
+    if current_user.role not in [UserRole.ADMIN, UserRole.SUPER_ADMIN]:
+        # Sprawdź czy użytkownik jest właścicielem
+        if render.user_id != current_user.id:
+            # Sprawdź uprawnienia w grupach
+            has_permission = False
+            group_renders = db.query(GroupRender).filter(
+                GroupRender.render_id == render_id
+            ).all()
+            
+            for group_render in group_renders:
+                if check_object_remove_permissions(db, group_render.group_id, current_user.id, render.user_id):
+                    has_permission = True
+                    break
+            
+            if not has_permission:
+                raise HTTPException(status_code=403, detail="Not enough permissions")
 
     # Dodaj klucze dostępu do storage przed usunięciem
     if render.storage_type == StorageType.MINIO:
@@ -2189,9 +2263,22 @@ def delete_ai_model(
         raise HTTPException(status_code=404, detail="Model not found")
     
     # Sprawdź uprawnienia do usunięcia
-    if not (current_user.role in [UserRole.ADMIN, UserRole.SUPER_ADMIN] or 
-            model.user_id == current_user.id):
-        raise HTTPException(status_code=403, detail="Not authorized to delete this model")
+    if not (current_user.role in [UserRole.ADMIN, UserRole.SUPER_ADMIN]):
+        # Sprawdź czy użytkownik jest właścicielem
+        if model.user_id != current_user.id:
+            # Sprawdź uprawnienia w grupach
+            has_permission = False
+            group_models = db.query(GroupAiModel).filter(
+                GroupAiModel.model_id == model_id
+            ).all()
+            
+            for group_model in group_models:
+                if check_object_remove_permissions(db, group_model.group_id, current_user.id, model.user_id):
+                    has_permission = True
+                    break
+            
+            if not has_permission:
+                raise HTTPException(status_code=403, detail="Not authorized to delete this model")
     
     # Przygotuj odpowiedź przed usunięciem
     response_model = AiModelResponseSchema.from_orm(model)
@@ -2502,12 +2589,16 @@ class GroupCreateSchema(BaseModel):
     description: str
     moderator_write_allowed: bool = False
     user_write_allowed: bool = False
+    moderator_remove_allowed: bool = False
+    user_remove_allowed: bool = False
 
 class GroupUpdateSchema(BaseModel):
     name: Optional[str] = None
     description: Optional[str] = None
     moderator_write_allowed: Optional[bool] = None
     user_write_allowed: Optional[bool] = None
+    moderator_remove_allowed: Optional[bool] = None
+    user_remove_allowed: Optional[bool] = None
 
 class GroupMemberAddSchema(BaseModel):
     user_id: int
@@ -2996,6 +3087,8 @@ class Group(Base):
     admin_id = Column(Integer, ForeignKey("users.id"))
     moderator_write_allowed = Column(Boolean, default=False)
     user_write_allowed = Column(Boolean, default=False)
+    moderator_remove_allowed = Column(Boolean, default=False)
+    user_remove_allowed = Column(Boolean, default=False)
     
     # Relacje
     admin = relationship("User", back_populates="owned_groups")
@@ -3087,7 +3180,9 @@ def create_group(
         description=group_data.description,
         admin_id=current_user.id,
         moderator_write_allowed=group_data.moderator_write_allowed,
-        user_write_allowed=group_data.user_write_allowed
+        user_write_allowed=group_data.user_write_allowed,
+        moderator_remove_allowed=group_data.moderator_remove_allowed,
+        user_remove_allowed=group_data.user_remove_allowed
     )
     
     db.add(group)
@@ -3195,6 +3290,12 @@ def update_group(
     
     if group_data.user_write_allowed is not None:
         group.user_write_allowed = group_data.user_write_allowed
+    
+    if group_data.moderator_remove_allowed is not None:
+        group.moderator_remove_allowed = group_data.moderator_remove_allowed
+    
+    if group_data.user_remove_allowed is not None:
+        group.user_remove_allowed = group_data.user_remove_allowed
     
     db.commit()
     db.refresh(group)
