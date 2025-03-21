@@ -2516,6 +2516,61 @@ class GroupMemberAddSchema(BaseModel):
 class GroupMemberUpdateSchema(BaseModel):
     role: Optional[UserRole] = None
 
+class GroupMemberResponseSchema(BaseModel):
+    id: int
+    group_id: int
+    user_id: int
+    role: UserRole
+
+    model_config = {
+        "from_attributes": True
+    }
+
+class GroupThreeDModelResponseSchema(BaseModel):
+    id: int
+    group_id: int
+    model_id: int
+
+    model_config = {
+        "from_attributes": True
+    }
+
+class GroupAiModelResponseSchema(BaseModel):
+    id: int
+    group_id: int
+    model_id: int
+
+    model_config = {
+        "from_attributes": True
+    }
+
+class GroupServerResponseSchema(BaseModel):
+    id: int
+    group_id: int
+    server_id: int
+
+    model_config = {
+        "from_attributes": True
+    }
+
+class GroupRenderResponseSchema(BaseModel):
+    id: int
+    group_id: int
+    render_id: int
+
+    model_config = {
+        "from_attributes": True
+    }
+
+class GroupTaskResponseSchema(BaseModel):
+    id: int
+    group_id: int
+    task_id: str
+
+    model_config = {
+        "from_attributes": True
+    }
+
 class GroupResponseSchema(BaseModel):
     id: int
     name: str
@@ -2523,21 +2578,26 @@ class GroupResponseSchema(BaseModel):
     admin_id: int
     moderator_write_allowed: bool
     user_write_allowed: bool
-    members: List[Dict]
-    three_d_models: List[Dict]
-    ai_models: List[Dict]
-    servers: List[Dict]
-    renders: List[Dict]
-    tasks: List[Dict]
+    members: List[GroupMemberResponseSchema]
+    three_d_models: List[GroupThreeDModelResponseSchema]
+    ai_models: List[GroupAiModelResponseSchema]
+    servers: List[GroupServerResponseSchema]
+    renders: List[GroupRenderResponseSchema]
+    tasks: List[GroupTaskResponseSchema]
 
-    class Config:
-        from_attributes = True
+    model_config = {
+        "from_attributes": True
+    }
 
 class GroupListResponseSchema(BaseModel):
     page: int
     limit: int
     total_count: int
     items: List[GroupResponseSchema]
+
+    model_config = {
+        "from_attributes": True
+    }
 
 @app.delete("/groups/{group_id}/members/{user_id}", response_model=GroupResponseSchema)
 def remove_group_member(
