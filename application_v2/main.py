@@ -910,13 +910,13 @@ async def verify_token_middleware(request: Request, call_next):
         user_authorization = request.headers.get("Authorization")
         server_authorization = request.headers.get("Server-Token")
         if request.url.path in server_paths:
-            if not server_authorization:
+            if not server_authorization or not server_authorization.startswith("Bearer "):
                 return JSONResponse(
                     status_code=401,
                     content={"detail": "Missing or invalid server token"},
                 )
         elif request.url.path in mixed_paths:
-            if not user_authorization or not user_authorization.startswith("Bearer ") or not server_authorization:
+            if not user_authorization or not user_authorization.startswith("Bearer ") or not server_authorization or not server_authorization.startswith("Bearer "):
                 return JSONResponse(
                     status_code=401,
                     content={"detail": "Missing or invalid token"},
@@ -929,7 +929,7 @@ async def verify_token_middleware(request: Request, call_next):
                     content={"detail": "Missing or invalid token"},
                     headers={"WWW-Authenticate": "Bearer"},
                 )
-                
+
         if user_authorization:
             if "Bearer " in user_authorization:
                 user_token = user_authorization.split(" ")[1]
