@@ -894,6 +894,7 @@ async def verify_token_middleware(request: Request, call_next):
         "/tasks/ws/notifications",
         "/tasks/ws/notifications/{server_id}",
         "/servers/{server_id}/self",
+        "/servers/self",
         "/3d/renders"
     ]
     
@@ -1402,15 +1403,8 @@ def get_servers(
 def get_server(
     server_id: int,
     current_user: User = Depends(get_current_active_user),
-    token: Optional[str] = Header(None, alias="Server-Token"),
     db: Session = Depends(get_db)
 ):
-    # Najpierw sprawdź czy to nie jest token serwera
-    if token:
-        server = verify_server_token(token, db)
-        if server and server.id == server_id:
-            return server
-            
     # Pobierz serwer
     server = db.query(Server).filter(Server.id == server_id).first()
     if not server:
@@ -1435,6 +1429,16 @@ def get_server(
         if not has_group_access:
             raise HTTPException(status_code=403, detail="Not enough permissions")
             
+    return server
+
+@app.get("/servers/self", response_model=ServerResponseSchema)
+def get_server_self(
+    token: str = Header(..., alias="Authorization"),
+    db: Session = Depends(get_db)
+):
+    server = verify_server_token(token, db)
+    if not server:
+        raise HTTPException(status_code=401, detail="Invalid server token")
     return server
 
 @app.websocket("/servers/ws/health/{server_id}")
@@ -1724,28 +1728,6 @@ def compress_image(image_base64: str, max_size_mb: int = 5) -> str:
     # TODO: Implement image compression
     # This is a placeholder that should be implemented with actual image processing
     return image_base64
-
-def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(get_db)) -> User:
-    user = verify_token(token, db)
-    if not user:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or expired token",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-    return user
-
-def get_current_active_user(current_user: User = Depends(get_current_user)) -> User:
-    if not current_user.is_active:
-        raise HTTPException(status_code=400, detail="Inactive user")
-    if current_user.is_banned:
-        raise HTTPException(status_code=400, detail="User is banned")
-    return current_user
-
-def get_current_admin_user(current_user: User = Depends(get_current_active_user)) -> User:
-    if current_user.role not in [UserRole.ADMIN, UserRole.SUPER_ADMIN]:
-        raise HTTPException(status_code=403, detail="Not enough permissions")
-    return current_user
 
 # Add scheduled task for token cleanup
 @app.on_event("startup")
