@@ -893,8 +893,8 @@ async def verify_token_middleware(request: Request, call_next):
         "/tasks/pop",
         "/tasks/ws/notifications",
         "/tasks/ws/notifications/{server_id}",
-        "/servers/{server_id}/self",
-        "/servers/self",
+        "/server/{server_id}/self",
+        "/server/self",
         "/3d/renders"
     ]
     
@@ -916,11 +916,16 @@ async def verify_token_middleware(request: Request, call_next):
                     content={"detail": "Missing or invalid server token"},
                 )
         elif request.url.path in mixed_paths:
-            if not user_authorization or not user_authorization.startswith("Bearer ") or not server_authorization or not server_authorization.startswith("Bearer "):
+            if not user_authorization or not user_authorization.startswith("Bearer "):
                 return JSONResponse(
                     status_code=401,
                     content={"detail": "Missing or invalid token"},
                     headers={"WWW-Authenticate": "Bearer"},
+                )
+            if not server_authorization or not server_authorization.startswith("Bearer "):
+                return JSONResponse(
+                    status_code=401,
+                    content={"detail": "Missing or invalid server token"},
                 )
         else:
             if not user_authorization or not user_authorization.startswith("Bearer "):
@@ -1324,7 +1329,7 @@ def update_server(
     db.refresh(db_server)
     return db_server
 
-@app.put("/servers/{server_id}/self", response_model=ServerResponseSchema)
+@app.put("/server/{server_id}/self", response_model=ServerResponseSchema)
 async def self_update_server(
     server_id: int,
     update_data: ServerSelfUpdateSchema,
@@ -1453,7 +1458,7 @@ def get_server(
             
     return server
 
-@app.get("/servers/self", response_model=ServerResponseSchema)
+@app.get("/server/self", response_model=ServerResponseSchema)
 def self_get_server(
     token: str = Header(..., alias="Server-Token"),
     db: Session = Depends(get_db)
