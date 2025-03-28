@@ -1432,14 +1432,11 @@ def get_server(
     return server
 
 @app.get("/servers/self", response_model=ServerResponseSchema)
-def get_server_self(
+def self_get_server(
     token: str = Header(..., alias="Authorization"),
     db: Session = Depends(get_db)
 ):
-    server = verify_server_token(token, db)
-    if not server:
-        raise HTTPException(status_code=401, detail="Invalid server token")
-    return server
+    return db.query(Server).filter(Server.token == token).first()
 
 @app.websocket("/servers/ws/health/{server_id}")
 async def websocket_server_health(
