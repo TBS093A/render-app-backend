@@ -30,6 +30,7 @@ from botocore.exceptions import ClientError
 from minio import Minio
 from minio.error import MinioException
 import json
+import re
 
 # Env Variables
 SECRET_KEY = os.getenv("SECRET_KEY")
@@ -892,8 +893,8 @@ async def verify_token_middleware(request: Request, call_next):
     server_paths = [
         "/tasks/pop",
         "/tasks/ws/notifications",
-        "/tasks/ws/notifications/{server_id}",
-        "/server/{server_id}/self",
+        "/tasks/ws/notifications/{_id}",
+        "/server/{_id}/self",
         "/server/self",
         "/3d/renders"
     ]
@@ -901,21 +902,27 @@ async def verify_token_middleware(request: Request, call_next):
     # Lista endpointów, które wymagają tokenu użytkownika lub serwera
     mixed_paths = [
         "/tasks",
-        "/tasks/{task_id}",
-        "/servers/ws/health/{server_id}",
-        "/servers/ws/tasks/{server_id}"
+        "/tasks/{_id}",
+        "/servers/ws/health/{_id}",
+        "/servers/ws/tasks/{_id}"
     ]
+
+    def replace_numbers_with_id(path: str) -> str:
+        import re
+        return re.sub(r'/\d+(\.\d+)?', '/{_id}', path)
     
-    if request.url.path not in public_paths:
+    current_path = replace_numbers_with_id(request.url.path)
+    
+    if current_path not in public_paths:
         user_authorization = request.headers.get("Authorization")
         server_authorization = request.headers.get("Server-Token")
-        if request.url.path in server_paths:
+        if current_path in server_paths:
             if not server_authorization or not server_authorization.startswith("Bearer "):
                 return JSONResponse(
                     status_code=401,
                     content={"detail": "Missing or invalid server token"},
                 )
-        elif request.url.path in mixed_paths:
+        elif current_path in mixed_paths:
             if not user_authorization or not user_authorization.startswith("Bearer "):
                 return JSONResponse(
                     status_code=401,
@@ -946,7 +953,7 @@ async def verify_token_middleware(request: Request, call_next):
         db = SessionLocal()
         try:
             # Sprawdź czy ścieżka wymaga tylko tokenu serwera
-            if any(request.url.path.startswith(path.replace("{server_id}", "")) for path in server_paths):
+            if any(current_path.startswith(path) for path in server_paths):
                 server = verify_server_token(server_token, db)
                 if not server:
                     return JSONResponse(
@@ -957,7 +964,7 @@ async def verify_token_middleware(request: Request, call_next):
                 request.state.server = server
                 request.state.user = None
             # Sprawdź czy ścieżka wymaga tokenu użytkownika lub serwera
-            elif any(request.url.path.startswith(path.replace("{server_id}", "")) for path in mixed_paths):
+            elif any(current_path.startswith(path) for path in mixed_paths):
                 # Najpierw spróbuj zweryfikować jako token serwera
                 server = verify_server_token(server_token, db)
                 if server:
@@ -1254,6 +1261,52 @@ class ConnectionManager:
 manager = ConnectionManager()
 
 ########################################
+# Self Server Endpoints
+########################################
+
+@app.get("/server/self", response_model=ServerResponseSchema)
+def self_get_server(
+    token: str = Header(..., alias="Server-Token"),
+    db: Session = Depends(get_db)
+):
+    server_token = token.split(" ")[1]
+    server = db.query(Server).filter(Server.token == server_token).first()
+    
+    if not server:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid server token",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    
+    return server
+
+@app.put("/server/{server_id}/self", response_model=ServerResponseSchema)
+async def self_update_server(
+    server_id: int,
+    update_data: ServerSelfUpdateSchema,
+    token: str = Header(..., alias="Server-Token"),
+    db: Session = Depends(get_db),
+):
+
+    server_token = token.split(" ")[1]
+    server = db.query(Server).filter(Server.token == server_token).first()
+    
+    # Sprawdź czy token serwera odpowiada serwerowi, który chcemy zaktualizować
+    if server.id != server_id:
+        raise HTTPException(status_code=403, detail="Not authorized to update this server")
+
+    # Aktualizuj dane serwera
+    server.gpu = update_data.gpu
+    server.cpu = update_data.cpu
+    server.ram = update_data.ram
+    server.status = ServerStatus.ONLINE
+    
+    db.commit()
+    db.refresh(server)
+    return server
+    
+########################################
 # Servers Endpoints
 ########################################
 
@@ -1328,27 +1381,6 @@ def update_server(
     db.commit()
     db.refresh(db_server)
     return db_server
-
-@app.put("/server/{server_id}/self", response_model=ServerResponseSchema)
-async def self_update_server(
-    server_id: int,
-    update_data: ServerSelfUpdateSchema,
-    db: Session = Depends(get_db),
-    server: Server = Depends(get_current_server)
-):
-    # Sprawdź czy token serwera odpowiada serwerowi, który chcemy zaktualizować
-    if server.id != server_id:
-        raise HTTPException(status_code=403, detail="Not authorized to update this server")
-
-    # Aktualizuj dane serwera
-    server.gpu = update_data.gpu
-    server.cpu = update_data.cpu
-    server.ram = update_data.ram
-    server.status = ServerStatus.ONLINE
-    
-    db.commit()
-    db.refresh(server)
-    return server
 
 @app.delete("/servers/{server_id}")
 def delete_server(
@@ -1456,23 +1488,6 @@ def get_server(
         if not has_group_access:
             raise HTTPException(status_code=403, detail="Not enough permissions")
             
-    return server
-
-@app.get("/server/self", response_model=ServerResponseSchema)
-def self_get_server(
-    token: str = Header(..., alias="Server-Token"),
-    db: Session = Depends(get_db)
-):
-    server_token = token.split(" ")[1]
-    server = db.query(Server).filter(Server.token == server_token).first()
-    
-    if not server:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid server token",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-    
     return server
 
 @app.websocket("/servers/ws/health/{server_id}")
