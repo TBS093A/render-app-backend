@@ -1463,7 +1463,17 @@ def self_get_server(
     token: str = Header(..., alias="Server-Token"),
     db: Session = Depends(get_db)
 ):
-    return db.query(Server).filter(Server.token == token).first()
+    server_token = token.split(" ")[1]
+    server = db.query(Server).filter(Server.token == server_token).first()
+    
+    if not server:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid server token",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    
+    return server
 
 @app.websocket("/servers/ws/health/{server_id}")
 async def websocket_server_health(
