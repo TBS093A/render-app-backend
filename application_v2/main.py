@@ -908,14 +908,31 @@ async def verify_token_middleware(request: Request, call_next):
     
     if request.url.path not in public_paths:
         authorization = request.headers.get("Authorization")
-        if not authorization or not authorization.startswith("Bearer "):
-            return JSONResponse(
-                status_code=401,
-                content={"detail": "Missing or invalid token"},
-                headers={"WWW-Authenticate": "Bearer"},
-            )
+        token = request.headers.get("Server-Token")
+        if request.url.path in server_paths:
+            if not token:
+                return JSONResponse(
+                    status_code=401,
+                    content={"detail": "Missing or invalid server token"},
+                )
+        elif request.url.path in mixed_paths:
+            if not authorization or not authorization.startswith("Bearer ") or not token:
+                return JSONResponse(
+                    status_code=401,
+                    content={"detail": "Missing or invalid token"},
+                    headers={"WWW-Authenticate": "Bearer"},
+                )
+        else:
+            if not authorization or not authorization.startswith("Bearer "):
+                return JSONResponse(
+                    status_code=401,
+                    content={"detail": "Missing or invalid token"},
+                    headers={"WWW-Authenticate": "Bearer"},
+                )
         
-        token = authorization.split(" ")[1]
+        if "Bearer " in token:
+            token = token.split(" ")[1]
+
         db = SessionLocal()
         try:
             # Sprawdź czy ścieżka wymaga tylko tokenu serwera
@@ -1433,7 +1450,7 @@ def get_server(
 
 @app.get("/servers/self", response_model=ServerResponseSchema)
 def self_get_server(
-    token: str = Header(..., alias="Authorization"),
+    token: str = Header(..., alias="Server-Token"),
     db: Session = Depends(get_db)
 ):
     return db.query(Server).filter(Server.token == token).first()
