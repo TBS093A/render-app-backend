@@ -907,37 +907,42 @@ async def verify_token_middleware(request: Request, call_next):
     ]
     
     if request.url.path not in public_paths:
-        authorization = request.headers.get("Authorization")
-        token = request.headers.get("Server-Token")
+        user_authorization = request.headers.get("Authorization")
+        server_authorization = request.headers.get("Server-Token")
         if request.url.path in server_paths:
-            if not token:
+            if not server_authorization:
                 return JSONResponse(
                     status_code=401,
                     content={"detail": "Missing or invalid server token"},
                 )
         elif request.url.path in mixed_paths:
-            if not authorization or not authorization.startswith("Bearer ") or not token:
+            if not user_authorization or not user_authorization.startswith("Bearer ") or not server_authorization:
                 return JSONResponse(
                     status_code=401,
                     content={"detail": "Missing or invalid token"},
                     headers={"WWW-Authenticate": "Bearer"},
                 )
         else:
-            if not authorization or not authorization.startswith("Bearer "):
+            if not user_authorization or not user_authorization.startswith("Bearer "):
                 return JSONResponse(
                     status_code=401,
                     content={"detail": "Missing or invalid token"},
                     headers={"WWW-Authenticate": "Bearer"},
                 )
-        
-        if "Bearer " in token:
-            token = token.split(" ")[1]
+                
+        if user_authorization:
+            if "Bearer " in user_authorization:
+                user_token = user_authorization.split(" ")[1]
+
+        if server_authorization:
+            if "Bearer " in server_authorization:
+                server_token = server_authorization.split(" ")[1]
 
         db = SessionLocal()
         try:
             # Sprawdź czy ścieżka wymaga tylko tokenu serwera
             if any(request.url.path.startswith(path.replace("{server_id}", "")) for path in server_paths):
-                server = verify_server_token(token, db)
+                server = verify_server_token(server_token, db)
                 if not server:
                     return JSONResponse(
                         status_code=401,
@@ -949,13 +954,13 @@ async def verify_token_middleware(request: Request, call_next):
             # Sprawdź czy ścieżka wymaga tokenu użytkownika lub serwera
             elif any(request.url.path.startswith(path.replace("{server_id}", "")) for path in mixed_paths):
                 # Najpierw spróbuj zweryfikować jako token serwera
-                server = verify_server_token(token, db)
+                server = verify_server_token(server_token, db)
                 if server:
                     request.state.server = server
                     request.state.user = None
                 else:
                     # Jeśli nie jest to token serwera, spróbuj zweryfikować jako token użytkownika
-                    user = verify_token(token, db)
+                    user = verify_token(user_token, db)
                     if not user:
                         return JSONResponse(
                             status_code=401,
@@ -966,7 +971,7 @@ async def verify_token_middleware(request: Request, call_next):
                     request.state.server = None
             else:
                 # Dla pozostałych ścieżek wymagany jest tylko token użytkownika
-                user = verify_token(token, db)
+                user = verify_token(user_token, db)
                 if not user:
                     return JSONResponse(
                         status_code=401,
