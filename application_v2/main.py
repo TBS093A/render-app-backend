@@ -1365,25 +1365,38 @@ def get_servers(
 ):
     # Przygotuj zapytanie bazowe
     if current_user.role in [UserRole.ADMIN, UserRole.SUPER_ADMIN]:
-        # Admini widzą wszystkie serwery
         query = db.query(Server)
     else:
-        # Zwykli użytkownicy widzą swoje serwery i publiczne
-        query = db.query(Server).filter(
-            (Server.user_id == current_user.id) | 
-            (Server.is_shared == True)
-        )
+        # Dla zwykłych użytkowników - tylko ich własne serwery
+        query = db.query(Server).filter(Server.user_id == current_user.id)
+        
+        # Sprawdź czy użytkownik ma dostęp do serwerów z grup
+        if check_group_read_permissions(db, current_user.id, current_user.role):
+            # Pobierz ID serwerów z grup
+            group_server_ids = db.query(GroupServer.server_id).join(GroupMember).filter(
+                GroupMember.user_id == current_user.id
+            ).all()
+            group_server_ids = [server_id[0] for server_id in group_server_ids]
+            
+            # Dodaj serwery z grup do zapytania
+            if group_server_ids:
+                query = query.union(
+                    db.query(Server).filter(Server.id.in_(group_server_ids))
+                )
     
-    # Wykonaj zapytanie z paginacją
+    # Oblicz offset
+    offset = (page - 1) * limit
+    
+    # Pobierz serwery z paginacją
     total_count = query.count()
-    items = query.offset((page - 1) * limit).limit(limit).all()
+    servers = query.offset(offset).limit(limit).all()
     
-    return {
-        "page": page,
-        "limit": limit,
-        "total_count": total_count,
-        "items": items
-    }
+    return ServerListResponseSchema(
+        page=page,
+        limit=limit,
+        total_count=total_count,
+        items=servers
+    )
 
 @app.get("/servers/{server_id}", response_model=ServerResponseSchema)
 def get_server(
@@ -1397,19 +1410,31 @@ def get_server(
         server = verify_server_token(token, db)
         if server and server.id == server_id:
             return server
-
-    # Jeśli nie jest to token serwera, sprawdź uprawnienia użytkownika
-    if current_user.role in [UserRole.ADMIN, UserRole.SUPER_ADMIN]:
-        server = db.query(Server).filter(Server.id == server_id).first()
-    else:
-        server = db.query(Server).filter(
-            Server.id == server_id,
-            ((Server.user_id == current_user.id) | (Server.is_shared == True))
-        ).first()
-
+            
+    # Pobierz serwer
+    server = db.query(Server).filter(Server.id == server_id).first()
     if not server:
-        raise HTTPException(status_code=404, detail="Server not found or not authorized")
-    
+        raise HTTPException(status_code=404, detail="Server not found")
+        
+    # Sprawdź uprawnienia
+    if current_user.role in [UserRole.ADMIN, UserRole.SUPER_ADMIN]:
+        pass
+    elif server.user_id == current_user.id:
+        pass
+    else:
+        # Sprawdź czy użytkownik ma dostęp do serwera przez grupę
+        has_group_access = False
+        if check_group_read_permissions(db, current_user.id, current_user.role):
+            group_server = db.query(GroupServer).filter(
+                GroupServer.server_id == server_id
+            ).join(GroupMember).filter(
+                GroupMember.user_id == current_user.id
+            ).first()
+            has_group_access = group_server is not None
+            
+        if not has_group_access:
+            raise HTTPException(status_code=403, detail="Not enough permissions")
+            
     return server
 
 @app.websocket("/servers/ws/health/{server_id}")
@@ -1745,21 +1770,39 @@ def get_models(
 ):
     # Sprawdź uprawnienia użytkownika
     if current_user.role in [UserRole.ADMIN, UserRole.SUPER_ADMIN]:
-        # Admini widzą wszystkie modele
+        # Dla adminów - wszystkie modele
         query = db.query(ThreeDModel)
     else:
-        # Zwykli użytkownicy widzą tylko swoje modele
+        # Dla zwykłych użytkowników - tylko ich własne modele
         query = db.query(ThreeDModel).filter(ThreeDModel.user_id == current_user.id)
+        
+        # Sprawdź czy użytkownik ma dostęp do modeli z grup
+        if check_group_read_permissions(db, current_user.id, current_user.role):
+            # Pobierz ID modeli z grup
+            group_model_ids = db.query(GroupThreeDModel.model_id).join(GroupMember).filter(
+                GroupMember.user_id == current_user.id
+            ).all()
+            group_model_ids = [model_id[0] for model_id in group_model_ids]
+            
+            # Dodaj modele z grup do zapytania
+            if group_model_ids:
+                query = query.union(
+                    db.query(ThreeDModel).filter(ThreeDModel.id.in_(group_model_ids))
+                )
     
+    # Oblicz offset
+    offset = (page - 1) * limit
+    
+    # Pobierz modele z paginacją
     total_count = query.count()
-    items = query.offset((page - 1) * limit).limit(limit).all()
+    models = query.offset(offset).limit(limit).all()
     
-    return {
-        "page": page,
-        "limit": limit,
-        "total_count": total_count,
-        "items": items
-    }
+    return ThreeDModelListResponseSchema(
+        page=page,
+        limit=limit,
+        total_count=total_count,
+        items=models
+    )
 
 @app.get("/3d/models/{model_id}", response_model=ThreeDModelResponseSchema)
 def get_model(
@@ -1768,29 +1811,39 @@ def get_model(
     db: Session = Depends(get_db)
 ):
     # Pobierz model
-    if current_user.role in [UserRole.ADMIN, UserRole.SUPER_ADMIN]:
-        model = db.query(ThreeDModel).filter(ThreeDModel.id == model_id).first()
-    else:
-        model = db.query(ThreeDModel).filter(
-            ThreeDModel.id == model_id,
-            ThreeDModel.user_id == current_user.id
-        ).first()
-    
+    model = db.query(ThreeDModel).filter(ThreeDModel.id == model_id).first()
     if not model:
-        raise HTTPException(status_code=404, detail="Model not found or access denied")
+        raise HTTPException(status_code=404, detail="Model not found")
+        
+    # Sprawdź uprawnienia
+    if current_user.role in [UserRole.ADMIN, UserRole.SUPER_ADMIN]:
+        pass
+    elif model.user_id == current_user.id:
+        pass
+    else:
+        # Sprawdź czy użytkownik ma dostęp do modelu przez grupę
+        has_group_access = False
+        if check_group_read_permissions(db, current_user.id, current_user.role):
+            group_model = db.query(GroupThreeDModel).filter(
+                GroupThreeDModel.model_id == model_id
+            ).join(GroupMember).filter(
+                GroupMember.user_id == current_user.id
+            ).first()
+            has_group_access = group_model is not None
+            
+        if not has_group_access:
+            raise HTTPException(status_code=403, detail="Not enough permissions")
     
-    # Przygotuj odpowiedź
-    response_model = ThreeDModelResponseSchema.from_orm(model)
-    
-    # Dodaj klucze dostępowe w zależności od typu storage
+    # Dodaj klucze dostępu do odpowiedzi
+    response = ThreeDModelResponseSchema.from_orm(model)
     if model.storage_type == StorageType.AWS:
-        response_model.access_key = current_user.aws_access_key
-        response_model.secret_key = current_user.aws_secret_key
+        response.access_key = current_user.aws_access_key
+        response.secret_key = current_user.aws_secret_key
     else:  # MINIO
-        response_model.access_key = MINIO_ADMIN_ACCESS_KEY
-        response_model.secret_key = MINIO_ADMIN_SECRET_KEY
-    
-    return response_model
+        response.access_key = MINIO_ADMIN_ACCESS_KEY
+        response.secret_key = MINIO_ADMIN_SECRET_KEY
+        
+    return response
 
 @app.post("/3d/models", response_model=ThreeDModelResponseSchema)
 def create_model(
@@ -1951,24 +2004,39 @@ def get_renders(
     db: Session = Depends(get_db)
 ):
     # Przygotuj zapytanie bazowe
-    query = db.query(ThreeDRender)
-
-    # Filtruj po uprawnieniach użytkownika
-    if current_user.role not in [UserRole.ADMIN, UserRole.SUPER_ADMIN]:
-        query = query.filter(ThreeDRender.user_id == current_user.id)
-
-    # Oblicz całkowitą liczbę rekordów
+    if current_user.role in [UserRole.ADMIN, UserRole.SUPER_ADMIN]:
+        query = db.query(ThreeDRender)
+    else:
+        # Dla zwykłych użytkowników - tylko ich własne rendery
+        query = db.query(ThreeDRender).filter(ThreeDRender.user_id == current_user.id)
+        
+        # Sprawdź czy użytkownik ma dostęp do renderów z grup
+        if check_group_read_permissions(db, current_user.id, current_user.role):
+            # Pobierz ID renderów z grup
+            group_render_ids = db.query(GroupRender.render_id).join(GroupMember).filter(
+                GroupMember.user_id == current_user.id
+            ).all()
+            group_render_ids = [render_id[0] for render_id in group_render_ids]
+            
+            # Dodaj rendery z grup do zapytania
+            if group_render_ids:
+                query = query.union(
+                    db.query(ThreeDRender).filter(ThreeDRender.id.in_(group_render_ids))
+                )
+    
+    # Oblicz offset
+    offset = (page - 1) * limit
+    
+    # Pobierz rendery z paginacją
     total_count = query.count()
-
-    # Pobierz spaginowane wyniki
-    renders = query.offset((page - 1) * limit).limit(limit).all()
-
-    return {
-        "page": page,
-        "limit": limit,
-        "total_count": total_count,
-        "items": renders
-    }
+    renders = query.offset(offset).limit(limit).all()
+    
+    return ThreeDRenderListResponseSchema(
+        page=page,
+        limit=limit,
+        total_count=total_count,
+        items=renders
+    )
 
 @app.get("/3d/renders/{render_id}", response_model=ThreeDRenderResponseSchema)
 def get_render(
@@ -1980,20 +2048,36 @@ def get_render(
     render = db.query(ThreeDRender).filter(ThreeDRender.id == render_id).first()
     if not render:
         raise HTTPException(status_code=404, detail="Render not found")
-
-    # Sprawdź uprawnienia użytkownika
-    if current_user.role not in [UserRole.ADMIN, UserRole.SUPER_ADMIN] and render.user_id != current_user.id:
-        raise HTTPException(status_code=403, detail="Not enough permissions")
-
-    # Dodaj klucze dostępu do storage
-    if render.storage_type == StorageType.MINIO:
-        render.access_key = MINIO_ADMIN_ACCESS_KEY
-        render.secret_key = MINIO_ADMIN_SECRET_KEY
+        
+    # Sprawdź uprawnienia
+    if current_user.role in [UserRole.ADMIN, UserRole.SUPER_ADMIN]:
+        pass
+    elif render.user_id == current_user.id:
+        pass
     else:
-        render.access_key = current_user.aws_access_key
-        render.secret_key = current_user.aws_secret_key
-
-    return render
+        # Sprawdź czy użytkownik ma dostęp do renderu przez grupę
+        has_group_access = False
+        if check_group_read_permissions(db, current_user.id, current_user.role):
+            group_render = db.query(GroupRender).filter(
+                GroupRender.render_id == render_id
+            ).join(GroupMember).filter(
+                GroupMember.user_id == current_user.id
+            ).first()
+            has_group_access = group_render is not None
+            
+        if not has_group_access:
+            raise HTTPException(status_code=403, detail="Not enough permissions")
+    
+    # Dodaj klucze dostępu do odpowiedzi
+    response = ThreeDRenderResponseSchema.from_orm(render)
+    if render.storage_type == StorageType.AWS:
+        response.access_key = current_user.aws_access_key
+        response.secret_key = current_user.aws_secret_key
+    else:  # MINIO
+        response.access_key = MINIO_ADMIN_ACCESS_KEY
+        response.secret_key = MINIO_ADMIN_SECRET_KEY
+        
+    return response
 
 @app.post("/3d/renders", response_model=ThreeDRenderResponseSchema)
 def create_render(
@@ -2129,35 +2213,36 @@ def get_ai_models(
     if current_user.role in [UserRole.ADMIN, UserRole.SUPER_ADMIN]:
         query = db.query(AiModel)
     else:
-        # Dla zwykłych użytkowników - ich modele plus publiczne modele innych
-        query = db.query(AiModel).filter(
-            (AiModel.user_id == current_user.id) | 
-            (AiModel.is_public == True)
-        )
+        # Dla zwykłych użytkowników - tylko ich własne modele
+        query = db.query(AiModel).filter(AiModel.user_id == current_user.id)
+        
+        # Sprawdź czy użytkownik ma dostęp do modeli z grup
+        if check_group_read_permissions(db, current_user.id, current_user.role):
+            # Pobierz ID modeli z grup
+            group_model_ids = db.query(GroupAiModel.model_id).join(GroupMember).filter(
+                GroupMember.user_id == current_user.id
+            ).all()
+            group_model_ids = [model_id[0] for model_id in group_model_ids]
+            
+            # Dodaj modele z grup do zapytania
+            if group_model_ids:
+                query = query.union(
+                    db.query(AiModel).filter(AiModel.id.in_(group_model_ids))
+                )
     
+    # Oblicz offset
+    offset = (page - 1) * limit
+    
+    # Pobierz modele z paginacją
     total_count = query.count()
-    items = query.offset((page - 1) * limit).limit(limit).all()
+    models = query.offset(offset).limit(limit).all()
     
-    # Dodaj klucze dostępowe do odpowiedzi
-    response_items = []
-    for model in items:
-        response_model = AiModelResponseSchema.from_orm(model)
-        # Dodaj klucze dostępowe tylko dla właściciela modelu
-        if model.user_id == current_user.id:
-            if model.storage_type == StorageType.AWS:
-                response_model.access_key = current_user.aws_access_key
-                response_model.secret_key = current_user.aws_secret_key
-            else:  # MINIO
-                response_model.access_key = MINIO_ADMIN_ACCESS_KEY
-                response_model.secret_key = MINIO_ADMIN_SECRET_KEY
-        response_items.append(response_model)
-    
-    return {
-        "page": page,
-        "limit": limit,
-        "total_count": total_count,
-        "items": response_items
-    }
+    return AiModelListResponseSchema(
+        page=page,
+        limit=limit,
+        total_count=total_count,
+        items=models
+    )
 
 @app.get("/ai/models/{model_id}", response_model=AiModelResponseSchema)
 def get_ai_model(
@@ -2169,13 +2254,36 @@ def get_ai_model(
     model = db.query(AiModel).filter(AiModel.id == model_id).first()
     if not model:
         raise HTTPException(status_code=404, detail="Model not found")
-    
+        
     # Sprawdź uprawnienia
-    if current_user.role not in [UserRole.ADMIN, UserRole.SUPER_ADMIN]:
-        if model.user_id != current_user.id:
+    if current_user.role in [UserRole.ADMIN, UserRole.SUPER_ADMIN]:
+        pass
+    elif model.user_id == current_user.id:
+        pass
+    else:
+        # Sprawdź czy użytkownik ma dostęp do modelu przez grupę
+        has_group_access = False
+        if check_group_read_permissions(db, current_user.id, current_user.role):
+            group_model = db.query(GroupAiModel).filter(
+                GroupAiModel.model_id == model_id
+            ).join(GroupMember).filter(
+                GroupMember.user_id == current_user.id
+            ).first()
+            has_group_access = group_model is not None
+            
+        if not has_group_access:
             raise HTTPException(status_code=403, detail="Not enough permissions")
     
-    return model
+    # Dodaj klucze dostępu do odpowiedzi
+    response = AiModelResponseSchema.from_orm(model)
+    if model.storage_type == StorageType.AWS:
+        response.access_key = current_user.aws_access_key
+        response.secret_key = current_user.aws_secret_key
+    else:  # MINIO
+        response.access_key = MINIO_ADMIN_ACCESS_KEY
+        response.secret_key = MINIO_ADMIN_SECRET_KEY
+        
+    return response
 
 @app.post("/ai/models", response_model=AiModelResponseSchema)
 def create_ai_model(
@@ -2591,6 +2699,8 @@ class GroupCreateSchema(BaseModel):
     user_write_allowed: bool = False
     moderator_remove_allowed: bool = False
     user_remove_allowed: bool = False
+    user_read_allowed: bool = True
+    moderator_read_allowed: bool = True
 
 class GroupUpdateSchema(BaseModel):
     name: Optional[str] = None
@@ -2599,6 +2709,8 @@ class GroupUpdateSchema(BaseModel):
     user_write_allowed: Optional[bool] = None
     moderator_remove_allowed: Optional[bool] = None
     user_remove_allowed: Optional[bool] = None
+    user_read_allowed: Optional[bool] = None
+    moderator_read_allowed: Optional[bool] = None
 
 class GroupMemberAddSchema(BaseModel):
     user_id: int
@@ -3091,6 +3203,8 @@ class Group(Base):
     user_write_allowed = Column(Boolean, default=False)
     moderator_remove_allowed = Column(Boolean, default=False)
     user_remove_allowed = Column(Boolean, default=False)
+    user_read_allowed = Column(Boolean, default=True)
+    moderator_read_allowed = Column(Boolean, default=True)
     
     # Relacje
     admin = relationship("User", back_populates="owned_groups")
@@ -3184,7 +3298,9 @@ def create_group(
         moderator_write_allowed=group_data.moderator_write_allowed,
         user_write_allowed=group_data.user_write_allowed,
         moderator_remove_allowed=group_data.moderator_remove_allowed,
-        user_remove_allowed=group_data.user_remove_allowed
+        user_remove_allowed=group_data.user_remove_allowed,
+        user_read_allowed=group_data.user_read_allowed,
+        moderator_read_allowed=group_data.moderator_read_allowed
     )
     
     db.add(group)
@@ -3298,6 +3414,12 @@ def update_group(
     
     if group_data.user_remove_allowed is not None:
         group.user_remove_allowed = group_data.user_remove_allowed
+    
+    if group_data.user_read_allowed is not None:
+        group.user_read_allowed = group_data.user_read_allowed
+    
+    if group_data.moderator_read_allowed is not None:
+        group.moderator_read_allowed = group_data.moderator_read_allowed
     
     db.commit()
     db.refresh(group)
@@ -3427,3 +3549,20 @@ def update_group_member(
     db.refresh(group)
     
     return group
+
+def check_group_read_permissions(db: Session, user_id: int, user_role: UserRole) -> bool:
+    """Sprawdza czy użytkownik ma uprawnienia do odczytu w jakiejkolwiek grupie."""
+    if user_role in [UserRole.ADMIN, UserRole.SUPER_ADMIN]:
+        return True
+        
+    # Sprawdź czy użytkownik jest członkiem jakiejkolwiek grupy
+    user_groups = db.query(GroupMember).filter(GroupMember.user_id == user_id).all()
+    
+    for group_member in user_groups:
+        group = group_member.group
+        if group_member.role == UserRole.USER and group.user_read_allowed:
+            return True
+        elif group_member.role == UserRole.PRO_USER and group.moderator_read_allowed:
+            return True
+            
+    return False
