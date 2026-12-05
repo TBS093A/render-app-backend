@@ -64,11 +64,28 @@ def test_command_runs_the_script_with_its_arguments():
         "seed": 7,
         "collection": "Props",
         "segmentation": True,
+        "object_yaw_max": 0.0,
+        "material_variation": 0.0,
+        "random_background": False,
         "camera_distance": [1.1, 2.5],
         "camera_elevation": [5.0, 60.0],
         "focal_length": [35.0, 50.0],
         "sun_strength": [1.0, 5.0],
+        "background_strength": [0.2, 1.5],
     }
+
+
+def test_domain_randomisation_reaches_the_script():
+    params = BlenderSyntheticParams(
+        model_id=1, object_yaw_max=45, material_variation=0.3, random_background=True, background_strength_max=3
+    )
+    args = args_of(python_of(WORKLOAD.build_command(params, 0, 0)))
+    assert args["object_yaw_max"] == 45 and args["material_variation"] == 0.3
+    assert args["random_background"] is True and args["background_strength"] == [0.2, 3.0]
+    with pytest.raises(ValueError, match="background_strength_min"):
+        BlenderSyntheticParams(model_id=1, background_strength_min=2, background_strength_max=1)
+    with pytest.raises(ValueError):
+        BlenderSyntheticParams(model_id=1, material_variation=1.5)
 
 
 def test_quotes_in_parameters_cannot_break_out_of_the_arguments():

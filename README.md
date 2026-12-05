@@ -30,6 +30,14 @@ Code lives in `application_v2/` (`xgpu` package); the plan is in `ROADMAP.md`.
     Fully hidden objects get no annotation. `passes/img_<index>.exr` keeps R = object id and
     G = depth along the camera axis (background 1e10). Without segmentation, boxes come from
     projected mesh vertices and ignore occlusion; that box is always in `xgpu.projected_bbox`.
+  - Domain randomisation (all off by default, drawn from the same seed and index):
+    - `object_yaw_max`: each labelled object turns around the vertical axis through its origin.
+    - `material_variation` (0–1): each labelled object's materials get their own hue, saturation and
+      brightness shift. Objects sharing a material are tinted independently. Grey materials
+      only change brightness.
+    - `random_background`: the world becomes a random colour (`background_strength_min/max`); it
+      replaces the scene's world, HDRI included.
+    What was drawn is recorded per image in `xgpu` (`object_yaw`, `material_tint`, `background`).
   - The category is the object's `category` property, else its name without `.001`.
   - `collection` limits labelling and framing to one collection. Each image also records the
     camera pose (camera-to-world), its intrinsics and the sun.
