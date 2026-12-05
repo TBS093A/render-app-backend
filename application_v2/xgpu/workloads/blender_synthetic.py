@@ -205,7 +205,7 @@ class BlenderSynthetic(BlenderWorkload):
         name = image_file(check.spec["start"])
         return compare_stored_frames(storage, self.output_prefix(job) + name, check_prefix(job, check) + name)
 
-    def finalize(self, db, job) -> dict:
+    def finalize(self, db, storage, job) -> dict:
         """The output becomes a sealed dataset of the job's owner (usable as input of other jobs)."""
         params: BlenderSyntheticParams = self.parse(job.params)
         prefix = self.output_prefix(job)

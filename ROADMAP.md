@@ -123,7 +123,9 @@ Embarrassingly parallel first:
   Bayesian search, early stopping from live metrics.
 
 Single GPU:
-- LLM fine-tuning with LoRA/QLoRA on public catalog models.
+- [x] LLM fine-tuning (`lora-finetune`): LoRA/QLoRA with `peft` on a catalog model and a dataset
+  of texts; the adapter or the merged model becomes an AI model, `eval_loss` the result (sweep
+  objective). Next: chat templates, DPO, multi-GPU (stage 6).
 - On-demand inference endpoints (node as serverless GPU).
 - GPU CI runners.
 

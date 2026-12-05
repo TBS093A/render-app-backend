@@ -97,6 +97,10 @@ class AiModelWorkload(Workload):
         """Downloads besides the model (e.g. the dataset files of the items)."""
         return []
 
+    def progress(self, start: int, end: int) -> dict:
+        """``Assignment.progress``: by default the item being worked on, out of start..end."""
+        return frame_progress(self.progress_pattern, start, end)
+
     def build_assignment(self, ctx: AssignmentContext) -> Assignment:
         params: AiModelParams = self.parse(ctx.job.params)
         stored = ctx.job.params
@@ -110,7 +114,7 @@ class AiModelWorkload(Workload):
             inputs=folder_inputs(ctx.storage, stored["_model_prefix"], stored["_model_files"], MODEL_DIR)
             + self.item_inputs(ctx, start, end),
             outputs=upload_outputs(ctx.storage, prefix),
-            progress=frame_progress(self.progress_pattern, start, end),
+            progress=self.progress(start, end),
         )
 
     def check_spec(self, params, spec: dict, rng) -> dict | None:

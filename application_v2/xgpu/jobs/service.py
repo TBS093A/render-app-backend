@@ -153,7 +153,7 @@ def report_progress(db: Session, attempt: Attempt, progress: float | None, log_l
         )
 
 
-def complete_attempt(db: Session, attempt: Attempt, now: datetime) -> None:
+def complete_attempt(db: Session, storage: Storage, attempt: Attempt, now: datetime) -> None:
     _finish_attempt(attempt, AttemptStatus.SUCCEEDED, now)
     attempt.progress = 1.0
     task = attempt.task
@@ -164,11 +164,16 @@ def complete_attempt(db: Session, attempt: Attempt, now: datetime) -> None:
         transition(group, TaskStatus.SUCCEEDED)
     emit(db, job_topic(task.job_id), "task.succeeded", task_id=task.id, attempt_id=attempt.id)
     plan_check(db, task, attempt)
-    aggregate_job(db, task.job, now)
+    aggregate_job(db, storage, task.job, now)
 
 
 def fail_attempt(
-    db: Session, attempt: Attempt, now: datetime, error: str | None, status: AttemptStatus = AttemptStatus.FAILED
+    db: Session,
+    storage: Storage,
+    attempt: Attempt,
+    now: datetime,
+    error: str | None,
+    status: AttemptStatus = AttemptStatus.FAILED,
 ) -> None:
     """The attempt failed or was lost: retry the task (or the whole gang) or fail it for good."""
     if not _finish_attempt(attempt, status, now, error):
@@ -185,7 +190,7 @@ def fail_attempt(
         transition(task, TaskStatus.FAILED)
         transition(group, TaskStatus.FAILED)
         emit(db, job_topic(job.id), "task.failed", task_id=task.id, error=task.error)
-        aggregate_job(db, job, now)
+        aggregate_job(db, storage, job, now)
         return
 
     # Retry. A gang restarts as a whole: the other members are stopped and re-queued together.
@@ -221,7 +226,7 @@ def cancel_job(db: Session, job: Job, now: datetime) -> None:
     emit(db, job_topic(job.id), "job.cancelled", job_id=job.id)
 
 
-def aggregate_job(db: Session, job: Job, now: datetime) -> None:
+def aggregate_job(db: Session, storage: Storage, job: Job, now: datetime) -> None:
     """Derive the job status from its work tasks. Check tasks (result verification) never decide
     it; a job waits until every checked task has its verdict."""
     if job.status in JOB_TERMINAL:
@@ -244,7 +249,7 @@ def aggregate_job(db: Session, job: Job, now: datetime) -> None:
         return
     awaiting_verdict = any(task.verification == Verification.PENDING for task in work)
     if statuses and all(status == TaskStatus.SUCCEEDED for status in statuses) and not awaiting_verdict:
-        job.result = get_workload(job.workload_type).finalize(db, job)
+        job.result = get_workload(job.workload_type).finalize(db, storage, job)
         transition(job, JobStatus.SUCCEEDED)
         job.finished_at = now
         emit(db, job_topic(job.id), "job.succeeded", job_id=job.id, result=job.result)

@@ -10,21 +10,11 @@ from xgpu.workloads.inputs import local_path
 
 
 def dataset(api, storage, headers, files: dict[str, bytes], name="inputs") -> dict:
-    created = api.client.post("/datasets", json={"name": name}, headers=headers).json()
-    for file, data in files.items():
-        storage.put(created["path"] + file, data)
-    if files:
-        sealed = api.client.post(f"/datasets/{created['id']}/seal", headers=headers)
-        assert sealed.status_code == 200, sealed.text
-        return sealed.json()
-    return created
+    return api.dataset(headers, files, name)
 
 
 def ai_model(api, storage, headers, files=("config.json", "model.safetensors", "tokenizer/vocab.txt"), **body):
-    model = api.client.post("/ai/models", json={"name": "minilm", **body}, headers=headers).json()
-    for name in files:
-        storage.put(model["path"] + name, b"{}")
-    return model
+    return api.ai_model(headers, files, **{"name": "minilm", **body})
 
 
 def infer(api, headers, model, data, **params):
@@ -89,7 +79,7 @@ def test_each_task_gets_the_model_and_its_own_files(api, storage):
 
     api.schedule()
     first, *_ = sorted(api.heartbeat(node)["assignments"], key=lambda a: script_args(a)["items"][0]["index"])
-    assert first["image"] == "xgpu-inference:2"
+    assert first["image"] == "xgpu-inference:3"
     assert first["command"][:2] == ["python", "-c"]
     assert first["env"] == {"HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"}
     paths = [i["path"] for i in first["inputs"]]

@@ -135,7 +135,7 @@ class Workload(ABC):
     @abstractmethod
     def build_assignment(self, ctx: AssignmentContext) -> Assignment: ...
 
-    def finalize(self, db: Session, job: Job) -> dict | None:
+    def finalize(self, db: Session, storage: Storage, job: Job) -> dict | None:
         """Called once when every task succeeded; returns the job result."""
         return None
 

@@ -10,10 +10,8 @@ from xgpu.workloads.image_generation import ImageGeneration, image_seed
 
 
 def ai_model(api, storage, headers, **body):
-    model = api.client.post("/ai/models", json={"name": "sd-tiny", **body}, headers=headers).json()
-    for name in ("model_index.json", "unet/config.json", "unet/diffusion_pytorch_model.safetensors"):
-        storage.put(model["path"] + name, b"{}")
-    return model
+    files = ("model_index.json", "unet/config.json", "unet/diffusion_pytorch_model.safetensors")
+    return api.ai_model(headers, files, **{"name": "sd-tiny", **body})
 
 
 def generate(api, headers, model, **params):
@@ -64,7 +62,7 @@ def test_chunks_cycle_the_prompts_with_a_seed_per_image(api, storage):
 
     api.schedule()
     (first,) = api.heartbeat(node)["assignments"]
-    assert first["image"] == "xgpu-inference:2" and first["env"]["HF_HUB_OFFLINE"] == "1"
+    assert first["image"] == "xgpu-inference:3" and first["env"]["HF_HUB_OFFLINE"] == "1"
     assert [i["path"] for i in first["inputs"]] == [
         "/work/in/model/model_index.json",
         "/work/in/model/unet/config.json",

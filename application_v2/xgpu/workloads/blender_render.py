@@ -114,7 +114,7 @@ class BlenderRender(BlenderWorkload):
         name = frame_file(check.spec["frame_start"], params.output_format)
         return compare_stored_frames(storage, self.output_prefix(job) + name, check_prefix(job, check) + name)
 
-    def finalize(self, db, job) -> dict:
+    def finalize(self, db, storage, job) -> dict:
         params: BlenderRenderParams = self.parse(job.params)
         model = db.query(ThreeDModel).filter(ThreeDModel.id == params.model_id).first()
         render = ThreeDRender(

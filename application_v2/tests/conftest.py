@@ -128,6 +128,24 @@ class Api:
         self.storage.put(model["path"])
         return model
 
+    def ai_model(self, headers: dict, files: dict[str, bytes] | tuple[str, ...], name: str = "model", **body) -> dict:
+        """An AI model folder (a Hugging Face snapshot) with ``files`` uploaded."""
+        model = self.client.post("/ai/models", json={"name": name, **body}, headers=headers).json()
+        for file, data in (files.items() if isinstance(files, dict) else ((file, b"{}") for file in files)):
+            self.storage.put(model["path"] + file, data)
+        return model
+
+    def dataset(self, headers: dict, files: dict[str, bytes], name: str = "inputs") -> dict:
+        """A dataset with ``files`` uploaded, sealed when there are any."""
+        created = self.client.post("/datasets", json={"name": name}, headers=headers).json()
+        for file, data in files.items():
+            self.storage.put(created["path"] + file, data)
+        if not files:
+            return created
+        sealed = self.client.post(f"/datasets/{created['id']}/seal", headers=headers)
+        assert sealed.status_code == 200, sealed.text
+        return sealed.json()
+
     # servers / agent ---------------------------------------------------------------------
     def server(
         self,

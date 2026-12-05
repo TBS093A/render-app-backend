@@ -70,6 +70,16 @@ Code lives in `application_v2/` (`xgpu` package); the plan is in `ROADMAP.md`.
     seed), as a sealed dataset.
   - Verification regenerates one image per chunk. The tolerance is 6 % mean difference, because
     half precision drifts between GPU models.
+- **`lora-finetune`:** LoRA (or QLoRA, 4-bit, CUDA) fine-tuning of a causal language model of the
+  AI catalog with `transformers` + `peft`, in the same image as `batch-inference`.
+  - Training texts from a sealed dataset: `.txt`/`.md` (one example per file), `.jsonl`/`.json`
+    (`{"text"}` or `{"prompt", "completion"}`); `eval_fraction` of them is held out.
+  - `epochs`, `learning_rate`, `batch_size`, `gradient_accumulation`, `max_length`, `lora_r`,
+    `lora_alpha`, `lora_dropout`, `target_modules`, `seed`.
+  - Output: a new AI model with the adapter (or with `merge` the merged model, usable on its own
+    by `batch-inference`) and `metrics.json`. The job result has `metrics.eval_loss` and
+    `metrics.train_loss`, so a sweep can pick the best hyperparameters.
+  - Not verified by a re-run: training is as costly to repeat as to run, and not bit-exact.
   - The pipeline's own safety checker, if the snapshot has one, stays on.
 
 Every job's files: `GET /jobs/{id}/outputs[?folder=labels/]` returns a page of names with download
