@@ -61,6 +61,8 @@ def test_datasets_are_private_unless_public_or_shared(api, storage):
     group = api.client.post("/groups", json={"name": "team", "description": "d"}, headers=alice).json()
     api.add_member(alice, group["id"], bob)
     assert api.client.post(f"/groups/{group['id']}/datasets/{private['id']}", headers=alice).status_code == 200
+    shared = api.client.get(f"/groups/{group['id']}", headers=bob).json()["datasets"]
+    assert [link["dataset_id"] for link in shared] == [private["id"]]
     assert api.client.get(f"/datasets/{private['id']}/files", headers=bob).json()["total_count"] == 1
     assert api.client.post(f"/datasets/{private['id']}/seal", headers=bob).status_code == 403
     assert api.client.delete(f"/datasets/{private['id']}", headers=bob).status_code == 403
