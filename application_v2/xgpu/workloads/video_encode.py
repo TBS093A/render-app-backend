@@ -149,15 +149,18 @@ class VideoEncode(Workload):
                 {"url": ctx.storage.presign_get(key), "path": f"{WORK_IN}/frames/{index:06d}.{frame_extension}"}
                 for index, key in enumerate(frames, start=1)
             ],
-            outputs=upload_outputs(ctx.storage, ctx.job.params["_output_prefix"]),
+            outputs=upload_outputs(ctx.storage, self.output_prefix(ctx.job)),
             progress=frame_progress(r"^frame=(\d+)", 1, len(frames)),
         )
+
+    def output_prefix(self, job) -> str:
+        return job.params["_output_prefix"]  # the render's video/ folder, fixed at submission
 
     def finalize(self, db, job) -> dict:
         params: VideoEncodeParams = self.parse(job.params)
         return {
             "render_id": params.render_id,
-            "video": job.params["_output_prefix"] + self.output_file(params),
+            "video": self.output_prefix(job) + self.output_file(params),
             "frames": len(job.params["_frames"]),
         }
 
