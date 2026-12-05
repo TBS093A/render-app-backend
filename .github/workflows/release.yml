@@ -3,7 +3,8 @@
 #   next semver from conventional commits since the last v* tag
 #     (BREAKING CHANGE / "type!:" -> major, feat -> minor, anything else -> patch)
 #   -> promote: fast-forward master to the released develop commit
-#   -> docker build + push <IMAGE_REGISTRY>/render-app-backend:<version> and :sha-<short>
+#   -> push <IMAGE_REGISTRY>/render-app-backend:<version> and :sha-<short>: the image post-merge
+#      built and tested (artifact backend-image of that run); rebuilt only when run by hand
 #   -> tag v<version> + GitHub Release
 #   -> deploy: bump images.<key>.repository/tag in render-app-helm-charts values.yaml (ArgoCD syncs it)
 #   -> result table in the run summary and on the merged PR.
@@ -27,6 +28,7 @@ on:
   workflow_dispatch:
 
 permissions:
+  actions: read          # the post-merge run's image artifact
   contents: write
   packages: write
   pull-requests: write
@@ -104,7 +106,16 @@ jobs:
           git push origin "$SHA:refs/heads/master" || rc=$?
           python3 ci-gate.py result promote "$rc" "master -> ${SHA:0:8}"
 
-      - name: Build and push image
+      # The image post-merge built, smoke-tested, scanned and UI-tested - the same bytes, not a rebuild.
+      - name: Fetch the tested image (post-merge artifact)
+        if: steps.version.outputs.skip == 'false' && github.event_name == 'workflow_run'
+        uses: actions/download-artifact@v4
+        with:
+          name: backend-image
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+
+      - name: Push image
         if: steps.version.outputs.skip == 'false'
         env:
           VERSION: ${{ steps.version.outputs.version }}
@@ -127,11 +138,16 @@ jobs:
             else
               echo "$REGISTRY_PASSWORD" | docker login "$host" -u "$REGISTRY_USERNAME" --password-stdin
             fi
-          } && docker build \
-                 --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
-                 --label "org.opencontainers.image.revision=$SHA" \
-                 --label "org.opencontainers.image.version=$VERSION" \
-                 -t "$image:$VERSION" -t "$image:sha-${SHA:0:7}" "$APP_DIR" \
+          } && if [ -f image.tar ]; then
+                 docker load -i image.tar && rm image.tar \
+                   && docker tag "render-app-backend:$SHA" "$image:$VERSION" \
+                   && docker tag "render-app-backend:$SHA" "$image:sha-${SHA:0:7}"
+               else  # by hand (workflow_dispatch): no tested artifact, build it here
+                 docker build \
+                   --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+                   --label "org.opencontainers.image.revision=$SHA" \
+                   -t "$image:$VERSION" -t "$image:sha-${SHA:0:7}" "$APP_DIR"
+               fi \
             && docker push "$image:$VERSION" \
             && docker push "$image:sha-${SHA:0:7}" || rc=$?
           docker logout "$host" > /dev/null 2>&1 || true

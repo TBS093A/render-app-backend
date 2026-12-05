@@ -5,8 +5,10 @@
 #   -> "pre-merge gate" job: merges the verdicts (ci-gate.py), writes the table to the run summary
 #      and to a sticky PR comment, fails if any gate failed.
 #
-# Runs on every push to a feature branch and on every PR to develop. post-merge.yml calls this
-# same workflow on develop, and release.yml starts only after post-merge is green.
+# Runs once per PR to develop (pull_request only: a push to a PR branch no longer runs it twice),
+# or by hand on any branch. post-merge.yml calls this same workflow on develop, then runs the UI
+# tests of render-app-frontend against the candidate image; release.yml starts only after
+# post-merge is green. UI tests are not part of PR checks (pipeline split, see README "CI").
 #
 # Make "pre-merge / pre-merge gate" a required status check on develop (branch protection),
 # otherwise a red run is advisory only. Nothing is pushed from here.
@@ -15,9 +17,13 @@ name: pre-merge
 on:
   pull_request:
     branches: [develop]
-  push:
-    branches-ignore: [develop, master]
+  workflow_dispatch:      # a branch without a PR, by hand
   workflow_call:
+    inputs:
+      keep_image:
+        description: upload the built image as artifact backend-image (post-merge UI tests)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -197,10 +203,14 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with: { persist-credentials: false }
-      - name: docker build (nothing is pushed)
+      - name: docker build (nothing is pushed; on develop this is the image release.yml publishes)
         env:
           SHA: ${{ github.sha }}
-        run: docker build -t "render-app-backend:$SHA" "$APP_DIR"
+        run: |
+          docker build \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$SHA" \
+            -t "render-app-backend:$SHA" "$APP_DIR"
       - name: smoke test - startup hooks (Alembic migrations, super admin) + /openapi.json + /metrics
         env:
           SHA: ${{ github.sha }}
@@ -235,7 +245,6 @@ jobs:
             --input /out/image.tar \
             --format json --output /out/trivy-image-report.json \
             --severity HIGH,CRITICAL
-          rm -f image.tar
           python3 ci-gate.py trivy trivy-image-report.json --name sca-image \
             --fail-on "$FAIL_SEVERITIES" --ignore-unfixed
       - uses: actions/upload-artifact@v4
@@ -246,6 +255,14 @@ jobs:
             gate-results.json
             trivy-image-report.json
           if-no-files-found: ignore
+      # the release candidate, for the UI tests of post-merge (render-app-frontend ui-e2e.yml)
+      - uses: actions/upload-artifact@v4
+        if: ${{ inputs.keep_image }}
+        with:
+          name: backend-image
+          path: image.tar
+          retention-days: 1
+          if-no-files-found: error
 
   gate:
     name: pre-merge gate
