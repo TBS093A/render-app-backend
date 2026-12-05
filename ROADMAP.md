@@ -98,8 +98,8 @@ change (pytest on real PostgreSQL), migrations through Alembic only.
 - [ ] Next: the items below.
 
 Embarrassingly parallel first:
-- Synthetic data, more: randomised materials and object poses, segmentation masks and depth,
-  occlusion-aware boxes.
+- Synthetic data, more: randomised materials, object poses and backgrounds (HDRI); keypoints.
+  Done: segmentation masks (COCO RLE), depth, occlusion-aware boxes (`segmentation`).
 - Batch inference: embeddings for RAG, Whisper transcription, OCR, image captioning, classification.
 - Image and video generation (Stable Diffusion, Flux).
 - Photogrammetry, NeRF, Gaussian Splatting → models straight into the 3D catalog.

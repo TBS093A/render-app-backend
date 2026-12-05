@@ -7,11 +7,18 @@ so an image can be re-rendered elsewhere identically (result verification) - ren
 labels it:
 
     <out>/images/img_<index>.png
-    <out>/labels/coco_<start>_<end>.json    COCO: images, annotations (bbox), categories
+    <out>/passes/img_<index>.exr          with segmentation: R = object id (0: none), G = depth
+    <out>/labels/coco_<start>_<end>.json    COCO: images, annotations, categories
 
-Boxes come from the object's evaluated mesh vertices projected into the image (occlusion is not
-taken into account). Each image also carries ``xgpu``: camera pose (camera-to-world, Blender
-convention: -Z forward), pinhole intrinsics and the sun.
+With ``segmentation`` (Cycles) the object index and depth passes are rendered too: each object's
+annotation then has its visible pixels as COCO RLE ``segmentation``, the box around them (objects
+hidden by others are cut, fully hidden ones get no annotation) and their pixel ``area``. Without
+it, boxes come from the object's evaluated mesh vertices projected into the image (occlusion not
+taken into account); that box is recorded in both cases as ``xgpu.projected_bbox``.
+
+Each image also carries ``xgpu``: camera pose (camera-to-world, Blender convention: -Z forward),
+pinhole intrinsics and the sun. Depth is the distance along the camera axis in scene units
+(background: 1e10).
 """
 
 import json
@@ -20,6 +27,7 @@ import os
 import random
 
 import bpy
+import numpy
 from bpy_extras.object_utils import world_to_camera_view
 from mathutils import Vector
 
@@ -64,6 +72,70 @@ scene.camera = camera
 scene.render.image_settings.file_format = "PNG"
 width = round(scene.render.resolution_x * scene.render.resolution_percentage / 100)
 height = round(scene.render.resolution_y * scene.render.resolution_percentage / 100)
+
+SEGMENTATION = bool(args.get("segmentation"))
+PASSES = f"{OUT}/passes"
+passes_slot = None
+if SEGMENTATION:
+    # Object index (id = position in ``objects`` + 1) and depth, written by the compositor
+    # into one float EXR per image next to the rendered picture: R = id, G = depth.
+    for number, obj in enumerate(objects, start=1):
+        obj.pass_index = number
+    for other in scene.objects:
+        if other not in objects and other.type == "MESH":
+            other.pass_index = 0  # background and unlabelled objects
+    layer = bpy.context.view_layer
+    layer.use_pass_z = True
+    layer.use_pass_object_index = True
+    scene.use_nodes = True
+    tree = scene.node_tree
+    layers = next((n for n in tree.nodes if n.type == "R_LAYERS"), None) or tree.nodes.new("CompositorNodeRLayers")
+    if not any(n.type == "COMPOSITE" for n in tree.nodes):
+        tree.links.new(layers.outputs["Image"], tree.nodes.new("CompositorNodeComposite").inputs["Image"])
+    combine = tree.nodes.new("CompositorNodeCombineColor")
+    combine.mode = "RGB"
+    tree.links.new(layers.outputs["IndexOB"], combine.inputs["Red"])
+    tree.links.new(layers.outputs["Depth"], combine.inputs["Green"])
+    passes_out = tree.nodes.new("CompositorNodeOutputFile")
+    passes_out.base_path = PASSES
+    passes_out.format.file_format = "OPEN_EXR"
+    passes_out.format.color_depth = "32"
+    passes_out.format.exr_codec = "ZIP"
+    tree.links.new(combine.outputs["Image"], passes_out.inputs[0])
+    passes_slot = passes_out.file_slots[0]
+
+
+def object_ids(path):
+    """The R channel of a passes EXR as integer ids, rows top to bottom."""
+    image = bpy.data.images.load(path)
+    try:
+        pixels = numpy.empty(width * height * 4, dtype=numpy.float32)
+        image.pixels.foreach_get(pixels)
+    finally:
+        bpy.data.images.remove(image)
+    return numpy.rint(pixels.reshape(height, width, 4)[::-1, :, 0]).astype(numpy.int32)
+
+
+def rle(mask):
+    """COCO uncompressed RLE: run lengths over the column-major mask, starting with zeros."""
+    flat = mask.flatten(order="F").astype(numpy.uint8)
+    edges = numpy.concatenate(([0], numpy.flatnonzero(numpy.diff(flat)) + 1, [flat.size]))
+    counts = numpy.diff(edges).tolist()
+    if flat[0]:
+        counts = [0, *counts]
+    return {"size": [height, width], "counts": counts}
+
+
+def visible(ids, number):
+    """(bbox, area, segmentation) of the pixels showing object ``number``, or None."""
+    mask = ids == number
+    area = int(mask.sum())
+    if not area:
+        return None
+    rows, columns = numpy.nonzero(mask)
+    x0, y0 = int(columns.min()), int(rows.min())
+    box = [x0, y0, int(columns.max()) - x0 + 1, int(rows.max()) - y0 + 1]
+    return box, area, rle(mask)
 
 
 def filling_distance(lens):
@@ -120,25 +192,42 @@ images, annotations = [], []
 start, end = args["start"], args["end"]
 for index in range(start, end + 1):
     pose = place(random.Random(args["seed"] * 1_000_003 + index))
-    name = f"img_{index:06d}.png"
-    scene.render.filepath = f"{OUT}/images/{name}"
+    name = f"img_{index:06d}"
+    scene.render.filepath = f"{OUT}/images/{name}.png"
+    if passes_slot is not None:
+        passes_slot.path = f"{name}_"  # the compositor appends the frame number
     bpy.ops.render.render(write_still=True)
+    record = {"id": index, "file_name": f"images/{name}.png", "width": width, "height": height, "xgpu": pose}
+    ids = None
+    if passes_slot is not None:
+        passes = f"{PASSES}/{name}.exr"
+        os.replace(f"{PASSES}/{name}_{scene.frame_current:04d}.exr", passes)
+        record["xgpu"]["passes"] = f"passes/{name}.exr"
+        ids = object_ids(passes)
+    images.append(record)
     depsgraph = bpy.context.evaluated_depsgraph_get()
-    images.append({"id": index, "file_name": f"images/{name}", "width": width, "height": height, "xgpu": pose})
-    for number, obj in enumerate(objects):
-        box = bbox(obj, depsgraph)
-        if box:
-            annotations.append(
-                {
-                    "id": index * 10_000 + number,
-                    "image_id": index,
-                    "category_id": category_ids[category(obj)],
-                    "bbox": box,
-                    "area": round(box[2] * box[3], 2),
-                    "iscrowd": 0,
-                    "xgpu": {"object": obj.name},
-                }
-            )
+    for number, obj in enumerate(objects, start=1):
+        projected = bbox(obj, depsgraph)
+        annotation = {"xgpu": {"object": obj.name, "projected_bbox": projected}}
+        if ids is not None:
+            found = visible(ids, number)
+            if found is None:
+                continue  # hidden behind other objects or outside the frame
+            box, area, segmentation = found
+            annotation.update(bbox=box, area=area, segmentation=segmentation)
+        elif projected:
+            annotation.update(bbox=projected, area=round(projected[2] * projected[3], 2))
+        else:
+            continue
+        annotations.append(
+            {
+                "id": index * 10_000 + number,
+                "image_id": index,
+                "category_id": category_ids[category(obj)],
+                "iscrowd": 0,
+                **annotation,
+            }
+        )
     print(f"Synth:{index}", flush=True)
 
 coco = {

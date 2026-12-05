@@ -7,8 +7,9 @@ CLI with the script in ``blender_scripts/synthetic.py``:
             -E CYCLES -- --cycles-device OPTIX
 
 Each image is drawn from (seed, index) only, so a chunk can run anywhere and any image can be
-re-rendered identically. Output under ``<user>/datasets/<job>/``: ``images/img_<index>.png`` and
-one COCO file per chunk, ``labels/coco_<start>_<end>.json`` (bounding boxes, categories, plus
+re-rendered identically. Output under ``<user>/datasets/<job>/``: ``images/img_<index>.png``,
+with ``segmentation`` also ``passes/img_<index>.exr`` (object id, depth), and one COCO file per
+chunk, ``labels/coco_<start>_<end>.json`` (masks and boxes of the visible part, categories, plus
 camera pose, intrinsics and sun per image). The files are not merged into one COCO file (that
 would mean reading every chunk inside the scheduler pass); COCO files with disjoint image ids
 are merged by concatenating ``images`` and ``annotations``.
@@ -33,7 +34,13 @@ from xgpu.workloads.base import (
     register,
     upload_outputs,
 )
-from xgpu.workloads.blender import BlenderSceneParams, BlenderWorkload, blender_command, scene_settings
+from xgpu.workloads.blender import (
+    BlenderSceneParams,
+    BlenderWorkload,
+    RenderEngine,
+    blender_command,
+    scene_settings,
+)
 
 SCRIPT = (Path(__file__).parent / "blender_scripts" / "synthetic.py").read_text()
 
@@ -63,12 +70,18 @@ class BlenderSyntheticParams(BlenderSceneParams):
     focal_length_max: float = Field(default=50.0, ge=5, le=300)
     sun_strength_min: float = Field(default=1.0, ge=0, le=1_000)
     sun_strength_max: float = Field(default=5.0, ge=0, le=1_000)
+    segmentation: bool = Field(
+        default=True,
+        description="Masks (COCO RLE), boxes of the visible part and depth (Cycles only)",
+    )
 
     @model_validator(mode="after")
     def _ranges(self):
         for name, (low, high) in RANGES.items():
             if getattr(self, low) > getattr(self, high):
                 raise ValueError(f"{low} must be <= {high}")
+        if self.segmentation and self.engine != RenderEngine.CYCLES:
+            raise ValueError("segmentation needs the CYCLES engine (object index pass)")
         return self
 
 
@@ -100,7 +113,15 @@ class BlenderSynthetic(BlenderWorkload):
 
     def script_args(self, params: BlenderSyntheticParams, start: int, end: int) -> dict:
         ranges = {key: [getattr(params, low), getattr(params, high)] for key, (low, high) in RANGES.items()}
-        return {"out": WORK_OUT, "start": start, "end": end, "seed": params.seed, "collection": params.collection, **ranges}
+        return {
+            "out": WORK_OUT,
+            "start": start,
+            "end": end,
+            "seed": params.seed,
+            "collection": params.collection,
+            "segmentation": params.segmentation,
+            **ranges,
+        }
 
     def build_command(self, params: BlenderSyntheticParams, start: int, end: int) -> list[str]:
         settings = "\n".join(["import bpy", "s = bpy.context.scene", *scene_settings(params)])

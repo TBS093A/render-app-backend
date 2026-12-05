@@ -39,6 +39,9 @@ def test_ranges_are_validated():
         BlenderSyntheticParams(model_id=1, camera_distance_min=4, camera_distance_max=2)
     with pytest.raises(ValueError):
         BlenderSyntheticParams(model_id=1, images=0)
+    with pytest.raises(ValueError, match="CYCLES"):  # EEVEE has no object index pass
+        BlenderSyntheticParams(model_id=1, engine="BLENDER_EEVEE")
+    assert BlenderSyntheticParams(model_id=1, engine="BLENDER_EEVEE", segmentation=False).segmentation is False
 
 
 def test_command_runs_the_script_with_its_arguments():
@@ -60,6 +63,7 @@ def test_command_runs_the_script_with_its_arguments():
         "end": 49,
         "seed": 7,
         "collection": "Props",
+        "segmentation": True,
         "camera_distance": [1.1, 2.5],
         "camera_elevation": [5.0, 60.0],
         "focal_length": [35.0, 50.0],

@@ -23,7 +23,13 @@ Code lives in `application_v2/` (`xgpu` package); the plan is in `ROADMAP.md`.
     and the image index: the same seed and scene give the same dataset.
   - Files: `images/img_<index>.png` and `labels/coco_<start>_<end>.json`, one COCO file per chunk
     with disjoint image ids, so merging them means concatenating `images` and `annotations`.
-  - Boxes come from projected mesh vertices; occlusion is not taken into account.
+  - With `segmentation` (the default, Cycles only), each image also renders an object index pass
+    and a depth pass. Each annotation then has:
+    - its visible pixels as a COCO RLE mask;
+    - the box around them (cut where other objects hide it) and the pixel `area`.
+    Fully hidden objects get no annotation. `passes/img_<index>.exr` keeps R = object id and
+    G = depth along the camera axis (background 1e10). Without segmentation, boxes come from
+    projected mesh vertices and ignore occlusion; that box is always in `xgpu.projected_bbox`.
   - The category is the object's `category` property, else its name without `.001`.
   - `collection` limits labelling and framing to one collection. Each image also records the
     camera pose (camera-to-world), its intrinsics and the sun.
