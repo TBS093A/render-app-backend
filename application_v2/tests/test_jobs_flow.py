@@ -191,6 +191,21 @@ def test_jobs_are_private_to_their_owner(api):
     assert api.client.get("/jobs", headers=alice).json()["total_count"] == 1
 
 
+def test_a_render_finishes_when_its_model_was_deleted_meanwhile(api):
+    alice = api.user("alice")
+    node = api.server(alice)
+    model = api.blend_model(alice, name="gone")
+    job = api.render_job(alice, model["id"], frame_start=1, frame_end=1, frames_per_task=1)
+    api.schedule()
+    (assignment,) = api.heartbeat(node)["assignments"]
+    assert api.client.delete(f"/3d/models/{model['id']}", headers=alice).status_code in (200, 204)
+    api.event(node, assignment["attempt_id"], status="SUCCEEDED")
+    done = api.job(alice, job["id"])
+    assert done["status"] == "SUCCEEDED"
+    render = api.client.get(f"/3d/renders/{done['result']['render_id']}", headers=alice).json()
+    assert render["model_id"] is None and render["name"].startswith("render-")
+
+
 # --- gang scheduling (the path multi-node DDP will use) ----------------------------------------
 
 

@@ -37,6 +37,7 @@ from xgpu.groups.models import (
 from xgpu.identity.models import User, UserRole
 from xgpu.jobs.models import Job
 from xgpu.pipelines.models import Pipeline
+from xgpu.sweeps.models import Sweep
 
 
 @dataclass(frozen=True)
@@ -61,6 +62,7 @@ DATASETS = SharedResource("Dataset", Dataset, GroupDataset, "dataset_id", public
 SERVERS = SharedResource("Server", Server, GroupServer, "server_id")
 JOBS = SharedResource("Job", Job, GroupJob, "job_id")
 PIPELINES = SharedResource("Pipeline", Pipeline)  # owner (and admins) only
+SWEEPS = SharedResource("Sweep", Sweep)  # owner (and admins) only
 
 
 # --- group rules (semantics of the previous monolith) -------------------------------------------

@@ -72,3 +72,4 @@ def import_all_models() -> None:
     from xgpu.identity import models as _identity  # noqa: F401
     from xgpu.jobs import models as _jobs  # noqa: F401
     from xgpu.pipelines import models as _pipelines  # noqa: F401
+    from xgpu.sweeps import models as _sweeps  # noqa: F401

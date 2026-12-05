@@ -30,6 +30,7 @@ from xgpu.jobs import service
 from xgpu.jobs.domain import ATTEMPT_ACTIVE, JOB_TERMINAL, AttemptStatus, JobStatus, TaskStatus, transition
 from xgpu.jobs.models import Attempt, Job, Task, TaskGroup
 from xgpu.pipelines.service import advance_pipelines
+from xgpu.sweeps.service import advance_sweeps
 from xgpu.scheduling.placement import Candidate, place_group
 from xgpu.storage.base import Storage
 from xgpu.verification.limits import group_limits
@@ -49,6 +50,7 @@ class ReconcileReport:
     assigned: int = 0
     finished_jobs: list[str] = field(default_factory=list)
     finished_pipelines: list[str] = field(default_factory=list)
+    finished_sweeps: list[str] = field(default_factory=list)
     judged: int = 0  # checked tasks that got their verdict
 
 
@@ -235,6 +237,8 @@ def reconcile(db: Session, storage: Storage, now: datetime | None = None) -> Rec
     report.judged = judge_checks(db, storage, now)
     db.flush()
     report.finished_pipelines = advance_pipelines(db, storage, now)
+    db.flush()
+    report.finished_sweeps = advance_sweeps(db, storage, now)
     return report
 
 
