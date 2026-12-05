@@ -1,4 +1,7 @@
-"""Importing this package registers the built-in workload types."""
+"""Importing this package registers the built-in workload types.
 
-from xgpu.workloads import blender_render, blender_synthetic, video_encode  # noqa: F401
+Registration order is the order of GET /workloads (the first is the job form's default).
+"""
+
+from xgpu.workloads import blender_render, blender_synthetic, video_encode, batch_inference  # noqa: F401, I001
 from xgpu.workloads.base import all_workloads, get_workload, register  # noqa: F401

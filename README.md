@@ -45,6 +45,20 @@ Code lives in `application_v2/` (`xgpu` package); the plan is in `ROADMAP.md`.
   - `collection` limits labelling and framing to one collection. Each image also records the
     camera pose (camera-to-world), its intrinsics and the sun.
 - **`video-encode`:** the frames of a render become an MP4 (ffmpeg, NVENC or CPU).
+- **`batch-inference`:** an AI model of the catalog applied to every file of a sealed dataset,
+  with `transformers` pipelines in `XGPU_INFERENCE_IMAGE` (render-app-scripts `images/inference`).
+  - The AI model is a Hugging Face snapshot folder (config, weights, tokenizer; upload it as a
+    folder in the UI). Its files keep their names in `/work/in/model/`, so every path segment
+    must be plain; hidden files such as `.cache/` are left out.
+  - `task` and the files it reads: `embeddings` (text: mean-pooled, normalised vectors),
+    `transcription` (audio, e.g. Whisper), `ocr` and `caption` (images, text out),
+    `classification` (images, `top_k` labels).
+  - Each chunk writes `results/<start>_<end>.jsonl`, one record per file (`index`, `file`, the
+    result). The output is a sealed dataset of the job's owner.
+  - The agent downloads the model and the files, so the container runs offline
+    (`HF_HUB_OFFLINE`). `device` `CPU` needs no GPU.
+  - Verification re-runs one file of a chunk on another owner's node. Results agree when
+    embeddings have cosine ≥ 0.99, texts are ≥ 90 % similar, or the top label is the same.
 
 Every job's files: `GET /jobs/{id}/outputs[?folder=labels/]` returns a page of names with download
 links ("Files" in the job details).
@@ -59,8 +73,8 @@ A dataset is a folder of files used as job input: HDRIs, images, audio, text.
 - **Read:** `GET /datasets/{id}/files[?folder=]` lists the files with download links.
 - **Share:** datasets are shared like AI models, with `is_public` or
   `POST /groups/{id}/datasets/{dataset_id}`.
-- **Job results:** a `blender-synthetic` job leaves its output as a sealed dataset of its owner
-  (`result.dataset_id`).
+- **Job results:** `blender-synthetic` and `batch-inference` jobs leave their output as a sealed
+  dataset of their owner (`result.dataset_id`).
 
 Workloads read datasets through `xgpu/workloads/inputs.py`. At submission the dataset's file keys
 are frozen in the job (at most 10,000). Each task downloads only the files it needs, under names

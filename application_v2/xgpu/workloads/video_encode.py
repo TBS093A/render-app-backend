@@ -118,7 +118,7 @@ class VideoEncode(Workload):
     def requirements(self, params: VideoEncodeParams) -> Requirements:
         return Requirements(gpu=params.device == EncodeDevice.NVENC)
 
-    def plan(self, params: VideoEncodeParams) -> list[GroupSpec]:
+    def plan(self, params: VideoEncodeParams, resolved=None) -> list[GroupSpec]:
         return [GroupSpec(tasks=[TaskSpec(spec={})])]
 
     @staticmethod

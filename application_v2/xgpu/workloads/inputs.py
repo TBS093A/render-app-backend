@@ -2,7 +2,9 @@
 
 - ``readable_dataset`` (validate): the dataset exists, the user may read it and it is sealed,
 - ``dataset_files`` (resolve): its file keys, filtered by extension, frozen in the job params,
-- ``dataset_inputs`` (build_assignment): ``Assignment.inputs`` downloading some of those files.
+- ``dataset_inputs`` (build_assignment): ``Assignment.inputs`` downloading some of those files,
+- ``folder_files`` / ``folder_inputs``: the same for a folder whose file names matter (an AI
+  model), downloaded under their own, checked names.
 
 Sealed datasets never change, so the frozen keys stay valid for every attempt and check task.
 """
@@ -11,6 +13,7 @@ from __future__ import annotations
 
 import posixpath
 import random
+import re
 
 from xgpu.authz.policy import DATASETS, can_read
 from xgpu.catalog.models import Dataset
@@ -67,3 +70,33 @@ def dataset_inputs(storage, keys: list[str], positions, directory: str) -> list[
         {"url": storage.presign_get(keys[position]), "path": local_path(directory, keys, position)}
         for position in sorted(set(positions))
     ]
+
+
+# --- folders whose file names matter (e.g. an AI model: config.json, weights, tokenizer) --------
+
+MAX_FOLDER_FILES = 1_000
+_SAFE_SEGMENT = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$")
+
+
+def folder_files(storage, prefix: str, what: str) -> list[str]:
+    """Names of the files under ``prefix``, relative to it, sorted. They keep their names in the
+    container, so each path segment must be plain (no "..", no odd characters). Hidden files and
+    folders (e.g. the ``.cache/`` of a downloaded Hugging Face snapshot) are left out."""
+    names = sorted(
+        name
+        for name in (key[len(prefix) :] for key in storage.list(prefix))
+        if not any(segment.startswith(".") and segment not in (".", "..") for segment in name.split("/"))
+    )
+    if not names:
+        raise WorkloadError(f"The {what} has no files")
+    if len(names) > MAX_FOLDER_FILES:
+        raise WorkloadError(f"The {what} has {len(names)} files; at most {MAX_FOLDER_FILES}")
+    for name in names:
+        if not all(_SAFE_SEGMENT.match(segment) for segment in name.split("/")):
+            raise WorkloadError(f"The {what} has a file name that cannot be used: {name[:200]!r}")
+    return names
+
+
+def folder_inputs(storage, prefix: str, names: list[str], directory: str) -> list[dict[str, str]]:
+    """``Assignment.inputs`` recreating the folder under ``directory``."""
+    return [{"url": storage.presign_get(prefix + name), "path": f"{directory}/{name}"} for name in names]
