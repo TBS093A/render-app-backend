@@ -106,5 +106,5 @@ def judge_checks(db: Session, storage: Storage, now: datetime) -> int:
             except Exception:
                 logger.warning("Could not remove the output of check task %s", check.id, exc_info=True)
         decided += 1
-        jobs.aggregate_job(db, task.job, now)
+        jobs.aggregate_job(db, storage, task.job, now)
     return decided

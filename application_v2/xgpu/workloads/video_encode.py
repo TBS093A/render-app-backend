@@ -156,7 +156,7 @@ class VideoEncode(Workload):
     def output_prefix(self, job) -> str:
         return job.params["_output_prefix"]  # the render's video/ folder, fixed at submission
 
-    def finalize(self, db, job) -> dict:
+    def finalize(self, db, storage, job) -> dict:
         params: VideoEncodeParams = self.parse(job.params)
         return {
             "render_id": params.render_id,

@@ -101,7 +101,7 @@ class ImageGeneration(AiModelWorkload):
             storage, self.output_prefix(job) + name, check_prefix(job, check) + name, tolerance=TOLERANCE
         )
 
-    def finalize(self, db, job) -> dict:
+    def finalize(self, db, storage, job) -> dict:
         params: ImageGenerationParams = self.parse(job.params)
         chunks = len(index_chunks(params.images, params.images_per_task))
         dataset = register_dataset(

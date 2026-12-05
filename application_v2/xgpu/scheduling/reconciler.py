@@ -58,7 +58,7 @@ def _try_lock(db: Session) -> bool:
     return bool(db.execute(text("SELECT pg_try_advisory_xact_lock(:key)"), {"key": SCHEDULER_LOCK_KEY}).scalar())
 
 
-def expire_leases(db: Session, now: datetime) -> int:
+def expire_leases(db: Session, storage: Storage, now: datetime) -> int:
     expired = (
         db.query(Attempt)
         .join(Task, Task.id == Attempt.task_id)
@@ -69,7 +69,7 @@ def expire_leases(db: Session, now: datetime) -> int:
         .all()
     )
     for attempt in expired:
-        service.fail_attempt(db, attempt, now, "lease expired (no heartbeat from the node)", AttemptStatus.LOST)
+        service.fail_attempt(db, storage, attempt, now, "lease expired (no heartbeat from the node)", AttemptStatus.LOST)
     return len(expired)
 
 
@@ -127,7 +127,12 @@ def _candidates(db: Session, now: datetime, timeout_seconds: int) -> dict[int, t
 
 
 def assign_pending(
-    db: Session, now: datetime, lease_seconds: int, timeout_seconds: int, min_reputation: float = 0.0
+    db: Session,
+    storage: Storage,
+    now: datetime,
+    lease_seconds: int,
+    timeout_seconds: int,
+    min_reputation: float = 0.0,
 ) -> int:
     servers = _candidates(db, now, timeout_seconds)
     if not servers:
@@ -196,11 +201,11 @@ def assign_pending(
             emit(db, job_topic(job.id), "task.assigned", task_id=task.id, server_id=candidate.server_id)
         transition(group, TaskStatus.ASSIGNED)
         group.site = chosen[0].site
-        service.aggregate_job(db, job, now)
+        service.aggregate_job(db, storage, job, now)
     return assigned
 
 
-def aggregate_active_jobs(db: Session, now: datetime) -> list[str]:
+def aggregate_active_jobs(db: Session, storage: Storage, now: datetime) -> list[str]:
     finished = []
     jobs = (
         db.query(Job)
@@ -213,7 +218,7 @@ def aggregate_active_jobs(db: Session, now: datetime) -> list[str]:
         if job.cancel_requested:
             service.cancel_job(db, job, now)
         else:
-            service.aggregate_job(db, job, now)
+            service.aggregate_job(db, storage, job, now)
         if job.status in JOB_TERMINAL:
             finished.append(job.id)
     return finished
@@ -227,12 +232,12 @@ def reconcile(db: Session, storage: Storage, now: datetime | None = None) -> Rec
     if not _try_lock(db):
         return report
     report.ran = True
-    report.lost = expire_leases(db, now)
+    report.lost = expire_leases(db, storage, now)
     report.offline = mark_offline(db, now, settings.heartbeat_timeout_seconds)
     report.assigned = assign_pending(
-        db, now, settings.lease_seconds, settings.heartbeat_timeout_seconds, settings.min_reputation
+        db, storage, now, settings.lease_seconds, settings.heartbeat_timeout_seconds, settings.min_reputation
     )
-    report.finished_jobs = aggregate_active_jobs(db, now)
+    report.finished_jobs = aggregate_active_jobs(db, storage, now)
     db.flush()
     report.judged = judge_checks(db, storage, now)
     db.flush()

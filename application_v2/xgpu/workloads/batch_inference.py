@@ -153,7 +153,7 @@ class BatchInference(AiModelWorkload):
             index,
         )
 
-    def finalize(self, db, job) -> dict:
+    def finalize(self, db, storage, job) -> dict:
         params: BatchInferenceParams = self.parse(job.params)
         files = len(job.params["_inputs"])
         chunks = len(self.chunks(params, job.params))

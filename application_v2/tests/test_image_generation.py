@@ -10,10 +10,8 @@ from xgpu.workloads.image_generation import ImageGeneration, image_seed
 
 
 def ai_model(api, storage, headers, **body):
-    model = api.client.post("/ai/models", json={"name": "sd-tiny", **body}, headers=headers).json()
-    for name in ("model_index.json", "unet/config.json", "unet/diffusion_pytorch_model.safetensors"):
-        storage.put(model["path"] + name, b"{}")
-    return model
+    files = ("model_index.json", "unet/config.json", "unet/diffusion_pytorch_model.safetensors")
+    return api.ai_model(headers, files, **{"name": "sd-tiny", **body})
 
 
 def generate(api, headers, model, **params):

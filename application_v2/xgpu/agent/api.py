@@ -184,6 +184,7 @@ def attempt_event(
     event: AttemptEventSchema,
     server: Server = Depends(get_current_server),
     db: Session = Depends(get_db),
+    storage: Storage = Depends(get_storage),
 ):
     attempt = service.lock_attempt(db, attempt_id)
     if attempt is None or attempt.server_id != server.id:
@@ -198,9 +199,9 @@ def attempt_event(
             service.start_attempt(db, attempt, now, get_settings().lease_seconds)
         service.report_progress(db, attempt, event.progress, event.log_lines)
         if event.status == "SUCCEEDED":
-            service.complete_attempt(db, attempt, now)
+            service.complete_attempt(db, storage, attempt, now)
         elif event.status == "FAILED":
-            service.fail_attempt(db, attempt, now, event.error or "failed on node")
+            service.fail_attempt(db, storage, attempt, now, event.error or "failed on node")
     except InvalidTransition as exc:
         db.rollback()
         raise HTTPException(status_code=409, detail=str(exc)) from exc
