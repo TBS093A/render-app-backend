@@ -79,7 +79,7 @@ jobs:
           pip install --quiet "ruff==$RUFF_VERSION"
           rc=0
           ruff check --no-cache --output-format github --config "$APP_DIR/ruff.toml" "$APP_DIR" || rc=$?
-          python3 ci-gate.py result lint "$rc" "ruff E9,F63,F7,F82 (F821 ignored, see ruff.toml)"
+          python3 ci-gate.py result lint "$rc" "ruff E9,F63,F7,F82 (application_v2/ruff.toml)"
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: gate-lint, path: gate-results.json, if-no-files-found: ignore }
