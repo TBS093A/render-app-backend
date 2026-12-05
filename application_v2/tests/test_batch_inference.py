@@ -79,7 +79,7 @@ def test_each_task_gets_the_model_and_its_own_files(api, storage):
 
     api.schedule()
     first, *_ = sorted(api.heartbeat(node)["assignments"], key=lambda a: script_args(a)["items"][0]["index"])
-    assert first["image"] == "xgpu-inference:2"
+    assert first["image"] == "xgpu-inference:3"
     assert first["command"][:2] == ["python", "-c"]
     assert first["env"] == {"HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"}
     paths = [i["path"] for i in first["inputs"]]

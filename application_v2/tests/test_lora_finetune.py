@@ -11,7 +11,8 @@ TEXTS = {"a.txt": b"one example", "b.jsonl": b'{"text": "two"}\n{"prompt": "q", 
 
 
 def finetune(api, headers, model, data, **params):
-    body = {"workload_type": "lora-finetune", "params": {"ai_model_id": model["id"], "dataset_id": data["id"], **params}}
+    params = {"ai_model_id": model["id"], "dataset_id": data["id"], **params}
+    body = {"workload_type": "lora-finetune", "params": params}
     return api.client.post("/jobs", json=body, headers=headers)
 
 
@@ -68,7 +69,7 @@ def test_the_trained_model_is_a_new_ai_model_with_its_metrics_as_the_result(api,
     alice = api.user("alice")
     node = api.server(alice, capabilities=("lora-finetune",), gpu_memory_mb=0)
     base = api.ai_model(alice, BASE_MODEL)
-    job = finetune(api, alice, base, api.dataset(alice, TEXTS), name="tuned", merge=True).json()
+    job = finetune(api, alice, base, api.dataset(alice, TEXTS), name="tuned", merge=True, device="CPU").json()
     api.schedule()
     (assignment,) = api.heartbeat(node)["assignments"]
     prefix = assignment["outputs"]["prefix"]

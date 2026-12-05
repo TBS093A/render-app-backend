@@ -76,7 +76,7 @@ services:
       # images the nodes run for each workload (built on the node or pulled from a registry)
       XGPU_BLENDER_IMAGE: ${XGPU_BLENDER_IMAGE:-xgpu-blender:4.2.23}
       XGPU_FFMPEG_IMAGE: ${XGPU_FFMPEG_IMAGE:-xgpu-ffmpeg:6.1}
-      XGPU_INFERENCE_IMAGE: ${XGPU_INFERENCE_IMAGE:-xgpu-inference:2}
+      XGPU_INFERENCE_IMAGE: ${XGPU_INFERENCE_IMAGE:-xgpu-inference:3}
       # result verification of work on other users' nodes (see README)
       XGPU_VERIFY_RATE: ${XGPU_VERIFY_RATE:-0.1}
       XGPU_VERIFY_PROBATION: ${XGPU_VERIFY_PROBATION:-5}

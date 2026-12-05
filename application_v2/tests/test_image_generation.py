@@ -62,7 +62,7 @@ def test_chunks_cycle_the_prompts_with_a_seed_per_image(api, storage):
 
     api.schedule()
     (first,) = api.heartbeat(node)["assignments"]
-    assert first["image"] == "xgpu-inference:2" and first["env"]["HF_HUB_OFFLINE"] == "1"
+    assert first["image"] == "xgpu-inference:3" and first["env"]["HF_HUB_OFFLINE"] == "1"
     assert [i["path"] for i in first["inputs"]] == [
         "/work/in/model/model_index.json",
         "/work/in/model/unet/config.json",

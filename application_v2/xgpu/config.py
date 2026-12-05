@@ -91,7 +91,7 @@ class Settings:
     ffmpeg_image: str = field(default_factory=lambda: os.getenv("XGPU_FFMPEG_IMAGE", "xgpu-ffmpeg:6.1"))
     # Python with torch, transformers, Pillow and ffmpeg; the command starts with "python"
     # (render-app-scripts images/inference)
-    inference_image: str = field(default_factory=lambda: os.getenv("XGPU_INFERENCE_IMAGE", "xgpu-inference:2"))
+    inference_image: str = field(default_factory=lambda: os.getenv("XGPU_INFERENCE_IMAGE", "xgpu-inference:3"))
 
 
 @lru_cache
