@@ -1,0 +1,102 @@
+# xgpu roadmap
+
+xgpu is a GPU job platform: users submit jobs, workload plugins split them into tasks, a
+reconciling scheduler places tasks on nodes (own, shared or group servers), and a node agent
+pulls work over a heartbeat and runs it in containers. Files move only through presigned
+storage URLs.
+
+Engineering rules for every stage: hexagonal modules (domain in the middle, adapters at the
+edges), one place for each rule (state transitions in `jobs/domain.py`, permissions in
+`authz/policy.py`, workload logic in its plugin), no copy-pasted logic, tests next to every
+change (pytest on real PostgreSQL), migrations through Alembic only.
+
+## Stage 0: platform core (done, `feat/platform-core`)
+
+- Modular monolith `application_v2/xgpu`, PostgreSQL only, Alembic migrations.
+- Job → TaskGroup → Task → Attempt state machines.
+- Reconciliation loop: filter → score placement, leases and heartbeats, gang placement on one site.
+- Pull-based agent protocol `/agent/v1`, transactional outbox + Redis Streams, job events over
+  WebSocket, `/metrics`.
+- Workload plugin registry with `blender-render` (frame splitting).
+- Node agent `xgpu_agent` (render-app-scripts, `feat/node-agent`).
+
+## Stage 1: a real render
+
+- Headless Blender image (official Blender build, CUDA/OptiX), set as `XGPU_BLENDER_IMAGE`.
+- One full job on real Docker and MinIO (CPU on machines without NVIDIA), then on a GPU node.
+- Logs stored in object storage; only the tail lives in the database.
+
+## Stage 2: develop, CI, deployment
+
+- Merge `feat/ci-workflows`, then the platform-core and node-agent branches; pytest in CI.
+- Helm chart for the single backend image with PostgreSQL, Redis and MinIO; migrations at startup.
+- Agent installation as a systemd service, with NVIDIA Container Toolkit.
+
+## Stage 3: security for untrusted nodes
+
+- Done (backend): clients get only presigned URLs (storage keys by id, never by name); user
+  sessions and server tokens hashed at rest; server token shown once and rotatable
+  (`POST /servers/{id}/token`); `Idempotency-Key` on `POST /jobs` (agent reports are already
+  idempotent: a repeated terminal event gets `stop`); one access policy for every shared
+  resource (`authz/policy.py`); password hashes no longer in admin responses; pytest in CI.
+- In progress (agent): container isolation on nodes (resource limits, no network by default,
+  non-root user, dropped capabilities).
+- Next: node reputation and result verification (re-rendering a sample frame elsewhere).
+
+## Stage 4: frontend on the new API
+
+- [x] Job form (from the workload `params_schema`), live progress over WebSocket, cancel,
+  node list with one-time token and rotation, render gallery, 3D/AI models, groups
+  (render-app-frontend `feat/api-v2`).
+- [x] `/api` proxy in nginx (container) and `gatsby develop`; verified end to end through nginx
+  against the backend image, PostgreSQL, Redis and MinIO.
+- [x] Click-through of every view in headless Chromium, with a simulated agent driving a job to
+  SUCCEEDED (live progress, render created).
+- [ ] Automated UI tests in CI (Playwright, the same scenario).
+
+## Stage 5: more workloads on the same core
+
+- [x] `video-encode` (ffmpeg, NVENC or x264/x265 on the CPU): frames of a render → MP4 in the
+  render's `video/` folder; "Encode video" on a render in the UI, player in its details.
+  Verified end to end with the real agent (Blender render, then ffmpeg) and in the browser.
+- [x] Shared workload plumbing in `workloads/base.py` (`WORK_IN/WORK_OUT`, `upload_outputs`,
+  `frame_progress`); `resolve()` gets the storage, so inputs are frozen and checked at submission.
+- [x] Pipelines (`/pipelines`): steps run one after another, each an ordinary job. The receiving
+  workload declares what it takes from the previous result (`chains_from`, e.g. `video-encode`
+  takes `render_id` from `blender-render`), so chains are checked at submission and bound when
+  the next step starts (a reconciler step, idempotent across restarts). A failed or cancelled
+  step ends the pipeline; finished steps keep their results, so nothing needs compensating.
+  UI: "Then run" in the job form, the pipeline's steps in the job details.
+- [ ] Next: the items below.
+
+Embarrassingly parallel first:
+- Synthetic training data from Blender (randomised scenes, cameras, lights → labelled images).
+- Batch inference: embeddings for RAG, Whisper transcription, OCR, image captioning, classification.
+- Image and video generation (Stable Diffusion, Flux).
+- Photogrammetry, NeRF, Gaussian Splatting → models straight into the 3D catalog.
+- Hyperparameter sweeps and model benchmarks.
+
+Single GPU:
+- LLM fine-tuning with LoRA/QLoRA on public catalog models.
+- On-demand inference endpoints (node as serverless GPU).
+- GPU CI runners.
+
+Steps that leave something to undo when a later step fails (e.g. publishing) add compensation
+to the pipeline saga then.
+
+## Stage 6: distributed training
+
+- Overlay network (WireGuard/headscale) between nodes of one site, needed by NCCL.
+- `pytorch-ddp` workload: master election, `MASTER_ADDR`/port/`world_size` to all ranks,
+  torchrun, mandatory checkpoints in storage, elastic continuation after a lost node.
+- Then FSDP and scientific simulations (GROMACS, CFD, Monte Carlo).
+- WAN training with low-communication methods (DiLoCo-style) as research.
+
+## Stage 7: Rust and Go
+
+- Node agent rewritten in Go or Rust as a single static binary (protocol is isolated in one module).
+- `gltf-preview` workload in Rust (wgpu): thumbnails and product renders next to Blender.
+
+## Stage 8: product
+
+- GPU-hour credits and billing, quotas, priorities and preemption.

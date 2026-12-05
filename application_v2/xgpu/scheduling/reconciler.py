@@ -1,0 +1,231 @@
+"""Scheduler reconciliation loop.
+
+Each pass compares the desired state (pending task groups, leases) with the observed state
+(server heartbeats) and acts:
+
+1. attempts whose lease expired are LOST -> task retried or failed,
+2. servers without a recent heartbeat go OFFLINE,
+3. pending task groups are placed on servers (filter -> score, all-or-nothing gangs),
+4. job statuses are re-derived,
+5. pipelines whose current job finished move on (next step submitted) or end.
+
+Only one replica runs a pass at a time (transaction-scoped advisory lock); rows are locked with
+FOR UPDATE SKIP LOCKED so agent requests are never blocked for long.
+"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+
+from sqlalchemy import func, text
+from sqlalchemy.orm import Session
+
+from xgpu.authz.policy import usable_server_ids_via_groups
+from xgpu.compute.models import Server, ServerStatus
+from xgpu.config import get_settings
+from xgpu.events.outbox import emit, job_topic, server_topic
+from xgpu.jobs import service
+from xgpu.jobs.domain import ATTEMPT_ACTIVE, JOB_TERMINAL, AttemptStatus, JobStatus, TaskStatus, transition
+from xgpu.jobs.models import Attempt, Job, TaskGroup
+from xgpu.pipelines.service import advance_pipelines
+from xgpu.scheduling.placement import Candidate, place_group
+from xgpu.storage.base import Storage
+from xgpu.workloads.base import WorkloadError, get_workload
+
+logger = logging.getLogger(__name__)
+
+SCHEDULER_LOCK_KEY = 0x58475055  # "XGPU"
+
+
+@dataclass
+class ReconcileReport:
+    ran: bool = False
+    lost: int = 0
+    offline: int = 0
+    assigned: int = 0
+    finished_jobs: list[str] = field(default_factory=list)
+    finished_pipelines: list[str] = field(default_factory=list)
+
+
+def _try_lock(db: Session) -> bool:
+    return bool(db.execute(text("SELECT pg_try_advisory_xact_lock(:key)"), {"key": SCHEDULER_LOCK_KEY}).scalar())
+
+
+def expire_leases(db: Session, now: datetime) -> int:
+    expired = (
+        db.query(Attempt)
+        .filter(Attempt.status.in_(list(ATTEMPT_ACTIVE)), Attempt.lease_expires_at < now)
+        .order_by(Attempt.id)
+        .with_for_update(skip_locked=True)
+        .all()
+    )
+    for attempt in expired:
+        service.fail_attempt(db, attempt, now, "lease expired (no heartbeat from the node)", AttemptStatus.LOST)
+    return len(expired)
+
+
+def mark_offline(db: Session, now: datetime, timeout_seconds: int) -> int:
+    cutoff = now - timedelta(seconds=timeout_seconds)
+    stale = (
+        db.query(Server)
+        .filter(
+            Server.status == ServerStatus.ONLINE,
+            (Server.last_heartbeat_at.is_(None)) | (Server.last_heartbeat_at < cutoff),
+        )
+        .with_for_update(skip_locked=True)
+        .all()
+    )
+    for server in stale:
+        server.status = ServerStatus.OFFLINE
+        emit(db, server_topic(server.id), "server.offline", server_id=server.id)
+    return len(stale)
+
+
+def _candidates(db: Session, now: datetime, timeout_seconds: int) -> dict[int, tuple[Server, Candidate]]:
+    cutoff = now - timedelta(seconds=timeout_seconds)
+    servers = (
+        db.query(Server)
+        .filter(Server.status == ServerStatus.ONLINE, Server.last_heartbeat_at >= cutoff)
+        .order_by(Server.id)
+        .all()
+    )
+    if not servers:
+        return {}
+    active_counts = dict(
+        db.query(Attempt.server_id, func.count(Attempt.id))
+        .filter(Attempt.status.in_(list(ATTEMPT_ACTIVE)), Attempt.server_id.in_([s.id for s in servers]))
+        .group_by(Attempt.server_id)
+        .all()
+    )
+    result = {}
+    for server in servers:
+        active = int(active_counts.get(server.id, 0))
+        result[server.id] = (
+            server,
+            Candidate(
+                server_id=server.id,
+                owner_id=server.user_id,
+                site=server.site or "default",
+                is_shared=bool(server.is_shared),
+                capabilities=frozenset(server.capabilities or []),
+                free_slots=max(0, (server.tasks_limit or 1) - active),
+                active=active,
+                gpu_memory_mb=server.max_gpu_memory_mb,
+            ),
+        )
+    return result
+
+
+def assign_pending(db: Session, now: datetime, lease_seconds: int, timeout_seconds: int) -> int:
+    servers = _candidates(db, now, timeout_seconds)
+    if not servers:
+        return 0
+    groups = (
+        db.query(TaskGroup)
+        .join(Job, Job.id == TaskGroup.job_id)
+        .filter(
+            TaskGroup.status == TaskStatus.PENDING,
+            Job.status.in_([JobStatus.PENDING, JobStatus.RUNNING]),
+            Job.cancel_requested.is_(False),
+        )
+        .order_by(Job.priority.desc(), Job.created_at, TaskGroup.index)
+        .with_for_update(of=TaskGroup, skip_locked=True)
+        .limit(500)
+        .all()
+    )
+    group_access_cache: dict[int, set[int]] = {}
+    assigned = 0
+    for group in groups:
+        if not any(candidate.free_slots > 0 for _, candidate in servers.values()):
+            break
+        job = group.job
+        try:
+            workload = get_workload(job.workload_type)
+            requirements = workload.requirements(workload.parse(job.params))
+        except (WorkloadError, ValueError) as exc:
+            logger.error("Job %s has invalid workload/params: %s", job.id, exc)
+            continue
+        if job.user_id not in group_access_cache:
+            group_access_cache[job.user_id] = usable_server_ids_via_groups(db, job.user_id)
+        group_ids = group_access_cache[job.user_id]
+        candidates = []
+        for _server, candidate in servers.values():
+            candidate.in_user_groups = candidate.server_id in group_ids
+            candidates.append(candidate)
+        chosen = place_group(
+            candidates, size=group.size, user_id=job.user_id, workload=workload.name, req=requirements
+        )
+        if not chosen:
+            continue  # all-or-nothing: wait until enough nodes are free
+
+        tasks = sorted((t for t in group.tasks if t.status == TaskStatus.PENDING), key=lambda t: t.rank)
+        if len(tasks) != len(chosen):
+            # Some members already finished (e.g. a gang member succeeded before a peer failed).
+            chosen = chosen[: len(tasks)]
+        for task, candidate in zip(tasks, chosen):
+            attempt = Attempt(
+                task_id=task.id,
+                server_id=candidate.server_id,
+                status=AttemptStatus.ASSIGNED,
+                assigned_at=now,
+                lease_expires_at=now + timedelta(seconds=lease_seconds),
+            )
+            db.add(attempt)
+            task.attempts += 1
+            transition(task, TaskStatus.ASSIGNED)
+            candidate.free_slots -= 1
+            candidate.active += 1
+            assigned += 1
+            emit(db, job_topic(job.id), "task.assigned", task_id=task.id, server_id=candidate.server_id)
+        transition(group, TaskStatus.ASSIGNED)
+        group.site = chosen[0].site
+        service.aggregate_job(db, job, now)
+    return assigned
+
+
+def aggregate_active_jobs(db: Session, now: datetime) -> list[str]:
+    finished = []
+    jobs = (
+        db.query(Job)
+        .filter(Job.status.in_([JobStatus.PENDING, JobStatus.RUNNING]))
+        .with_for_update(skip_locked=True)
+        .limit(500)
+        .all()
+    )
+    for job in jobs:
+        if job.cancel_requested:
+            service.cancel_job(db, job, now)
+        else:
+            service.aggregate_job(db, job, now)
+        if job.status in JOB_TERMINAL:
+            finished.append(job.id)
+    return finished
+
+
+def reconcile(db: Session, storage: Storage, now: datetime | None = None) -> ReconcileReport:
+    """One scheduler pass inside the caller's transaction."""
+    settings = get_settings()
+    now = now or datetime.utcnow()
+    report = ReconcileReport()
+    if not _try_lock(db):
+        return report
+    report.ran = True
+    report.lost = expire_leases(db, now)
+    report.offline = mark_offline(db, now, settings.heartbeat_timeout_seconds)
+    report.assigned = assign_pending(db, now, settings.lease_seconds, settings.heartbeat_timeout_seconds)
+    report.finished_jobs = aggregate_active_jobs(db, now)
+    db.flush()
+    report.finished_pipelines = advance_pipelines(db, storage, now)
+    return report
+
+
+def run_once(storage: Storage, now: datetime | None = None) -> ReconcileReport:
+    from xgpu.db import unit_of_work
+
+    with unit_of_work() as db:
+        return reconcile(db, storage, now)
+
+
+__all__ = ["ReconcileReport", "reconcile", "run_once"]

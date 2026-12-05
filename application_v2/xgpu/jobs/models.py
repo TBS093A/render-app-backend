@@ -1,0 +1,113 @@
+import uuid
+from datetime import datetime
+
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    Column,
+    DateTime,
+    Enum,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+)
+from sqlalchemy.orm import relationship
+
+from xgpu.db import Base
+from xgpu.jobs.domain import AttemptStatus, JobStatus, TaskStatus
+
+
+def _uuid() -> str:
+    return str(uuid.uuid4())
+
+
+class Job(Base):
+    """A user's request to run one workload (e.g. render frames 1-250 of a model)."""
+
+    __tablename__ = "jobs"
+    id = Column(String(36), primary_key=True, default=_uuid)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    workload_type = Column(String, nullable=False, index=True)
+    params = Column(JSON, nullable=False, default=dict)
+    status = Column(Enum(JobStatus, name="job_status"), nullable=False, default=JobStatus.PENDING, index=True)
+    priority = Column(Integer, nullable=False, default=0)
+    cancel_requested = Column(Boolean, nullable=False, default=False)
+    error = Column(Text, nullable=True)
+    result = Column(JSON, nullable=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    updated_at = Column(DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
+    started_at = Column(DateTime, nullable=True)
+    finished_at = Column(DateTime, nullable=True)
+    # Client-chosen key (Idempotency-Key header): resubmitting with the same key returns this job.
+    idempotency_key = Column(String(128), nullable=True)
+    # Set for the jobs of a pipeline: which pipeline and which step (0-based).
+    pipeline_id = Column(String(36), ForeignKey("pipelines.id", ondelete="SET NULL"), nullable=True, index=True)
+    pipeline_step = Column(Integer, nullable=True)
+
+    __table_args__ = (UniqueConstraint("user_id", "idempotency_key", name="uq_jobs_user_idempotency_key"),)
+
+    pipeline = relationship("Pipeline", back_populates="jobs")
+    groups = relationship("TaskGroup", back_populates="job", cascade="all, delete-orphan", order_by="TaskGroup.index")
+    tasks = relationship("Task", back_populates="job", cascade="all, delete-orphan", order_by="Task.index")
+
+
+class TaskGroup(Base):
+    """Tasks that must start together (gang). Size 1 for independent tasks such as render chunks."""
+
+    __tablename__ = "task_groups"
+    id = Column(Integer, primary_key=True)
+    job_id = Column(String(36), ForeignKey("jobs.id", ondelete="CASCADE"), nullable=False, index=True)
+    index = Column(Integer, nullable=False)
+    size = Column(Integer, nullable=False, default=1)
+    status = Column(
+        Enum(TaskStatus, name="task_group_status"), nullable=False, default=TaskStatus.PENDING, index=True
+    )
+    site = Column(String, nullable=True)  # site the gang was placed on
+
+    job = relationship("Job", back_populates="groups")
+    tasks = relationship("Task", back_populates="group", order_by="Task.rank")
+
+
+class Task(Base):
+    __tablename__ = "tasks"
+    id = Column(Integer, primary_key=True)
+    job_id = Column(String(36), ForeignKey("jobs.id", ondelete="CASCADE"), nullable=False, index=True)
+    group_id = Column(Integer, ForeignKey("task_groups.id", ondelete="CASCADE"), nullable=False, index=True)
+    index = Column(Integer, nullable=False)  # position within the job
+    rank = Column(Integer, nullable=False, default=0)  # position within the group (0 = master for gangs)
+    spec = Column(JSON, nullable=False, default=dict)
+    status = Column(Enum(TaskStatus, name="task_status"), nullable=False, default=TaskStatus.PENDING, index=True)
+    attempts = Column(Integer, nullable=False, default=0)
+    max_attempts = Column(Integer, nullable=False, default=3)
+    progress = Column(Float, nullable=False, default=0.0)
+    error = Column(Text, nullable=True)
+
+    job = relationship("Job", back_populates="tasks")
+    group = relationship("TaskGroup", back_populates="tasks")
+    attempt_list = relationship("Attempt", back_populates="task", cascade="all, delete-orphan", order_by="Attempt.id")
+
+
+class Attempt(Base):
+    """One execution of a task on one server, held by a lease the agent renews with heartbeats."""
+
+    __tablename__ = "attempts"
+    id = Column(Integer, primary_key=True)
+    task_id = Column(Integer, ForeignKey("tasks.id", ondelete="CASCADE"), nullable=False, index=True)
+    server_id = Column(Integer, ForeignKey("servers.id", ondelete="SET NULL"), nullable=True, index=True)
+    status = Column(Enum(AttemptStatus, name="attempt_status"), nullable=False, default=AttemptStatus.ASSIGNED)
+    lease_expires_at = Column(DateTime, nullable=False)
+    assigned_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    started_at = Column(DateTime, nullable=True)
+    finished_at = Column(DateTime, nullable=True)
+    progress = Column(Float, nullable=False, default=0.0)
+    error = Column(Text, nullable=True)
+    log_tail = Column(Text, nullable=True)
+
+    task = relationship("Task", back_populates="attempt_list")
+    server = relationship("Server")
+
+    __table_args__ = (Index("ix_attempts_status_lease", "status", "lease_expires_at"),)

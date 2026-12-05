@@ -1,0 +1,94 @@
+from pydantic import BaseModel, Field
+
+_ORM = {"protected_namespaces": (), "from_attributes": True}
+
+
+class StoredFile(BaseModel):
+    key: str
+    url: str
+
+
+class UploadPolicy(BaseModel):
+    """Browser form upload (POST multipart) for any file under the object's prefix."""
+
+    url: str
+    fields: dict
+
+
+# --- 3D models ----------------------------------------------------------------------------------
+
+
+class ThreeDModelCreateSchema(BaseModel):
+    name: str = Field(min_length=1)
+    extension: str = Field(min_length=1, pattern=r"^[A-Za-z0-9]+$")
+    size: str
+
+
+class ThreeDModelVersionCreateSchema(BaseModel):
+    """A new file for an existing model; omitted fields are taken from the current version."""
+
+    version: str | None = Field(default=None, pattern=r"^\d+\.\d+$")
+    extension: str | None = Field(default=None, pattern=r"^[A-Za-z0-9]+$")
+    size: str | None = None
+
+
+class ThreeDModelUpdateSchema(BaseModel):
+    name: str = Field(min_length=1)
+
+
+class ThreeDModelResponseSchema(BaseModel):
+    id: int
+    user_id: int
+    name: str
+    extension: str
+    size: str
+    path: str
+    version: str
+    download_url: str | None = None
+    upload_url: str | None = None  # presigned PUT, only right after the row is created
+
+    model_config = _ORM
+
+
+# --- AI models ----------------------------------------------------------------------------------
+
+
+class AiModelCreateSchema(BaseModel):
+    name: str = Field(min_length=1)
+    is_public: bool = False
+
+
+class AiModelUpdateSchema(BaseModel):
+    name: str | None = Field(default=None, min_length=1)
+    is_public: bool | None = None
+
+
+class AiModelResponseSchema(BaseModel):
+    id: int
+    user_id: int
+    name: str
+    path: str
+    is_public: bool
+    files: list[StoredFile] | None = None
+    upload: UploadPolicy | None = None  # only for the owner
+
+    model_config = _ORM
+
+
+# --- renders ------------------------------------------------------------------------------------
+
+
+class ThreeDRenderUpdateSchema(BaseModel):
+    name: str = Field(min_length=1)
+
+
+class ThreeDRenderResponseSchema(BaseModel):
+    id: int
+    user_id: int
+    model_id: int | None
+    job_id: str | None = None
+    name: str
+    path: str
+    files: list[StoredFile] | None = None
+
+    model_config = _ORM

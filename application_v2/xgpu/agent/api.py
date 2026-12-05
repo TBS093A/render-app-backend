@@ -1,0 +1,197 @@
+"""Agent protocol (v1): nodes pull work with heartbeats, so they work behind NAT without inbound ports.
+
+    PUT  /agent/v1/self                     resources, capabilities, site, labels
+    POST /agent/v1/heartbeat                renews leases; returns new assignments and attempts to stop
+    POST /agent/v1/attempts/{id}/events     status / progress / log lines of one attempt
+
+Auth: ``Authorization: Bearer <server token>`` (the token returned by POST /servers).
+"""
+
+from __future__ import annotations
+
+from dataclasses import asdict
+from datetime import datetime, timedelta
+from typing import Any, Literal
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
+
+from xgpu.auth.deps import get_current_server
+from xgpu.compute.models import Server, ServerStatus
+from xgpu.config import get_settings
+from xgpu.db import get_db
+from xgpu.events.outbox import emit, server_topic
+from xgpu.jobs import service
+from xgpu.jobs.domain import ATTEMPT_ACTIVE, AttemptStatus, InvalidTransition
+from xgpu.jobs.models import Attempt, Task
+from xgpu.storage.base import Storage
+from xgpu.storage.deps import get_storage
+from xgpu.workloads.base import AssignmentContext, get_workload
+
+router = APIRouter(prefix="/agent/v1", tags=["agent"])
+
+
+class AgentSelfSchema(BaseModel):
+    gpu: list[dict[str, Any]] | None = None
+    cpu: dict[str, Any] | None = None
+    ram: str | None = None
+    capabilities: list[str] = Field(default_factory=list)
+    site: str | None = None
+    labels: dict[str, str] | None = None
+
+
+class HeartbeatSchema(BaseModel):
+    running_attempt_ids: list[int] = Field(default_factory=list)
+    metrics: dict[str, Any] | None = None
+
+
+class AttemptEventSchema(BaseModel):
+    status: Literal["RUNNING", "SUCCEEDED", "FAILED"] | None = None
+    progress: float | None = Field(default=None, ge=0.0, le=1.0)
+    log_lines: list[str] | None = Field(default=None, max_length=1000)
+    error: str | None = Field(default=None, max_length=10_000)
+
+
+def _mark_alive(server: Server, now: datetime) -> None:
+    server.last_heartbeat_at = now
+    server.status = ServerStatus.ONLINE
+
+
+@router.put("/self")
+def update_self(
+    data: AgentSelfSchema,
+    server: Server = Depends(get_current_server),
+    db: Session = Depends(get_db),
+):
+    if data.gpu is not None:
+        server.gpu = data.gpu
+    if data.cpu is not None:
+        server.cpu = data.cpu
+    if data.ram is not None:
+        server.ram = data.ram
+    server.capabilities = sorted(set(data.capabilities))
+    if data.site:
+        server.site = data.site
+    if data.labels is not None:
+        server.labels = data.labels
+    _mark_alive(server, datetime.utcnow())
+    emit(db, server_topic(server.id), "server.online", server_id=server.id)
+    db.commit()
+    return {
+        "server_id": server.id,
+        "status": server.status,
+        "capabilities": server.capabilities,
+        "site": server.site,
+        "tasks_limit": server.tasks_limit,
+    }
+
+
+def _assignment_payload(db: Session, attempt: Attempt, storage: Storage) -> dict:
+    task = attempt.task
+    job = task.job
+    workload = get_workload(job.workload_type)
+    peers = (
+        db.query(Attempt)
+        .join(Task, Task.id == Attempt.task_id)
+        .filter(Task.group_id == task.group_id, Attempt.status.in_(list(ATTEMPT_ACTIVE)))
+        .order_by(Task.rank)
+        .all()
+    )
+    assignment = workload.build_assignment(
+        AssignmentContext(job=job, task=task, attempt=attempt, peers=peers, storage=storage)
+    )
+    return {
+        "attempt_id": attempt.id,
+        "job_id": job.id,
+        "task_id": task.id,
+        "workload_type": job.workload_type,
+        "rank": task.rank,
+        "group_size": task.group.size,
+        "lease_seconds": get_settings().lease_seconds,
+        # e.g. {"gpu": false} lets the agent start a CPU task without GPU access
+        "requirements": asdict(workload.requirements(workload.parse(job.params))),
+        **asdict(assignment),
+    }
+
+
+@router.post("/heartbeat")
+def heartbeat(
+    data: HeartbeatSchema,
+    server: Server = Depends(get_current_server),
+    db: Session = Depends(get_db),
+    storage: Storage = Depends(get_storage),
+):
+    settings = get_settings()
+    now = datetime.utcnow()
+    _mark_alive(server, now)
+    if data.metrics is not None:
+        server.last_metrics = data.metrics
+        emit(db, server_topic(server.id), "server.metrics", server_id=server.id, metrics=data.metrics)
+
+    running_ids = set(data.running_attempt_ids)
+    reported = {}
+    if running_ids:
+        reported = {
+            a.id: a
+            for a in db.query(Attempt).filter(Attempt.id.in_(running_ids)).with_for_update().all()
+        }
+    stop = []
+    lease_until = now + timedelta(seconds=settings.lease_seconds)
+    for attempt_id in sorted(running_ids):
+        attempt = reported.get(attempt_id)
+        if attempt is None or attempt.server_id != server.id or attempt.status not in ATTEMPT_ACTIVE:
+            stop.append(attempt_id)  # cancelled, lost, reassigned or unknown: the node must stop it
+        else:
+            attempt.lease_expires_at = lease_until
+
+    pending = (
+        db.query(Attempt)
+        .filter(Attempt.server_id == server.id, Attempt.status == AttemptStatus.ASSIGNED)
+        .order_by(Attempt.id)
+        .all()
+    )
+    assignments = []
+    for attempt in pending:
+        if attempt.id in running_ids:
+            continue
+        attempt.lease_expires_at = lease_until
+        assignments.append(_assignment_payload(db, attempt, storage))
+    db.commit()
+    return {
+        "assignments": assignments,
+        "cancel": stop,
+        "heartbeat_interval_seconds": max(1, settings.lease_seconds // 4),
+        # the owner can change it at any time (PUT /servers/{id}); agents size their slots by it
+        "tasks_limit": server.tasks_limit,
+    }
+
+
+@router.post("/attempts/{attempt_id}/events")
+def attempt_event(
+    attempt_id: int,
+    event: AttemptEventSchema,
+    server: Server = Depends(get_current_server),
+    db: Session = Depends(get_db),
+):
+    attempt = db.query(Attempt).filter(Attempt.id == attempt_id).with_for_update().first()
+    if attempt is None or attempt.server_id != server.id:
+        raise HTTPException(status_code=404, detail="Attempt not found")
+    if attempt.status not in ATTEMPT_ACTIVE:
+        return {"accepted": False, "stop": True, "status": attempt.status}
+
+    now = datetime.utcnow()
+    _mark_alive(server, now)
+    try:
+        if event.status == "RUNNING" or (event.status is None and attempt.status == AttemptStatus.ASSIGNED):
+            service.start_attempt(db, attempt, now, get_settings().lease_seconds)
+        service.report_progress(db, attempt, event.progress, event.log_lines)
+        if event.status == "SUCCEEDED":
+            service.complete_attempt(db, attempt, now)
+        elif event.status == "FAILED":
+            service.fail_attempt(db, attempt, now, event.error or "failed on node")
+    except InvalidTransition as exc:
+        db.rollback()
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    db.commit()
+    return {"accepted": True, "stop": attempt.status not in ATTEMPT_ACTIVE, "status": attempt.status}

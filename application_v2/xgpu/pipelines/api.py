@@ -1,0 +1,135 @@
+"""User-facing pipeline API: submit steps as one request, list, inspect, cancel."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any
+
+from fastapi import APIRouter, Depends, Header, Response
+from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
+
+from xgpu.auth.deps import get_current_active_user
+from xgpu.authz.guards import load_editable, load_readable
+from xgpu.authz.policy import PIPELINES, visible
+from xgpu.db import get_db
+from xgpu.idempotency import submit_once
+from xgpu.identity.models import User
+from xgpu.jobs.api import JobSchema, job_summary
+from xgpu.jobs.domain import JobStatus
+from xgpu.pagination import Page, PageParams, paginate
+from xgpu.pipelines import service
+from xgpu.pipelines.models import Pipeline
+from xgpu.storage.base import Storage
+from xgpu.storage.deps import get_storage
+
+router = APIRouter(tags=["pipelines"])
+
+
+class StepSpec(BaseModel):
+    workload_type: str
+    params: dict[str, Any] = Field(default_factory=dict)
+
+
+class PipelineCreateSchema(BaseModel):
+    name: str | None = Field(default=None, max_length=200)
+    steps: list[StepSpec] = Field(min_length=1, max_length=service.MAX_STEPS)
+    priority: int = Field(default=0, ge=-100, le=100)
+
+
+class StepSchema(StepSpec):
+    index: int
+    job: JobSchema | None  # None until the step has started
+
+
+class PipelineSchema(BaseModel):
+    id: str
+    user_id: int
+    name: str | None
+    status: str
+    current_step: int
+    priority: int
+    error: str | None
+    result: dict | None
+    created_at: datetime
+    finished_at: datetime | None
+    steps: list[StepSchema]
+
+
+def _present(pipeline: Pipeline) -> PipelineSchema:
+    steps = []
+    for index, step in enumerate(pipeline.steps):
+        job = pipeline.job_of(index)
+        steps.append(StepSchema(**step, index=index, job=job_summary(job) if job else None))
+    return PipelineSchema(
+        id=pipeline.id,
+        user_id=pipeline.user_id,
+        name=pipeline.name,
+        status=JobStatus(pipeline.status).value,
+        current_step=pipeline.current_step,
+        priority=pipeline.priority,
+        error=pipeline.error,
+        result=pipeline.result,
+        created_at=pipeline.created_at,
+        finished_at=pipeline.finished_at,
+        steps=steps,
+    )
+
+
+@router.post("/pipelines", response_model=PipelineSchema, status_code=201)
+def create_pipeline(
+    data: PipelineCreateSchema,
+    response: Response,
+    idempotency_key: str | None = Header(default=None, max_length=128),
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db),
+    storage: Storage = Depends(get_storage),
+):
+    """Run the steps one after another; each step gets the params it takes from the result of the
+    step before it (see ``chains_from`` in ``GET /workloads``). The first step starts right away."""
+    pipeline = submit_once(
+        db,
+        response,
+        idempotency_key,
+        lambda key: service.find_submitted(db, current_user, key),
+        lambda: service.create_pipeline(
+            db,
+            storage,
+            current_user,
+            [step.model_dump() for step in data.steps],
+            name=data.name,
+            priority=data.priority,
+            idempotency_key=idempotency_key,
+        ),
+    )
+    return _present(pipeline)
+
+
+@router.get("/pipelines", response_model=Page[PipelineSchema])
+def list_pipelines(
+    params: PageParams = Depends(),
+    status: JobStatus | None = None,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db),
+):
+    query = visible(db, current_user, PIPELINES)
+    if status:
+        query = query.filter(Pipeline.status == status)
+    return paginate(query, params, Pipeline.created_at.desc(), _present)
+
+
+@router.get("/pipelines/{pipeline_id}", response_model=PipelineSchema)
+def get_pipeline(
+    pipeline_id: str, current_user: User = Depends(get_current_active_user), db: Session = Depends(get_db)
+):
+    return _present(load_readable(db, current_user, PIPELINES, pipeline_id))
+
+
+@router.post("/pipelines/{pipeline_id}/cancel", response_model=PipelineSchema)
+def cancel_pipeline(
+    pipeline_id: str, current_user: User = Depends(get_current_active_user), db: Session = Depends(get_db)
+):
+    pipeline = load_editable(db, current_user, PIPELINES, pipeline_id, for_update=True)
+    service.cancel_pipeline(db, pipeline, datetime.utcnow())
+    db.commit()
+    return _present(pipeline)

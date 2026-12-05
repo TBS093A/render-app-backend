@@ -14,6 +14,7 @@ import os
 GATES = [
     ("secrets", "Secret scan (gitleaks)"),
     ("lint", "Lint"),
+    ("unit-tests", "Tests (pytest on PostgreSQL)"),
     ("tests", "Smoke test (container startup)"),
     ("semgrep", "SAST (Semgrep)"),
     ("sca-fs", "SCA dependencies (Trivy fs)"),
@@ -25,9 +26,9 @@ DELIVERY = [
     ("tag", "Release tag"),
     ("deploy", "Deploy (helm-charts bump, ArgoCD)"),
 ]
-# Rows only some repos record (the frontend has no linter yet): shown when present, never
-# counted as missing.
-OPTIONAL = {"lint"}
+# Rows only some repos record (the frontend has no linter or unit tests yet): shown when present,
+# never counted as missing.
+OPTIONAL = {"lint", "unit-tests"}
 
 mode = os.environ.get("CI_MODE", "gate")
 build_result = os.environ.get("BUILD_RESULT", "")

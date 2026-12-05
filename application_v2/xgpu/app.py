@@ -1,0 +1,146 @@
+"""Application factory: wiring of modules, adapters and background loops."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections.abc import Callable
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+
+from xgpu import workloads  # noqa: F401  (registers built-in workload types)
+from xgpu.config import Settings, get_settings
+from xgpu.db import SessionLocal, import_all_models, unit_of_work
+from xgpu.events.bus import EventBus, build_bus
+from xgpu.events.outbox import relay_outbox
+from xgpu.identity.service import cleanup_expired_tokens, setup_super_admin
+from xgpu.observability import (
+    background_errors,
+    outbox_published,
+    scheduler_assigned,
+    scheduler_lost,
+    scheduler_passes,
+)
+from xgpu.storage.base import FakeStorage, Storage, build_storage
+
+logger = logging.getLogger("xgpu")
+
+APP_DIR = Path(__file__).resolve().parent.parent
+
+
+def run_migrations() -> None:
+    from alembic import command
+    from alembic.config import Config
+
+    config = Config(str(APP_DIR / "alembic.ini"))
+    config.set_main_option("script_location", str(APP_DIR / "migrations"))
+    command.upgrade(config, "head")
+
+
+def _scheduler_pass(storage: Storage) -> None:
+    from xgpu.scheduling.reconciler import run_once
+
+    report = run_once(storage)
+    if report.ran:
+        scheduler_passes.inc()
+        scheduler_assigned.inc(report.assigned)
+        scheduler_lost.inc(report.lost)
+
+
+def _token_cleanup() -> None:
+    db = SessionLocal()
+    try:
+        cleanup_expired_tokens(db)
+    finally:
+        db.close()
+
+
+async def _loop(name: str, interval: float, fn: Callable[[], object]) -> None:
+    while True:
+        try:
+            await asyncio.to_thread(fn)
+        except Exception:
+            background_errors.labels(loop=name).inc()
+            logger.exception("Background loop %s failed", name)
+        await asyncio.sleep(interval)
+
+
+def create_app(
+    settings: Settings | None = None, bus: EventBus | None = None, storage: Storage | None = None
+) -> FastAPI:
+    settings = settings or get_settings()
+    import_all_models()
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        if settings.auto_migrate:
+            await asyncio.to_thread(run_migrations)
+        with unit_of_work() as db:
+            setup_super_admin(db)
+        if isinstance(app.state.storage, FakeStorage) and settings.storage_backend != "fake":
+            logger.warning("MINIO_URL is not set: presigned URLs are fake, agents cannot transfer files")
+        try:
+            await asyncio.to_thread(app.state.storage.ensure_bucket)
+        except Exception:
+            # Storage may come up after the backend; presigned URLs are still issued and the
+            # bucket can be created later (or by the operator).
+            logger.exception("Could not ensure the storage bucket exists")
+        tasks: list[asyncio.Task] = []
+        if settings.background_loops:
+            bus_ = app.state.bus
+            storage_ = app.state.storage
+
+            def relay() -> None:
+                outbox_published.inc(relay_outbox(bus_))
+
+            def schedule() -> None:
+                _scheduler_pass(storage_)
+
+            tasks = [
+                asyncio.create_task(_loop("scheduler", settings.scheduler_interval_seconds, schedule)),
+                asyncio.create_task(_loop("outbox", 0.5, relay)),
+                asyncio.create_task(_loop("token_cleanup", settings.token_cleanup_interval_seconds, _token_cleanup)),
+            ]
+        try:
+            yield
+        finally:
+            for task in tasks:
+                task.cancel()
+
+    app = FastAPI(title="xgpu", version="2.0.0", lifespan=lifespan)
+    app.state.settings = settings
+    app.state.bus = bus or build_bus(settings.event_bus_backend, settings.redis_url)
+    app.state.storage = storage or build_storage(settings)
+
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    from xgpu.agent.api import router as agent_router
+    from xgpu.catalog.api import router as catalog_router
+    from xgpu.compute.api import router as compute_router
+    from xgpu.groups.api import router as groups_router
+    from xgpu.identity.api import router as identity_router
+    from xgpu.jobs.api import router as jobs_router
+    from xgpu.observability import router as observability_router
+    from xgpu.pipelines.api import router as pipelines_router
+
+    for router in (
+        identity_router,
+        catalog_router,
+        compute_router,
+        groups_router,
+        jobs_router,
+        pipelines_router,
+        agent_router,
+        observability_router,
+    ):
+        app.include_router(router)
+    return app

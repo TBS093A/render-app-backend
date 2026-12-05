@@ -1,0 +1,222 @@
+"""Job lifecycle operations shared by the user API, the agent API and the scheduler.
+
+Functions here change state through the state machine (xgpu.jobs.domain.transition) and record
+events in the outbox; callers own the transaction (commit / rollback).
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+
+from sqlalchemy.orm import Session
+
+from xgpu.events.outbox import emit, job_topic
+from xgpu.identity.models import User
+from xgpu.jobs.domain import (
+    ATTEMPT_ACTIVE,
+    JOB_TERMINAL,
+    TASK_TERMINAL,
+    AttemptStatus,
+    JobStatus,
+    TaskStatus,
+    transition,
+)
+from xgpu.jobs.models import Attempt, Job, Task, TaskGroup
+from xgpu.storage.base import Storage
+from xgpu.workloads.base import get_workload
+
+LOG_TAIL_LINES = 200
+
+
+def find_submitted(db: Session, user: User, idempotency_key: str) -> Job | None:
+    return db.query(Job).filter(Job.user_id == user.id, Job.idempotency_key == idempotency_key).first()
+
+
+def submit_job(
+    db: Session,
+    storage: Storage,
+    user: User,
+    workload_type: str,
+    raw_params: dict,
+    priority: int = 0,
+    idempotency_key: str | None = None,
+    *,
+    pipeline_id: str | None = None,
+    pipeline_step: int | None = None,
+) -> Job:
+    workload = get_workload(workload_type)
+    params = workload.validate(db, user, raw_params or {})
+    groups = workload.plan(params)
+    stored = {**params.model_dump(mode="json"), **workload.resolve(db, params, storage)}
+    job = Job(
+        user_id=user.id,
+        workload_type=workload.name,
+        params=stored,
+        priority=priority,
+        status=JobStatus.PENDING,
+        idempotency_key=idempotency_key,
+        pipeline_id=pipeline_id,
+        pipeline_step=pipeline_step,
+    )
+    db.add(job)
+    db.flush()
+    index = 0
+    for group_index, group_spec in enumerate(groups):
+        group = TaskGroup(job_id=job.id, index=group_index, size=len(group_spec.tasks), status=TaskStatus.PENDING)
+        db.add(group)
+        db.flush()
+        for rank, task_spec in enumerate(group_spec.tasks):
+            db.add(Task(job_id=job.id, group_id=group.id, index=index, rank=rank, spec=task_spec.spec))
+            index += 1
+    emit(db, job_topic(job.id), "job.created", job_id=job.id, tasks=index)
+    return job
+
+
+def _finish_attempt(attempt: Attempt, status: AttemptStatus, now: datetime, error: str | None = None) -> bool:
+    changed = transition(attempt, status)
+    if changed:
+        attempt.finished_at = now
+        if error:
+            attempt.error = error
+    return changed
+
+
+def _cancel_active_attempts(db: Session, tasks: list[Task], now: datetime, exclude_id: int | None = None) -> None:
+    for task in tasks:
+        for attempt in task.attempt_list:
+            if attempt.id != exclude_id and attempt.status in ATTEMPT_ACTIVE:
+                # The agent learns about it from the next heartbeat (attempt no longer active -> stop).
+                _finish_attempt(attempt, AttemptStatus.CANCELLED, now)
+
+
+def start_attempt(db: Session, attempt: Attempt, now: datetime, lease_seconds: int) -> None:
+    from datetime import timedelta
+
+    if transition(attempt, AttemptStatus.RUNNING):
+        attempt.started_at = now
+    attempt.lease_expires_at = now + timedelta(seconds=lease_seconds)
+    task = attempt.task
+    transition(task, TaskStatus.RUNNING)
+    group = task.group
+    if group.status == TaskStatus.ASSIGNED:
+        transition(group, TaskStatus.RUNNING)
+    emit(db, job_topic(task.job_id), "task.running", task_id=task.id, attempt_id=attempt.id, server_id=attempt.server_id)
+
+
+def report_progress(db: Session, attempt: Attempt, progress: float | None, log_lines: list[str] | None) -> None:
+    task = attempt.task
+    if progress is not None:
+        progress = max(0.0, min(1.0, float(progress)))
+        attempt.progress = progress
+        task.progress = progress
+    if log_lines:
+        lines = (attempt.log_tail.splitlines() if attempt.log_tail else []) + [str(line) for line in log_lines]
+        attempt.log_tail = "\n".join(lines[-LOG_TAIL_LINES:])
+    if progress is not None or log_lines:
+        emit(
+            db,
+            job_topic(task.job_id),
+            "task.progress",
+            task_id=task.id,
+            attempt_id=attempt.id,
+            progress=task.progress,
+            log_lines=list(log_lines or [])[-50:],
+        )
+
+
+def complete_attempt(db: Session, attempt: Attempt, now: datetime) -> None:
+    _finish_attempt(attempt, AttemptStatus.SUCCEEDED, now)
+    attempt.progress = 1.0
+    task = attempt.task
+    transition(task, TaskStatus.SUCCEEDED)
+    task.progress = 1.0
+    group = task.group
+    if all(t.status == TaskStatus.SUCCEEDED for t in group.tasks):
+        transition(group, TaskStatus.SUCCEEDED)
+    emit(db, job_topic(task.job_id), "task.succeeded", task_id=task.id, attempt_id=attempt.id)
+    aggregate_job(db, task.job, now)
+
+
+def fail_attempt(
+    db: Session, attempt: Attempt, now: datetime, error: str | None, status: AttemptStatus = AttemptStatus.FAILED
+) -> None:
+    """The attempt failed or was lost: retry the task (or the whole gang) or fail it for good."""
+    if not _finish_attempt(attempt, status, now, error):
+        return
+    task = attempt.task
+    group = task.group
+    job = task.job
+    emit(db, job_topic(job.id), f"attempt.{status.value.lower()}", task_id=task.id, attempt_id=attempt.id, error=error)
+    if task.status in TASK_TERMINAL:
+        return
+
+    if task.attempts >= task.max_attempts:
+        task.error = error or f"attempt {status.value.lower()}"
+        transition(task, TaskStatus.FAILED)
+        transition(group, TaskStatus.FAILED)
+        emit(db, job_topic(job.id), "task.failed", task_id=task.id, error=task.error)
+        aggregate_job(db, job, now)
+        return
+
+    # Retry. A gang restarts as a whole: the other members are stopped and re-queued together.
+    if group.size > 1:
+        _cancel_active_attempts(db, group.tasks, now, exclude_id=attempt.id)
+        for member in group.tasks:
+            if member.status not in TASK_TERMINAL:
+                transition(member, TaskStatus.PENDING)
+                member.progress = 0.0
+        if group.status not in TASK_TERMINAL:
+            transition(group, TaskStatus.PENDING)
+        group.site = None
+    else:
+        transition(task, TaskStatus.PENDING)
+        task.progress = 0.0
+        transition(group, TaskStatus.PENDING)
+    emit(db, job_topic(job.id), "task.requeued", task_id=task.id, attempts=task.attempts)
+
+
+def cancel_job(db: Session, job: Job, now: datetime) -> None:
+    if job.status in JOB_TERMINAL:
+        return
+    job.cancel_requested = True
+    _cancel_active_attempts(db, job.tasks, now)
+    for task in job.tasks:
+        if task.status not in TASK_TERMINAL:
+            transition(task, TaskStatus.CANCELLED)
+    for group in job.groups:
+        if group.status not in TASK_TERMINAL:
+            transition(group, TaskStatus.CANCELLED)
+    transition(job, JobStatus.CANCELLED)
+    job.finished_at = now
+    emit(db, job_topic(job.id), "job.cancelled", job_id=job.id)
+
+
+def aggregate_job(db: Session, job: Job, now: datetime) -> None:
+    """Derive the job status from its tasks."""
+    if job.status in JOB_TERMINAL:
+        return
+    statuses = [task.status for task in job.tasks]
+    if any(status == TaskStatus.FAILED for status in statuses):
+        failed = next(task for task in job.tasks if task.status == TaskStatus.FAILED)
+        _cancel_active_attempts(db, job.tasks, now)
+        for task in job.tasks:
+            if task.status not in TASK_TERMINAL:
+                transition(task, TaskStatus.CANCELLED)
+        for group in job.groups:
+            if group.status not in TASK_TERMINAL:
+                transition(group, TaskStatus.CANCELLED)
+        job.error = f"task {failed.index} failed: {failed.error}"
+        transition(job, JobStatus.FAILED)
+        job.finished_at = now
+        emit(db, job_topic(job.id), "job.failed", job_id=job.id, error=job.error)
+        return
+    if statuses and all(status == TaskStatus.SUCCEEDED for status in statuses):
+        job.result = get_workload(job.workload_type).finalize(db, job)
+        transition(job, JobStatus.SUCCEEDED)
+        job.finished_at = now
+        emit(db, job_topic(job.id), "job.succeeded", job_id=job.id, result=job.result)
+        return
+    if job.status == JobStatus.PENDING and any(status != TaskStatus.PENDING for status in statuses):
+        transition(job, JobStatus.RUNNING)
+        job.started_at = job.started_at or now
+        emit(db, job_topic(job.id), "job.running", job_id=job.id)
