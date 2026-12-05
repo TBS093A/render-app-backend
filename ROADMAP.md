@@ -56,6 +56,13 @@ change (pytest on real PostgreSQL), migrations through Alembic only.
 
 ## Stage 5: more workloads on the same core
 
+- [x] `video-encode` (ffmpeg, NVENC or x264/x265 on the CPU): frames of a render → MP4 in the
+  render's `video/` folder; "Encode video" on a render in the UI, player in its details.
+  Verified end to end with the real agent (Blender render, then ffmpeg) and in the browser.
+- [x] Shared workload plumbing in `workloads/base.py` (`WORK_IN/WORK_OUT`, `upload_outputs`,
+  `frame_progress`); `resolve()` gets the storage, so inputs are frozen and checked at submission.
+- [ ] Next: a job pipeline (render → encode as one submission, saga below), then the items below.
+
 Embarrassingly parallel first:
 - Synthetic training data from Blender (randomised scenes, cameras, lights → labelled images).
 - Batch inference: embeddings for RAG, Whisper transcription, OCR, image captioning, classification.
