@@ -45,7 +45,12 @@ change (pytest on real PostgreSQL), migrations through Alembic only.
 
 ## Stage 4: frontend on the new API
 
-- Job form, live progress, node list with token registration, render gallery.
+- [x] Job form (from the workload `params_schema`), live progress over WebSocket, cancel,
+  node list with one-time token and rotation, render gallery, 3D/AI models, groups
+  (render-app-frontend `feat/api-v2`).
+- [x] `/api` proxy in nginx (container) and `gatsby develop`; verified end to end through nginx
+  against the backend image, PostgreSQL, Redis and MinIO.
+- [ ] Click-through of every view in a browser; UI tests.
 
 ## Stage 5: more workloads on the same core
 
