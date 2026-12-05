@@ -16,6 +16,7 @@ GATES = [
     ("lint", "Lint"),
     ("unit-tests", "Tests (pytest on PostgreSQL)"),
     ("tests", "Smoke test (container startup)"),
+    ("ui-e2e", "UI tests (Playwright)"),
     ("semgrep", "SAST (Semgrep)"),
     ("sca-fs", "SCA dependencies (Trivy fs)"),
     ("sca-image", "Image scan (Trivy image)"),
@@ -26,9 +27,9 @@ DELIVERY = [
     ("tag", "Release tag"),
     ("deploy", "Deploy (helm-charts bump, ArgoCD)"),
 ]
-# Rows only some repos record (the frontend has no linter or unit tests yet): shown when present,
-# never counted as missing.
-OPTIONAL = {"lint", "unit-tests"}
+# Rows only some repos record (the frontend has no linter or unit tests yet, UI tests run in the
+# frontend only): shown when present, never counted as missing.
+OPTIONAL = {"lint", "unit-tests", "ui-e2e"}
 
 mode = os.environ.get("CI_MODE", "gate")
 build_result = os.environ.get("BUILD_RESULT", "")
