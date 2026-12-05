@@ -113,7 +113,10 @@ Embarrassingly parallel first:
   model is a Hugging Face snapshot from the catalog, the results a dataset. Next: text
   classification and LLM prompts over a dataset (vLLM), faster embeddings (sentence-transformers
   pooling from the model's own config).
-- Image and video generation (Stable Diffusion, Flux).
+- [x] Image generation (`image-generation`): a diffusers pipeline of the AI catalog (Stable
+  Diffusion, SDXL, Flux) over a list of prompts, a seed per image (CPU noise, same latents on
+  every node), the images and their prompts and seeds as a dataset; verified by regenerating one
+  image per chunk. Next: video generation, image-to-image and ControlNet from a dataset of inputs.
 - Photogrammetry, NeRF, Gaussian Splatting → models straight into the 3D catalog.
 - Hyperparameter sweeps and model benchmarks.
 

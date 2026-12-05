@@ -34,8 +34,10 @@ def disagreement(first: bytes, second: bytes, tolerance: float = TOLERANCE) -> s
 MAX_FRAME_BYTES = 64 * 1024 * 1024
 
 
-def compare_stored_frames(storage, original_key: str, check_key: str) -> str | None:
+def compare_stored_frames(storage, original_key: str, check_key: str, tolerance: float = TOLERANCE) -> str | None:
     """``Workload.compare`` for an image both nodes wrote: None when they agree, else what differs.
     A missing or oversized file raises (the verdict is then inconclusive)."""
-    difference = disagreement(storage.read(original_key, MAX_FRAME_BYTES), storage.read(check_key, MAX_FRAME_BYTES))
+    difference = disagreement(
+        storage.read(original_key, MAX_FRAME_BYTES), storage.read(check_key, MAX_FRAME_BYTES), tolerance
+    )
     return f"{original_key.rsplit('/', 1)[-1]}: {difference}" if difference else None
