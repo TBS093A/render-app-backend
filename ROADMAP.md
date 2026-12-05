@@ -61,14 +61,19 @@ change (pytest on real PostgreSQL), migrations through Alembic only.
   Verified end to end with the real agent (Blender render, then ffmpeg) and in the browser.
 - [x] Shared workload plumbing in `workloads/base.py` (`WORK_IN/WORK_OUT`, `upload_outputs`,
   `frame_progress`); `resolve()` gets the storage, so inputs are frozen and checked at submission.
-- [ ] Next: a job pipeline (render → encode as one submission, saga below), then the items below.
+- [x] Pipelines (`/pipelines`): steps run one after another, each an ordinary job. The receiving
+  workload declares what it takes from the previous result (`chains_from`, e.g. `video-encode`
+  takes `render_id` from `blender-render`), so chains are checked at submission and bound when
+  the next step starts (a reconciler step, idempotent across restarts). A failed or cancelled
+  step ends the pipeline; finished steps keep their results, so nothing needs compensating.
+  UI: "Then run" in the job form, the pipeline's steps in the job details.
+- [ ] Next: the items below.
 
 Embarrassingly parallel first:
 - Synthetic training data from Blender (randomised scenes, cameras, lights → labelled images).
 - Batch inference: embeddings for RAG, Whisper transcription, OCR, image captioning, classification.
 - Image and video generation (Stable Diffusion, Flux).
 - Photogrammetry, NeRF, Gaussian Splatting → models straight into the 3D catalog.
-- Video transcoding (ffmpeg with NVENC).
 - Hyperparameter sweeps and model benchmarks.
 
 Single GPU:
@@ -76,7 +81,8 @@ Single GPU:
 - On-demand inference endpoints (node as serverless GPU).
 - GPU CI runners.
 
-Multi-step jobs use a saga (e.g. render → assemble video → upload) with compensation.
+Steps that leave something to undo when a later step fails (e.g. publishing) add compensation
+to the pipeline saga then.
 
 ## Stage 6: distributed training
 
