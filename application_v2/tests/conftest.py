@@ -73,10 +73,15 @@ def bus() -> InMemoryBus:
 
 
 @pytest.fixture
-def client(bus):
+def storage() -> FakeStorage:
+    return FakeStorage()
+
+
+@pytest.fixture
+def client(bus, storage):
     from xgpu.app import create_app
 
-    app = create_app(bus=bus, storage=FakeStorage())
+    app = create_app(bus=bus, storage=storage)
     with TestClient(app) as test_client:
         yield test_client
 
@@ -84,9 +89,10 @@ def client(bus):
 class Api:
     """Small helpers over the HTTP API, so tests read like scenarios."""
 
-    def __init__(self, client: TestClient, bus: InMemoryBus):
+    def __init__(self, client: TestClient, bus: InMemoryBus, storage: FakeStorage):
         self.client = client
         self.bus = bus
+        self.storage = storage
 
     # users -------------------------------------------------------------------------------
     def user(self, login: str, password: str = "secret-password") -> dict:
@@ -113,11 +119,14 @@ class Api:
 
     # catalog -----------------------------------------------------------------------------
     def blend_model(self, headers: dict, name: str = "scene", extension: str = "blend") -> dict:
+        """Create a model and simulate the client's upload to its presigned URL."""
         response = self.client.post(
             "/3d/models", json={"name": name, "extension": extension, "size": "12"}, headers=headers
         )
         assert response.status_code == 200, response.text
-        return response.json()
+        model = response.json()
+        self.storage.put(model["path"])
+        return model
 
     # servers / agent ---------------------------------------------------------------------
     def server(
@@ -189,5 +198,5 @@ class Api:
 
 
 @pytest.fixture
-def api(client, bus) -> Api:
-    return Api(client, bus)
+def api(client, bus, storage) -> Api:
+    return Api(client, bus, storage)

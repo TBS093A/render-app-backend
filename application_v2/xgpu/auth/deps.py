@@ -2,7 +2,9 @@
 
 One scheme for everybody: ``Authorization: Bearer <token>``.
 - user endpoints resolve the token against the ``tokens`` table (``get_current_*_user``),
-- agent endpoints (``/agent/v1/*``) resolve it against ``servers.token`` (``get_current_server``).
+- agent endpoints (``/agent/v1/*``) resolve it against ``servers.token_hash`` (``get_current_server``).
+
+Tokens are stored only as hashes (``xgpu.auth.tokens``).
 
 This replaces the path-list middleware of the previous monolith.
 """
@@ -11,6 +13,7 @@ from fastapi import Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy.orm import Session
 
+from xgpu.auth.tokens import hash_token
 from xgpu.compute.models import Server
 from xgpu.db import get_db
 from xgpu.identity.models import User
@@ -45,7 +48,7 @@ def get_current_admin_user(current_user: User = Depends(get_current_active_user)
 def verify_server_token(token: str | None, db: Session) -> Server | None:
     if not token:
         return None
-    return db.query(Server).filter(Server.token == token).first()
+    return db.query(Server).filter(Server.token_hash == hash_token(token)).first()
 
 
 def get_current_server(token: str = Depends(oauth2_scheme), db: Session = Depends(get_db)) -> Server:

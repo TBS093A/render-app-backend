@@ -38,8 +38,6 @@ class User(Base):
     is_active = Column(Boolean, default=True)
     is_banned = Column(Boolean, default=False)
     objections = Column(String, nullable=True)
-    aws_secret_key = Column(String)
-    aws_access_key = Column(String)
 
     tokens = relationship("Token", back_populates="user", cascade="all, delete-orphan")
     three_d_models = relationship("ThreeDModel", back_populates="user")
@@ -62,5 +60,5 @@ class Token(Base):
     id = Column(Integer, primary_key=True, index=True)
     user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"))
     expiration = Column(DateTime)
-    token = Column(String, unique=True, index=True)
+    token_hash = Column(String(64), unique=True, index=True, nullable=False)  # see xgpu.auth.tokens
     user = relationship("User", back_populates="tokens")

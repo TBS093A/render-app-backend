@@ -1,7 +1,20 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import JSON, Boolean, Column, DateTime, Enum, Float, ForeignKey, Index, Integer, String, Text
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    Column,
+    DateTime,
+    Enum,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import relationship
 
 from xgpu.db import Base
@@ -29,6 +42,10 @@ class Job(Base):
     updated_at = Column(DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
     started_at = Column(DateTime, nullable=True)
     finished_at = Column(DateTime, nullable=True)
+    # Client-chosen key (Idempotency-Key header): resubmitting with the same key returns this job.
+    idempotency_key = Column(String(128), nullable=True)
+
+    __table_args__ = (UniqueConstraint("user_id", "idempotency_key", name="uq_jobs_user_idempotency_key"),)
 
     groups = relationship("TaskGroup", back_populates="job", cascade="all, delete-orphan", order_by="TaskGroup.index")
     tasks = relationship("Task", back_populates="job", cascade="all, delete-orphan", order_by="Task.index")

@@ -1,85 +1,118 @@
 """Authorization rules in one place.
 
-The ``check_*`` functions are moved unchanged from the previous main.py (group permissions,
-where a member with role PRO_USER acts as a group moderator). New code should go through the
-``can_*`` helpers below instead of re-implementing owner/admin/group checks in endpoints.
+Every owned object that can be shared with groups (3D models, AI models, renders, servers, jobs)
+is described by a ``SharedResource``; ``visible``, ``can_read``, ``can_edit`` and ``can_remove``
+apply the same rules to all of them:
+
+- admins see and manage everything,
+- owners see, edit and remove their own objects,
+- public objects (``public_column``) are readable by everybody,
+- group members read objects linked to groups whose read flag allows their role
+  (``readable_group_ids``), and remove them when the group's remove flag allows it
+  (``check_object_remove_permissions``).
+
+The ``check_*`` group functions keep the semantics of the previous main.py: a member with role
+PRO_USER acts as a group moderator.
 """
 
-from sqlalchemy.orm import Session
+from __future__ import annotations
 
-from xgpu.catalog.models import ThreeDModel
+from dataclasses import dataclass
+
+from sqlalchemy import or_, select
+from sqlalchemy.orm import Query, Session
+
+from xgpu.catalog.models import AiModel, ThreeDModel, ThreeDRender
 from xgpu.compute.models import Server
-from xgpu.groups.models import Group, GroupMember, GroupServer, GroupThreeDModel
+from xgpu.groups.models import (
+    Group,
+    GroupAiModel,
+    GroupJob,
+    GroupMember,
+    GroupRender,
+    GroupServer,
+    GroupThreeDModel,
+)
 from xgpu.identity.models import User, UserRole
+from xgpu.jobs.models import Job
+
+
+@dataclass(frozen=True)
+class SharedResource:
+    """An owned model (``user_id``) shared with groups through a link table."""
+
+    name: str
+    model: type
+    link: type
+    link_column: str
+    public_column: str | None = None
+
+    @property
+    def link_fk(self):
+        return getattr(self.link, self.link_column)
+
+
+THREE_D_MODELS = SharedResource("3D model", ThreeDModel, GroupThreeDModel, "model_id")
+AI_MODELS = SharedResource("AI model", AiModel, GroupAiModel, "model_id", public_column="is_public")
+RENDERS = SharedResource("Render", ThreeDRender, GroupRender, "render_id")
+SERVERS = SharedResource("Server", Server, GroupServer, "server_id")
+JOBS = SharedResource("Job", Job, GroupJob, "job_id")
+
+
+# --- group rules (semantics of the previous monolith) -------------------------------------------
+
+
+def _group_and_member(db: Session, group_id: int, user_id: int) -> tuple[Group | None, GroupMember | None]:
+    group = db.get(Group, group_id)
+    if not group:
+        return None, None
+    member = db.query(GroupMember).filter(GroupMember.group_id == group_id, GroupMember.user_id == user_id).first()
+    return group, member
 
 
 def check_group_permissions(db: Session, group_id: int, user_id: int, required_role: UserRole | None = None) -> bool:
-    group = db.query(Group).filter(Group.id == group_id).first()
+    group, member = _group_and_member(db, group_id, user_id)
     if not group:
         return False
     if group.admin_id == user_id:
         return True
-    member = db.query(GroupMember).filter(GroupMember.group_id == group_id, GroupMember.user_id == user_id).first()
     if not member:
         return False
-    if required_role:
-        return member.role == required_role
-    return True
+    return member.role == required_role if required_role else True
 
 
 def check_object_permissions(
     db: Session, group_id: int, user_id: int, object_user_id: int, is_write: bool = False
 ) -> bool:
-    group = db.query(Group).filter(Group.id == group_id).first()
+    group, member = _group_and_member(db, group_id, user_id)
     if not group:
         return False
     if group.admin_id == user_id:
         return True
-    member = db.query(GroupMember).filter(GroupMember.group_id == group_id, GroupMember.user_id == user_id).first()
     if not member:
         return False
-    if object_user_id == user_id:
+    if object_user_id == user_id or not is_write:
         return True
-    if is_write:
-        if member.role == UserRole.USER:
-            return group.user_write_allowed
-        elif member.role == UserRole.PRO_USER:
-            return group.moderator_write_allowed
+    if member.role == UserRole.USER:
+        return bool(group.user_write_allowed)
+    if member.role == UserRole.PRO_USER:
+        return bool(group.moderator_write_allowed)
     return True
 
 
 def check_object_remove_permissions(db: Session, group_id: int, user_id: int, object_user_id: int) -> bool:
-    group = db.query(Group).filter(Group.id == group_id).first()
+    group, member = _group_and_member(db, group_id, user_id)
     if not group:
         return False
-    if group.admin_id == user_id:
+    if group.admin_id == user_id or object_user_id == user_id:
         return True
-    if object_user_id == user_id:
-        return True
-    member = db.query(GroupMember).filter(GroupMember.group_id == group_id, GroupMember.user_id == user_id).first()
     if not member:
         return False
     if member.role == UserRole.USER:
-        return group.user_remove_allowed
-    elif member.role == UserRole.PRO_USER:
-        return group.moderator_remove_allowed
+        return bool(group.user_remove_allowed)
+    if member.role == UserRole.PRO_USER:
+        return bool(group.moderator_remove_allowed)
     return False
-
-
-def check_group_read_permissions(db: Session, user_id: int, user_role: UserRole) -> bool:
-    """Whether the user may read objects shared through any of their groups."""
-    if user_role in (UserRole.ADMIN, UserRole.SUPER_ADMIN):
-        return True
-    for group_member in db.query(GroupMember).filter(GroupMember.user_id == user_id).all():
-        group = group_member.group
-        if group_member.role == UserRole.USER and group.user_read_allowed:
-            return True
-        elif group_member.role == UserRole.PRO_USER and group.moderator_read_allowed:
-            return True
-    return False
-
-
-# --- helpers used by jobs / scheduling ---------------------------------------------------------
 
 
 def readable_group_ids(db: Session, user_id: int) -> set[int]:
@@ -88,27 +121,53 @@ def readable_group_ids(db: Session, user_id: int) -> set[int]:
     ids = {row[0] for row in db.query(Group.id).filter(Group.admin_id == user_id).all()}
     for member in db.query(GroupMember).filter(GroupMember.user_id == user_id).all():
         group = member.group
-        if member.role == UserRole.USER and group.user_read_allowed:
-            ids.add(group.id)
-        elif member.role == UserRole.PRO_USER and group.moderator_read_allowed:
-            ids.add(group.id)
-        elif member.role not in (UserRole.USER, UserRole.PRO_USER):
+        if member.role == UserRole.USER:
+            allowed = group.user_read_allowed
+        elif member.role == UserRole.PRO_USER:
+            allowed = group.moderator_read_allowed
+        else:
+            allowed = True
+        if allowed:
             ids.add(group.id)
     return ids
 
 
-def can_read_three_d_model(db: Session, user: User, model: ThreeDModel) -> bool:
-    if user.is_admin or model.user_id == user.id:
-        return True
+# --- shared resources ---------------------------------------------------------------------------
+
+
+def visible(db: Session, user: User, resource: SharedResource) -> Query:
+    """Query of every object of ``resource`` the user may read."""
+    query = db.query(resource.model)
+    if user.is_admin:
+        return query
+    conditions = [resource.model.user_id == user.id]
+    if resource.public_column:
+        conditions.append(getattr(resource.model, resource.public_column).is_(True))
     group_ids = readable_group_ids(db, user.id)
-    if not group_ids:
-        return False
-    shared = (
-        db.query(GroupThreeDModel)
-        .filter(GroupThreeDModel.model_id == model.id, GroupThreeDModel.group_id.in_(group_ids))
-        .first()
-    )
-    return shared is not None
+    if group_ids:
+        shared_ids = select(resource.link_fk).where(resource.link.group_id.in_(group_ids))
+        conditions.append(resource.model.id.in_(shared_ids))
+    return query.filter(or_(*conditions))
+
+
+def can_read(db: Session, user: User, obj, resource: SharedResource) -> bool:
+    if user.is_admin or obj.user_id == user.id:
+        return True
+    return visible(db, user, resource).filter(resource.model.id == obj.id).first() is not None
+
+
+def can_edit(user: User, obj) -> bool:
+    return user.is_admin or obj.user_id == user.id
+
+
+def can_remove(db: Session, user: User, obj, resource: SharedResource) -> bool:
+    if can_edit(user, obj):
+        return True
+    links = db.query(resource.link).filter(resource.link_fk == obj.id).all()
+    return any(check_object_remove_permissions(db, link.group_id, user.id, obj.user_id) for link in links)
+
+
+# --- scheduling ---------------------------------------------------------------------------------
 
 
 def usable_server_ids_via_groups(db: Session, user_id: int) -> set[int]:

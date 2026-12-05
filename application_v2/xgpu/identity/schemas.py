@@ -27,8 +27,6 @@ class UserAdminUpdateSchema(BaseModel):
     is_active: bool | None = None
     is_banned: bool | None = None
     objections: str | None = None
-    aws_secret_key: str | None = None
-    aws_access_key: str | None = None
     avatar: str | None = None
 
 
@@ -57,8 +55,5 @@ class UserAdminResponseSchema(BaseModel):
     is_active: bool
     is_banned: bool
     objections: str | None
-    aws_secret_key: str | None
-    aws_access_key: str | None
-    password: str
 
     model_config = {"from_attributes": True}

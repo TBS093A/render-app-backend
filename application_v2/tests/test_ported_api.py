@@ -42,13 +42,15 @@ def test_three_d_model_crud_and_ownership(api):
     alice = api.user("alice")
     bob = api.user("bob")
     model = api.blend_model(alice, name="robot")
-    assert model["path"] == f"{model['user_id']}/3d_models/robot/1.0.blend"
+    # storage keys depend on the id, not the name, so renames never move files
+    assert model["path"] == f"{model['user_id']}/3d_models/{model['id']}/1.0.blend"
 
     assert api.client.get(f"/3d/models/{model['id']}", headers=bob).status_code == 403
     assert api.client.get("/3d/models", headers=bob).json()["total_count"] == 0
 
-    updated = api.client.put(f"/3d/models/{model['id']}", json={"version": "2.0"}, headers=alice).json()
-    assert updated["path"].endswith("/robot/2.0.blend")
+    renamed = api.client.put(f"/3d/models/{model['id']}", json={"name": "robot-v2"}, headers=alice).json()
+    assert renamed["name"] == "robot-v2" and renamed["path"] == model["path"]
+    assert api.client.put(f"/3d/models/{model['id']}", json={"name": "x"}, headers=bob).status_code == 403
     assert api.client.delete(f"/3d/models/{model['id']}", headers=bob).status_code == 403
     assert api.client.delete(f"/3d/models/{model['id']}", headers=alice).status_code == 200
 
@@ -60,21 +62,21 @@ def test_renders_are_readable_by_users(api):
     assert response.status_code == 200 and response.json()["total_count"] == 0
 
 
-def test_server_token_is_only_shown_to_owner(api):
+def test_group_shared_server_is_visible_to_members(api):
     alice = api.user("alice")
     bob = api.user("bob")
     created = api.client.post(
         "/servers", json={"name": "gpu", "type": "RENDER", "description": "d", "is_shared": True}, headers=alice
     ).json()
-    assert created["token"]
+    assert api.client.get(f"/servers/{created['id']}", headers=bob).status_code == 403
     group = api.client.post("/groups", json={"name": "team", "description": "d"}, headers=alice).json()
     assert api.add_member(alice, group["id"], bob).status_code == 200
     assert api.client.post(f"/groups/{group['id']}/servers/{created['id']}", headers=alice).status_code == 200
 
-    seen_by_bob = api.client.get(f"/servers/{created['id']}", headers=bob)
-    assert seen_by_bob.status_code == 200
-    assert seen_by_bob.json()["token"] is None
-    assert api.client.get(f"/servers/{created['id']}", headers=alice).json()["token"] == created["token"]
+    assert api.client.get(f"/servers/{created['id']}", headers=bob).status_code == 200
+    assert api.client.get("/servers", headers=bob).json()["total_count"] == 1
+    # members may read, but only the owner changes the server
+    assert api.client.put(f"/servers/{created['id']}", json={"name": "x"}, headers=bob).status_code == 403
 
 
 def test_group_visible_to_its_admin_and_members(api):

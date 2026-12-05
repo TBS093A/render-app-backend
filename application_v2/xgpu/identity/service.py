@@ -7,6 +7,7 @@ from datetime import datetime, timedelta
 from jose import jwt
 from sqlalchemy.orm import Session
 
+from xgpu.auth.tokens import hash_token
 from xgpu.config import get_settings
 from xgpu.identity.models import Token, User, UserRole, get_password_hash
 
@@ -23,20 +24,24 @@ def create_user_token(user: User, db: Session) -> str:
         "role": user.role.value if user.role else None,
         "exp": expiration,
         # unique per login: two logins within the same second would otherwise produce the same
-        # token and violate the unique index on tokens.token
+        # token and violate the unique index on tokens.token_hash
         "jti": secrets.token_hex(8),
     }
     token_str = jwt.encode(token_data, settings.secret_key, algorithm=settings.secret_key_algorithm)
-    db.add(Token(user_id=user.id, expiration=expiration, token=token_str))
+    db.add(Token(user_id=user.id, expiration=expiration, token_hash=hash_token(token_str)))
     db.commit()
     return token_str
 
 
+def revoke_token(token: str, db: Session) -> None:
+    db.query(Token).filter(Token.token_hash == hash_token(token)).delete()
+
+
 def verify_token(token: str | None, db: Session) -> User | None:
-    """A token is valid when it is stored in the tokens table and not expired."""
+    """A token is valid when its hash is stored in the tokens table and it has not expired."""
     if not token:
         return None
-    db_token = db.query(Token).filter(Token.token == token).first()
+    db_token = db.query(Token).filter(Token.token_hash == hash_token(token)).first()
     if not db_token:
         return None
     if db_token.expiration < datetime.utcnow():
@@ -80,8 +85,6 @@ def setup_super_admin(db: Session) -> None:
                     role=UserRole.SUPER_ADMIN,
                     is_active=True,
                     is_banned=False,
-                    aws_access_key="",
-                    aws_secret_key="",
                 )
             )
         db.commit()

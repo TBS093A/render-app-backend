@@ -1,0 +1,34 @@
+"""One pagination contract for every list endpoint: ``?page=&limit=`` -> ``Page[T]``."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Generic, TypeVar
+
+from fastapi import Query
+from pydantic import BaseModel
+from sqlalchemy.orm import Query as SqlQuery
+
+T = TypeVar("T")
+
+MAX_LIMIT = 100
+
+
+class Page(BaseModel, Generic[T]):
+    page: int
+    limit: int
+    total_count: int
+    items: list[T]
+
+
+@dataclass
+class PageParams:
+    page: int = Query(1, gt=0)
+    limit: int = Query(10, gt=0, le=MAX_LIMIT)
+
+
+def paginate(query: SqlQuery, params: PageParams, order_by, present: Callable = lambda item: item) -> dict:
+    total = query.count()
+    items = query.order_by(order_by).offset((params.page - 1) * params.limit).limit(params.limit).all()
+    return {"page": params.page, "limit": params.limit, "total_count": total, "items": [present(i) for i in items]}

@@ -32,10 +32,7 @@ class ServerResponseSchema(BaseModel):
     type: ServerType
     worker_type: WorkerType | None
     description: str
-    shared: bool | None = False
     status: ServerStatus
-    # Only returned to the owner and admins: the token is the agent's credential.
-    token: str | None = None
     is_shared: bool
     tasks_limit: int
     site: str
@@ -46,8 +43,7 @@ class ServerResponseSchema(BaseModel):
     model_config = {"from_attributes": True}
 
 
-class ServerListResponseSchema(BaseModel):
-    page: int
-    limit: int
-    total_count: int
-    items: list[ServerResponseSchema]
+class ServerWithTokenSchema(ServerResponseSchema):
+    """Returned only when a token is issued (creation, rotation): the one time it is visible."""
+
+    token: str

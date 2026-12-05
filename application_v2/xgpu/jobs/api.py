@@ -5,16 +5,18 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from xgpu.auth.deps import get_current_active_user
-from xgpu.authz.policy import readable_group_ids
+from xgpu.authz.guards import load_editable, load_readable
+from xgpu.authz.policy import JOBS, can_read, visible
 from xgpu.db import SessionLocal, get_db
 from xgpu.events.outbox import job_topic
-from xgpu.groups.models import GroupJob
 from xgpu.identity.models import User
+from xgpu.pagination import Page, PageParams, paginate
 from xgpu.identity.service import verify_token
 from xgpu.jobs import service
 from xgpu.jobs.domain import JOB_TERMINAL, JobStatus
@@ -77,13 +79,6 @@ class JobDetailSchema(JobSchema):
     tasks: list[TaskSchema]
 
 
-class JobListSchema(BaseModel):
-    page: int
-    limit: int
-    total_count: int
-    items: list[JobSchema]
-
-
 def _public_params(params: dict) -> dict:
     return {k: v for k, v in (params or {}).items() if not k.startswith("_")}
 
@@ -111,26 +106,6 @@ def _detail(job: Job) -> JobDetailSchema:
     return JobDetailSchema(**_job_payload(job), tasks=[TaskSchema.model_validate(t) for t in job.tasks])
 
 
-def _can_read(db: Session, user: User, job: Job) -> bool:
-    if user.is_admin or job.user_id == user.id:
-        return True
-    group_ids = readable_group_ids(db, user.id)
-    if not group_ids:
-        return False
-    return (
-        db.query(GroupJob).filter(GroupJob.job_id == job.id, GroupJob.group_id.in_(group_ids)).first() is not None
-    )
-
-
-def _get_readable(db: Session, user: User, job_id: str) -> Job:
-    job = db.query(Job).filter(Job.id == job_id).first()
-    if not job:
-        raise HTTPException(status_code=404, detail="Job not found")
-    if not _can_read(db, user, job):
-        raise HTTPException(status_code=403, detail="Not enough permissions")
-    return job
-
-
 @router.get("/workloads")
 def list_workloads(current_user: User = Depends(get_current_active_user)):
     return [
@@ -140,47 +115,57 @@ def list_workloads(current_user: User = Depends(get_current_active_user)):
 
 
 @router.post("/jobs", response_model=JobDetailSchema, status_code=201)
-def create_job(data: JobCreateSchema, current_user: User = Depends(get_current_active_user), db: Session = Depends(get_db)):
+def create_job(
+    data: JobCreateSchema,
+    response: Response,
+    idempotency_key: str | None = Header(default=None, max_length=128),
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db),
+):
+    """Submit a job. With an ``Idempotency-Key`` header a retried request (e.g. after a dropped
+    connection) returns the job created by the first one, with status 200 instead of 201."""
+    if idempotency_key and (existing := service.find_submitted(db, current_user, idempotency_key)):
+        response.status_code = 200
+        return _detail(existing)
     try:
-        job = service.submit_job(db, current_user, data.workload_type, data.params, data.priority)
+        job = service.submit_job(db, current_user, data.workload_type, data.params, data.priority, idempotency_key)
+        db.commit()
     except WorkloadError as exc:
         db.rollback()
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
-    db.commit()
+    except IntegrityError:
+        # A concurrent request with the same key committed first.
+        db.rollback()
+        existing = service.find_submitted(db, current_user, idempotency_key) if idempotency_key else None
+        if existing is None:
+            raise
+        response.status_code = 200
+        return _detail(existing)
     db.refresh(job)
     return _detail(job)
 
 
-@router.get("/jobs", response_model=JobListSchema)
+@router.get("/jobs", response_model=Page[JobSchema])
 def list_jobs(
-    page: int = Query(1, gt=0),
-    limit: int = Query(10, gt=0, le=100),
+    params: PageParams = Depends(),
     status: JobStatus | None = None,
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
-    query = db.query(Job)
-    if not current_user.is_admin:
-        query = query.filter(Job.user_id == current_user.id)
+    query = visible(db, current_user, JOBS)
     if status:
         query = query.filter(Job.status == status)
-    total = query.count()
-    jobs = query.order_by(Job.created_at.desc()).offset((page - 1) * limit).limit(limit).all()
-    return JobListSchema(page=page, limit=limit, total_count=total, items=[JobSchema(**_job_payload(j)) for j in jobs])
+    return paginate(query, params, Job.created_at.desc(), lambda job: JobSchema(**_job_payload(job)))
 
 
 @router.get("/jobs/{job_id}", response_model=JobDetailSchema)
 def get_job(job_id: str, current_user: User = Depends(get_current_active_user), db: Session = Depends(get_db)):
-    return _detail(_get_readable(db, current_user, job_id))
+    return _detail(load_readable(db, current_user, JOBS, job_id))
 
 
 @router.post("/jobs/{job_id}/cancel", response_model=JobDetailSchema)
 def cancel_job(job_id: str, current_user: User = Depends(get_current_active_user), db: Session = Depends(get_db)):
-    job = db.query(Job).filter(Job.id == job_id).with_for_update().first()
-    if not job:
-        raise HTTPException(status_code=404, detail="Job not found")
-    if not (current_user.is_admin or job.user_id == current_user.id):
-        raise HTTPException(status_code=403, detail="Not enough permissions")
+    job = load_editable(db, current_user, JOBS, job_id, for_update=True)
     service.cancel_job(db, job, datetime.utcnow())
     db.commit()
     return _detail(job)
@@ -199,7 +184,7 @@ async def job_events(websocket: WebSocket, job_id: str, token: str = Query(...))
         if not job:
             await websocket.close(code=4404, reason="Job not found")
             return
-        if not _can_read(db, user, job):
+        if not can_read(db, user, job, JOBS):
             await websocket.close(code=4403, reason="Not enough permissions")
             return
         # Subscribe before taking the snapshot, so nothing published in between is lost.

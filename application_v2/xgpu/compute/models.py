@@ -1,9 +1,9 @@
 import enum
-import secrets
 
 from sqlalchemy import JSON, Boolean, Column, DateTime, Enum, ForeignKey, Integer, String
 from sqlalchemy.orm import relationship
 
+from xgpu.auth.tokens import hash_token, new_secret
 from xgpu.db import Base
 
 
@@ -22,12 +22,12 @@ class WorkerType(str, enum.Enum):
     SLAVE = "SLAVE"
 
 
-def generate_server_token() -> str:
-    return secrets.token_urlsafe(32)
-
-
 class Server(Base):
-    """A compute node registered by a user; its agent authenticates with ``token``."""
+    """A compute node registered by a user.
+
+    Its agent authenticates with a bearer token that is shown once (on creation or rotation) and
+    stored only as a hash.
+    """
 
     __tablename__ = "servers"
     id = Column(Integer, primary_key=True, index=True)
@@ -39,9 +39,8 @@ class Server(Base):
     type = Column(Enum(ServerType))
     worker_type = Column(Enum(WorkerType), nullable=True)
     description = Column(String)
-    shared = Column(Boolean, default=False)
     status = Column(Enum(ServerStatus), default=ServerStatus.OFFLINE)
-    token = Column(String, unique=True)
+    token_hash = Column(String(64), unique=True, index=True, nullable=False)
     is_shared = Column(Boolean, default=False)
     tasks_limit = Column(Integer, default=1)
 
@@ -53,6 +52,12 @@ class Server(Base):
     last_metrics = Column(JSON, nullable=True)
 
     user = relationship("User", back_populates="servers")
+
+    def issue_token(self) -> str:
+        """Replace the agent credential; returns the new token, which is not stored anywhere."""
+        token = new_secret()
+        self.token_hash = hash_token(token)
+        return token
 
     @property
     def max_gpu_memory_mb(self) -> int:

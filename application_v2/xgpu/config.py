@@ -49,9 +49,8 @@ class Settings:
     super_admin_password: str | None = field(default_factory=lambda: os.getenv("XGPU_SUPER_ADMIN_PASSWORD"))
     super_admin_email: str | None = field(default_factory=lambda: os.getenv("XGPU_SUPER_ADMIN_EMAIL"))
 
-    aws_admin_access_key: str | None = field(default_factory=lambda: os.getenv("AWS_ADMIN_ACCESS_KEY"))
-    aws_admin_secret_key: str | None = field(default_factory=lambda: os.getenv("AWS_ADMIN_SECRET_KEY"))
-
+    # Object storage: MinIO or any S3-compatible endpoint. The keys stay on the server and are
+    # only used to sign URLs; clients never receive them.
     minio_url: str | None = field(default_factory=lambda: os.getenv("MINIO_URL"))
     minio_admin_access_key: str | None = field(default_factory=lambda: os.getenv("MINIO_ADMIN_ACCESS_KEY"))
     minio_admin_secret_key: str | None = field(default_factory=lambda: os.getenv("MINIO_ADMIN_SECRET_KEY"))

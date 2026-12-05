@@ -12,8 +12,8 @@ import enum
 
 from pydantic import BaseModel, Field, model_validator
 
-from xgpu.authz.policy import can_read_three_d_model
-from xgpu.catalog.models import StorageType, ThreeDModel, ThreeDRender
+from xgpu.authz.policy import THREE_D_MODELS, can_read
+from xgpu.catalog.models import ThreeDModel, ThreeDRender
 from xgpu.config import get_settings
 from xgpu.workloads.base import (
     Assignment,
@@ -87,12 +87,10 @@ class BlenderRender(Workload):
         model = db.query(ThreeDModel).filter(ThreeDModel.id == params.model_id).first()
         if not model:
             raise WorkloadError("3D model not found", status_code=404)
-        if not can_read_three_d_model(db, user, model):
+        if not can_read(db, user, model, THREE_D_MODELS):
             raise WorkloadError("Not enough permissions for this 3D model", status_code=403)
         if (model.extension or "").lower().lstrip(".") != "blend":
             raise WorkloadError("blender-render needs a .blend model")
-        if model.storage_type != StorageType.MINIO:
-            raise WorkloadError("blender-render currently reads models from MinIO only")
         return params
 
     def resolve(self, db, params: BlenderRenderParams) -> dict:
@@ -163,7 +161,6 @@ class BlenderRender(Workload):
             model_id=params.model_id,
             job_id=job.id,
             name=params.name or f"{model.name if model else 'render'}-{job.id[:8]}",
-            storage_type=StorageType.MINIO,
             path=self.output_prefix(job),
         )
         db.add(render)

@@ -27,12 +27,30 @@ from xgpu.workloads.base import get_workload
 LOG_TAIL_LINES = 200
 
 
-def submit_job(db: Session, user: User, workload_type: str, raw_params: dict, priority: int = 0) -> Job:
+def find_submitted(db: Session, user: User, idempotency_key: str) -> Job | None:
+    return db.query(Job).filter(Job.user_id == user.id, Job.idempotency_key == idempotency_key).first()
+
+
+def submit_job(
+    db: Session,
+    user: User,
+    workload_type: str,
+    raw_params: dict,
+    priority: int = 0,
+    idempotency_key: str | None = None,
+) -> Job:
     workload = get_workload(workload_type)
     params = workload.validate(db, user, raw_params or {})
     groups = workload.plan(params)
     stored = {**params.model_dump(mode="json"), **workload.resolve(db, params)}
-    job = Job(user_id=user.id, workload_type=workload.name, params=stored, priority=priority, status=JobStatus.PENDING)
+    job = Job(
+        user_id=user.id,
+        workload_type=workload.name,
+        params=stored,
+        priority=priority,
+        status=JobStatus.PENDING,
+        idempotency_key=idempotency_key,
+    )
     db.add(job)
     db.flush()
     index = 0

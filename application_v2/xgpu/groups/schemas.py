@@ -100,12 +100,3 @@ class GroupResponseSchema(BaseModel):
     jobs: list[GroupJobResponseSchema]
 
     model_config = _ORM
-
-
-class GroupListResponseSchema(BaseModel):
-    page: int
-    limit: int
-    total_count: int
-    items: list[GroupResponseSchema]
-
-    model_config = _ORM

@@ -13,7 +13,7 @@ from dataclasses import asdict
 from datetime import datetime, timedelta
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -25,6 +25,8 @@ from xgpu.events.outbox import emit, server_topic
 from xgpu.jobs import service
 from xgpu.jobs.domain import ATTEMPT_ACTIVE, AttemptStatus, InvalidTransition
 from xgpu.jobs.models import Attempt, Task
+from xgpu.storage.base import Storage
+from xgpu.storage.deps import get_storage
 from xgpu.workloads.base import AssignmentContext, get_workload
 
 router = APIRouter(prefix="/agent/v1", tags=["agent"])
@@ -79,7 +81,7 @@ def update_self(
     return {"server_id": server.id, "status": server.status, "capabilities": server.capabilities, "site": server.site}
 
 
-def _assignment_payload(db: Session, attempt: Attempt, request: Request) -> dict:
+def _assignment_payload(db: Session, attempt: Attempt, storage: Storage) -> dict:
     task = attempt.task
     job = task.job
     workload = get_workload(job.workload_type)
@@ -91,7 +93,7 @@ def _assignment_payload(db: Session, attempt: Attempt, request: Request) -> dict
         .all()
     )
     assignment = workload.build_assignment(
-        AssignmentContext(job=job, task=task, attempt=attempt, peers=peers, storage=request.app.state.storage)
+        AssignmentContext(job=job, task=task, attempt=attempt, peers=peers, storage=storage)
     )
     return {
         "attempt_id": attempt.id,
@@ -108,9 +110,9 @@ def _assignment_payload(db: Session, attempt: Attempt, request: Request) -> dict
 @router.post("/heartbeat")
 def heartbeat(
     data: HeartbeatSchema,
-    request: Request,
     server: Server = Depends(get_current_server),
     db: Session = Depends(get_db),
+    storage: Storage = Depends(get_storage),
 ):
     settings = get_settings()
     now = datetime.utcnow()
@@ -146,7 +148,7 @@ def heartbeat(
         if attempt.id in running_ids:
             continue
         attempt.lease_expires_at = lease_until
-        assignments.append(_assignment_payload(db, attempt, request))
+        assignments.append(_assignment_payload(db, attempt, storage))
     db.commit()
     return {"assignments": assignments, "cancel": stop, "heartbeat_interval_seconds": max(1, settings.lease_seconds // 4)}
 

@@ -21,7 +21,7 @@ from xgpu.identity.schemas import (
     UserUpdateProfileSchema,
     UserUpdateSchema,
 )
-from xgpu.identity.service import compress_image, create_user_token
+from xgpu.identity.service import compress_image, create_user_token, revoke_token
 
 router = APIRouter(tags=["identity"])
 
@@ -52,7 +52,7 @@ def logout(
     if all_devices:
         db.query(Token).filter(Token.user_id == current_user.id).delete()
     else:
-        db.query(Token).filter(Token.token == token).delete()
+        revoke_token(token, db)
     db.commit()
     return {"message": "Successfully logged out"}
 
@@ -70,9 +70,6 @@ def register(user_data: UserRegisterSchema, db: Session = Depends(get_db)):
         role=UserRole.USER,
         is_active=True,
         is_banned=False,
-        # TODO: create_aws_credentials()/create_minio_credentials() were never wired in (carried over).
-        aws_access_key="",
-        aws_secret_key="",
     )
     db.add(db_user)
     db.commit()
