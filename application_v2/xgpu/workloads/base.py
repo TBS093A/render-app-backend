@@ -64,6 +64,9 @@ class Assignment:
     inputs: list[dict[str, str]] = field(default_factory=list)  # [{"url": ..., "path": ...}]
     outputs: dict[str, Any] = field(default_factory=dict)  # {"local_dir", "prefix", "upload": {...}}
     progress: dict[str, Any] | None = None  # how the agent turns log lines into 0..1
+    # None: the sandbox without network. {"mode": "site", "ports": [...]}: the host network, so the
+    # ranks of a gang reach each other (and the master listens on the ports) over the site overlay.
+    network: dict[str, Any] | None = None
 
 
 def upload_outputs(storage: Storage, prefix: str, local_dir: str = WORK_OUT) -> dict[str, Any]:
@@ -74,6 +77,11 @@ def upload_outputs(storage: Storage, prefix: str, local_dir: str = WORK_OUT) -> 
 def check_prefix(job: Job, task: Task) -> str:
     """Output prefix of a check task: apart from the job's results, removed after the verdict."""
     return f"{job.user_id}/checks/{job.id}/{task.id}/"
+
+
+def permille_progress() -> dict[str, Any]:
+    """``Assignment.progress`` for scripts that print ``Progress:<0..1000>`` (training steps)."""
+    return frame_progress(r"Progress:(\d+)", 0, 1000)
 
 
 def frame_progress(pattern: str, frame_start: int, frame_end: int) -> dict[str, Any]:

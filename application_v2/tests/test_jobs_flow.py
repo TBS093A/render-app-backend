@@ -237,13 +237,13 @@ def gang():
 
 def test_gang_waits_for_enough_nodes_on_one_site_and_restarts_together(api, gang):
     alice = api.user("alice")
-    n1 = api.server(alice, name="n1", site="lab", capabilities=("test-gang",))
-    n2 = api.server(alice, name="n2", site="office", capabilities=("test-gang",))
+    n1 = api.server(alice, name="n1", site="lab", capabilities=("test-gang",), address="10.0.0.1")
+    n2 = api.server(alice, name="n2", site="office", capabilities=("test-gang",), address="10.0.1.2")
     response = api.client.post("/jobs", json={"workload_type": "test-gang", "params": {"size": 2}}, headers=alice)
     job = response.json()
 
     assert api.schedule().assigned == 0  # two nodes, but on different sites
-    n3 = api.server(alice, name="n3", site="lab", capabilities=("test-gang",))
+    n3 = api.server(alice, name="n3", site="lab", capabilities=("test-gang",), address="10.0.0.3")
     assert api.schedule().assigned == 2
 
     a1 = api.heartbeat(n1)["assignments"]

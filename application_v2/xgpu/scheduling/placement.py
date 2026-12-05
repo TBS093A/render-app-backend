@@ -23,6 +23,7 @@ class Candidate:
     gpu_memory_mb: int
     in_user_groups: bool = False
     reputation: float = 0.5  # share of passed result checks (xgpu.verification)
+    address: str | None = None  # reachable by the other nodes of its site (needed by gangs)
 
 
 @dataclass(frozen=True)
@@ -80,14 +81,16 @@ def place_group(
 ) -> list[Candidate] | None:
     """Pick ``size`` distinct servers, or None when the whole group cannot start now.
 
-    For size > 1 (gangs, e.g. multi-node DDP) all servers must share one site, because the
-    processes need direct, low-latency connectivity to each other.
+    For size > 1 (gangs, e.g. multi-node DDP) all servers must share one site and announce an
+    ``address`` the others reach them at, because the processes need direct, low-latency
+    connectivity to each other.
     """
     pool = [c for c in candidates if eligible(c, user_id=user_id, workload=workload, req=req, limits=limits)]
     pool.sort(key=lambda c: (-score(c, user_id=user_id), c.server_id))
     if size <= 1:
         return pool[:1] or None
 
+    pool = [c for c in pool if c.address]
     by_site: dict[str, list[Candidate]] = defaultdict(list)
     for candidate in pool:
         by_site[candidate.site].append(candidate)

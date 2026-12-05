@@ -116,4 +116,4 @@ def test_metrics_and_openapi(api):
     assert "xgpu_scheduler_passes_total" in api.client.get("/metrics").text
     assert api.client.get("/openapi.json").status_code == 200
     workloads = api.client.get("/workloads", headers=api.user("alice")).json()
-    assert [w["name"] for w in workloads] == ["blender-render", "blender-synthetic", "video-encode", "batch-inference", "image-generation", "lora-finetune"]
+    assert [w["name"] for w in workloads] == ["blender-render", "blender-synthetic", "video-encode", "batch-inference", "image-generation", "lora-finetune", "pytorch-ddp"]

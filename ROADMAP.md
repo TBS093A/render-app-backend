@@ -134,9 +134,13 @@ to the pipeline saga then.
 
 ## Stage 6: distributed training
 
-- Overlay network (WireGuard/headscale) between nodes of one site, needed by NCCL.
-- `pytorch-ddp` workload: master election, `MASTER_ADDR`/port/`world_size` to all ranks,
-  torchrun, mandatory checkpoints in storage, elastic continuation after a lost node.
+- Overlay network (WireGuard/headscale) between nodes of one site, needed by NCCL: set up by the
+  operator; the agent announces the node's overlay IP (`XGPU_ADDRESS`).
+- [x] `pytorch-ddp` workload: rank 0 is the master (its announced site `address`), torchrun with
+  `--nnodes/--node_rank/--master_addr/--master_port` on every rank, the host network for
+  multi-node gangs, checkpoints uploaded while training and handed to the restarted gang,
+  `metrics.json` as the result. Next: elastic world size (torchrun `--max-restarts` within an
+  attempt), NCCL interface selection per site.
 - Then FSDP and scientific simulations (GROMACS, CFD, Monte Carlo).
 - WAN training with low-communication methods (DiLoCo-style) as research.
 

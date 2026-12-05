@@ -4,7 +4,8 @@ import json
 
 import pytest
 
-from xgpu.workloads.lora_finetune import LoraFinetune, stored_metrics
+from xgpu.workloads.lora_finetune import LoraFinetune
+from xgpu.workloads.outputs import stored_metrics
 
 BASE_MODEL = ("config.json", "model.safetensors", "tokenizer.json")
 TEXTS = {"a.txt": b"one example", "b.jsonl": b'{"text": "two"}\n{"prompt": "q", "completion": "a"}\n', "c.png": b""}

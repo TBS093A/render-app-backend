@@ -80,6 +80,19 @@ Code lives in `application_v2/` (`xgpu` package); the plan is in `ROADMAP.md`.
     by `batch-inference`) and `metrics.json`. The job result has `metrics.eval_loss` and
     `metrics.train_loss`, so a sweep can pick the best hyperparameters.
   - Not verified by a re-run: training is as costly to repeat as to run, and not bit-exact.
+- **`pytorch-ddp`:** multi-node PyTorch training (DDP, FSDP: anything `torchrun` starts) as a
+  gang of `nodes` tasks that start together on one site.
+  - The training code is a sealed dataset (a folder with `entrypoint`, default `train.py`), the
+    data optionally another one; both keep their file names in `/work/in/code` and `/work/in/data`.
+  - Every node runs `torchrun --nnodes --node_rank --nproc_per_node --master_addr --master_port`.
+    `master_addr` is the `address` rank 0's agent announced (its site overlay IP, e.g. WireGuard);
+    nodes without one never join a gang. A multi-node gang runs on the host network instead of the
+    sandbox without network; one node keeps the sandbox.
+  - Checkpoints: the script writes `XGPU_CHECKPOINT_DIR`, which rank 0's agent uploads while
+    training runs. A lost node restarts the whole gang, and the new attempts get the uploaded
+    checkpoints in `XGPU_RESUME_DIR`.
+  - Output: rank 0's `/work/out` as a sealed dataset; its `metrics.json` is the job result
+    (`metrics.*`, a sweep objective). Not verified by a re-run.
   - The pipeline's own safety checker, if the snapshot has one, stays on.
 
 Every job's files: `GET /jobs/{id}/outputs[?folder=labels/]` returns a page of names with download

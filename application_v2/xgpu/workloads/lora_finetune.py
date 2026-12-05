@@ -19,25 +19,26 @@ the result is not reproducible across GPUs bit for bit, and a re-run costs as mu
 
 from __future__ import annotations
 
-import json
-import logging
-import math
 from pathlib import Path
 
 from pydantic import Field
 
 from xgpu.catalog.models import AiModel, Dataset
 from xgpu.workloads.ai import AiModelParams, AiModelWorkload
-from xgpu.workloads.base import WORK_IN, WORK_OUT, GroupSpec, TaskSpec, WorkloadError, frame_progress, register
+from xgpu.workloads.base import (
+    WORK_IN,
+    WORK_OUT,
+    GroupSpec,
+    TaskSpec,
+    WorkloadError,
+    permille_progress,
+    register,
+)
 from xgpu.workloads.inputs import dataset_files, dataset_inputs, readable_dataset
-
-logger = logging.getLogger(__name__)
+from xgpu.workloads.outputs import METRICS_FILE, stored_metrics
 
 ITEMS_DIR = f"{WORK_IN}/items"
 TRAINING_FILES = frozenset({"txt", "md", "jsonl", "json"})
-METRICS_FILE = "metrics.json"
-MAX_METRICS_BYTES = 64 * 1024
-
 
 class LoraFinetuneParams(AiModelParams):
     dataset_id: int = Field(description="Sealed dataset of training texts (.txt, .md, .jsonl, .json)")
@@ -56,7 +57,6 @@ class LoraFinetuneParams(AiModelParams):
     )
     load_in_4bit: bool = Field(default=False, description="QLoRA: the base model quantised to 4 bits (CUDA only)")
     merge: bool = Field(default=False, description="Save the base model with the adapter merged in")
-
 
 class LoraFinetune(AiModelWorkload):
     name = "lora-finetune"
@@ -115,7 +115,7 @@ class LoraFinetune(AiModelWorkload):
         return dataset_inputs(ctx.storage, ctx.job.params["_inputs"], range(start, end + 1), ITEMS_DIR)
 
     def progress(self, start: int, end: int) -> dict:
-        return frame_progress(r"Progress:(\d+)", 0, 1000)  # per mille of the training steps
+        return permille_progress()
 
     def check_spec(self, params, spec: dict, rng) -> dict | None:
         return None
@@ -133,23 +133,6 @@ class LoraFinetune(AiModelWorkload):
             "merged": params.merge,
             "metrics": stored_metrics(storage, prefix + METRICS_FILE),
         }
-
-
-def stored_metrics(storage, key: str) -> dict[str, float]:
-    """The numbers of the metrics.json the script wrote (written by the node: untrusted, may be
-    missing); {} when it cannot be read."""
-    try:
-        metrics = json.loads(storage.read(key, MAX_METRICS_BYTES))
-    except Exception:  # missing, too large or not JSON: the job still produced its model
-        logger.warning("Could not read the training metrics %s", key, exc_info=True)
-        return {}
-    if not isinstance(metrics, dict):
-        return {}
-    return {
-        str(name): value
-        for name, value in metrics.items()
-        if isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value)
-    }
 
 
 register(LoraFinetune())

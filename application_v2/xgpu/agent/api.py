@@ -1,6 +1,6 @@
 """Agent protocol (v1): nodes pull work with heartbeats, so they work behind NAT without inbound ports.
 
-    PUT  /agent/v1/self                     resources, capabilities, site, labels
+    PUT  /agent/v1/self                     resources, capabilities, site, labels, address
     POST /agent/v1/heartbeat                renews leases; returns new assignments and attempts to stop
     POST /agent/v1/attempts/{id}/events     status / progress / log lines of one attempt
 
@@ -39,6 +39,8 @@ class AgentSelfSchema(BaseModel):
     capabilities: list[str] = Field(default_factory=list)
     site: str | None = None
     labels: dict[str, str] | None = None
+    # how the other nodes of the site reach this one (an overlay IP or host name); gangs need it
+    address: str | None = Field(default=None, max_length=255, pattern=r"^[A-Za-z0-9][A-Za-z0-9.:-]*$")
 
 
 class HeartbeatSchema(BaseModel):
@@ -73,6 +75,8 @@ def update_self(
     server.capabilities = sorted(set(data.capabilities))
     if data.site:
         server.site = data.site
+    if data.address is not None:
+        server.address = data.address
     if data.labels is not None:
         server.labels = data.labels
     _mark_alive(server, datetime.utcnow())

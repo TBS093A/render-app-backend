@@ -27,12 +27,19 @@ from xgpu.compute.models import Server, ServerStatus
 from xgpu.config import get_settings
 from xgpu.events.outbox import emit, job_topic, server_topic
 from xgpu.jobs import service
-from xgpu.jobs.domain import ATTEMPT_ACTIVE, JOB_TERMINAL, AttemptStatus, JobStatus, TaskStatus, transition
+from xgpu.jobs.domain import (
+    ATTEMPT_ACTIVE,
+    JOB_TERMINAL,
+    AttemptStatus,
+    JobStatus,
+    TaskStatus,
+    transition,
+)
 from xgpu.jobs.models import Attempt, Job, Task, TaskGroup
 from xgpu.pipelines.service import advance_pipelines
-from xgpu.sweeps.service import advance_sweeps
 from xgpu.scheduling.placement import Candidate, place_group
 from xgpu.storage.base import Storage
+from xgpu.sweeps.service import advance_sweeps
 from xgpu.verification.limits import group_limits
 from xgpu.verification.service import judge_checks
 from xgpu.workloads.base import WorkloadError, get_workload
@@ -69,7 +76,8 @@ def expire_leases(db: Session, storage: Storage, now: datetime) -> int:
         .all()
     )
     for attempt in expired:
-        service.fail_attempt(db, storage, attempt, now, "lease expired (no heartbeat from the node)", AttemptStatus.LOST)
+        error = "lease expired (no heartbeat from the node)"
+        service.fail_attempt(db, storage, attempt, now, error, AttemptStatus.LOST)
     return len(expired)
 
 
@@ -121,6 +129,7 @@ def _candidates(db: Session, now: datetime, timeout_seconds: int) -> dict[int, t
                 active=active,
                 gpu_memory_mb=server.max_gpu_memory_mb,
                 reputation=server.reputation,
+                address=server.address,
             ),
         )
     return result
