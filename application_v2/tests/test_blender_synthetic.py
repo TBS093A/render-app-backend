@@ -67,6 +67,7 @@ def test_command_runs_the_script_with_its_arguments():
         "object_yaw_max": 0.0,
         "material_variation": 0.0,
         "random_background": False,
+        "backgrounds": {},
         "camera_distance": [1.1, 2.5],
         "camera_elevation": [5.0, 60.0],
         "focal_length": [35.0, 50.0],
@@ -139,7 +140,9 @@ def test_dataset_job_through_the_api(api, storage):
 
     done = api.job(alice, job["id"])
     assert done["status"] == "SUCCEEDED"
-    assert done["result"] == {"path": prefix, "images": 3, "label_files": 2, "seed": 0}
+    assert done["result"] == {
+        "path": prefix, "dataset_id": done["result"]["dataset_id"], "images": 3, "label_files": 2, "seed": 0
+    }
 
     # the files, as the node would have uploaded them, through GET /jobs/{id}/outputs
     for name in ("images/img_000000.png", "images/img_000001.png", "images/img_000002.png",

@@ -61,6 +61,14 @@ class GroupAiModelResponseSchema(BaseModel):
     model_config = _ORM
 
 
+class GroupDatasetResponseSchema(BaseModel):
+    id: int
+    group_id: int
+    dataset_id: int
+
+    model_config = _ORM
+
+
 class GroupServerResponseSchema(BaseModel):
     id: int
     group_id: int
@@ -97,6 +105,7 @@ class GroupResponseSchema(BaseModel):
     ai_models: list[GroupAiModelResponseSchema]
     servers: list[GroupServerResponseSchema]
     renders: list[GroupRenderResponseSchema]
+    datasets: list[GroupDatasetResponseSchema]
     jobs: list[GroupJobResponseSchema]
 
     model_config = _ORM

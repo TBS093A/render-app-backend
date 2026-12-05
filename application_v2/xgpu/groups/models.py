@@ -22,6 +22,7 @@ class Group(Base):
     members = relationship("GroupMember", back_populates="group", cascade="all, delete-orphan")
     three_d_models = relationship("GroupThreeDModel", back_populates="group", cascade="all, delete-orphan")
     ai_models = relationship("GroupAiModel", back_populates="group", cascade="all, delete-orphan")
+    datasets = relationship("GroupDataset", back_populates="group", cascade="all, delete-orphan")
     servers = relationship("GroupServer", back_populates="group", cascade="all, delete-orphan")
     renders = relationship("GroupRender", back_populates="group", cascade="all, delete-orphan")
     jobs = relationship("GroupJob", back_populates="group", cascade="all, delete-orphan")
@@ -52,6 +53,14 @@ class GroupAiModel(Base):
     group_id = Column(Integer, ForeignKey("groups.id", ondelete="CASCADE"))
     model_id = Column(Integer, ForeignKey("ai_models.id", ondelete="CASCADE"))
     group = relationship("Group", back_populates="ai_models")
+
+
+class GroupDataset(Base):
+    __tablename__ = "group_datasets"
+    id = Column(Integer, primary_key=True, index=True)
+    group_id = Column(Integer, ForeignKey("groups.id", ondelete="CASCADE"))
+    dataset_id = Column(Integer, ForeignKey("datasets.id", ondelete="CASCADE"))
+    group = relationship("Group", back_populates="datasets")
 
 
 class GroupServer(Base):

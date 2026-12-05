@@ -43,6 +43,7 @@ class User(Base):
     three_d_models = relationship("ThreeDModel", back_populates="user")
     ai_models = relationship("AiModel", back_populates="user")
     renders = relationship("ThreeDRender", back_populates="user")
+    datasets = relationship("Dataset", back_populates="user")
     servers = relationship("Server", back_populates="user")
     owned_groups = relationship("Group", back_populates="admin", foreign_keys="Group.admin_id")
     group_memberships = relationship("GroupMember", back_populates="user", cascade="all, delete-orphan")

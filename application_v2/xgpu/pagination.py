@@ -28,6 +28,12 @@ class PageParams:
     limit: int = Query(10, gt=0, le=MAX_LIMIT)
 
 
+def page_of(items: list, params: PageParams, present: Callable = lambda item: item) -> dict:
+    """``Page`` of an in-memory list (e.g. storage keys)."""
+    chunk = items[(params.page - 1) * params.limit : params.page * params.limit]
+    return {"page": params.page, "limit": params.limit, "total_count": len(items), "items": [present(i) for i in chunk]}
+
+
 def paginate(query: SqlQuery, params: PageParams, order_by, present: Callable = lambda item: item) -> dict:
     total = query.count()
     items = query.order_by(order_by).offset((params.page - 1) * params.limit).limit(params.limit).all()

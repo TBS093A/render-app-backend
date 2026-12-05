@@ -1,3 +1,5 @@
+from datetime import datetime
+
 from pydantic import BaseModel, Field
 
 _ORM = {"protected_namespaces": (), "from_attributes": True}
@@ -90,5 +92,37 @@ class ThreeDRenderResponseSchema(BaseModel):
     name: str
     path: str
     files: list[StoredFile] | None = None
+
+    model_config = _ORM
+
+
+# --- datasets -----------------------------------------------------------------------------------
+
+
+class DatasetCreateSchema(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    description: str | None = Field(default=None, max_length=2_000)
+    is_public: bool = False
+
+
+class DatasetUpdateSchema(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    description: str | None = Field(default=None, max_length=2_000)
+    is_public: bool | None = None
+
+
+class DatasetResponseSchema(BaseModel):
+    id: int
+    user_id: int
+    name: str
+    description: str | None = None
+    path: str
+    is_public: bool
+    sealed_at: datetime | None = None
+    file_count: int
+    size_bytes: int | None = None  # None: not measured (written by a job)
+    job_id: str | None = None
+    created_at: datetime
+    upload: UploadPolicy | None = None  # only for the owner while the dataset is open
 
     model_config = _ORM

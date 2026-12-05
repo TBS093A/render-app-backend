@@ -6,10 +6,14 @@ object never has to move files:
 - 3D model: ``{user_id}/3d_models/{id}/{version}.{extension}`` (one file per row; a new version
   is a new row),
 - AI model: ``{user_id}/ai_models/{id}/`` (a directory: weights, config, tokenizer...),
-- render: ``{user_id}/renders/{job_id}/`` (frames written by a blender-render job).
+- render: ``{user_id}/renders/{job_id}/`` (frames written by a blender-render job),
+- dataset: ``{user_id}/datasets/{id}/`` when uploaded, ``{user_id}/datasets/{job_id}/`` when a job
+  produced it (a directory of any files: images, HDRIs, audio, text...).
 """
 
-from sqlalchemy import Boolean, Column, ForeignKey, Integer, String
+from datetime import datetime, timezone
+
+from sqlalchemy import BigInteger, Boolean, Column, DateTime, ForeignKey, Integer, String
 from sqlalchemy.orm import relationship
 
 from xgpu.db import Base
@@ -68,3 +72,44 @@ class ThreeDRender(Base):
     @property
     def storage_prefix(self) -> str:
         return self.path
+
+
+class Dataset(Base):
+    """A directory of files used as job input (and produced by jobs such as blender-synthetic).
+
+    Files are uploaded while the dataset is open; sealing counts them and makes the dataset
+    immutable (no more upload policies), and only sealed datasets can be job inputs - every
+    attempt of a job, check tasks included, then sees the same files.
+    """
+
+    __tablename__ = "datasets"
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), index=True)
+    name = Column(String, index=True)
+    description = Column(String, nullable=True)
+    path = Column(String)
+    is_public = Column(Boolean, default=False, nullable=False)
+    # set by sealing; a dataset written by a job is sealed when the job finishes
+    sealed_at = Column(DateTime(timezone=True), nullable=True)
+    file_count = Column(Integer, default=0, nullable=False)
+    size_bytes = Column(BigInteger, nullable=True)  # None: not measured (written by a job)
+    job_id = Column(String(36), ForeignKey("jobs.id", ondelete="SET NULL"), nullable=True, index=True)
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
+    user = relationship("User", back_populates="datasets")
+
+    @property
+    def storage_prefix(self) -> str:
+        return self.path
+
+    @property
+    def sealed(self) -> bool:
+        return self.sealed_at is not None
+
+    def assign_path(self) -> None:
+        self.path = f"{self.user_id}/datasets/{self.id}/"
+
+    def seal(self, file_count: int, size_bytes: int | None = None) -> None:
+        """Freeze the dataset with the files now under its prefix."""
+        self.file_count = file_count
+        self.size_bytes = size_bytes
+        self.sealed_at = datetime.now(timezone.utc)

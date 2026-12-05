@@ -1,8 +1,8 @@
 """Authorization rules in one place.
 
-Every owned object that can be shared with groups (3D models, AI models, renders, servers, jobs)
-is described by a ``SharedResource``; ``visible``, ``can_read``, ``can_edit`` and ``can_remove``
-apply the same rules to all of them:
+Every owned object that can be shared with groups (3D models, AI models, renders, datasets,
+servers, jobs) is described by a ``SharedResource``; ``visible``, ``can_read``, ``can_edit`` and
+``can_remove`` apply the same rules to all of them:
 
 - admins see and manage everything,
 - owners see, edit and remove their own objects,
@@ -22,11 +22,12 @@ from dataclasses import dataclass
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Query, Session
 
-from xgpu.catalog.models import AiModel, ThreeDModel, ThreeDRender
+from xgpu.catalog.models import AiModel, Dataset, ThreeDModel, ThreeDRender
 from xgpu.compute.models import Server
 from xgpu.groups.models import (
     Group,
     GroupAiModel,
+    GroupDataset,
     GroupJob,
     GroupMember,
     GroupRender,
@@ -56,6 +57,7 @@ class SharedResource:
 THREE_D_MODELS = SharedResource("3D model", ThreeDModel, GroupThreeDModel, "model_id")
 AI_MODELS = SharedResource("AI model", AiModel, GroupAiModel, "model_id", public_column="is_public")
 RENDERS = SharedResource("Render", ThreeDRender, GroupRender, "render_id")
+DATASETS = SharedResource("Dataset", Dataset, GroupDataset, "dataset_id", public_column="is_public")
 SERVERS = SharedResource("Server", Server, GroupServer, "server_id")
 JOBS = SharedResource("Job", Job, GroupJob, "job_id")
 PIPELINES = SharedResource("Pipeline", Pipeline)  # owner (and admins) only

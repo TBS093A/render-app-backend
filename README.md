@@ -37,6 +37,9 @@ Code lives in `application_v2/` (`xgpu` package); the plan is in `ROADMAP.md`.
       only change brightness.
     - `random_background`: the world becomes a random colour (`background_strength_min/max`); it
       replaces the scene's world, HDRI included.
+    - `background_dataset_id`: a sealed dataset of HDRIs (`.hdr`, `.exr`). Each image gets one of
+      them, at a random rotation and strength. The backend picks the file per image, so a task
+      downloads only the HDRIs of its own images.
     What was drawn is recorded per image in `xgpu` (`object_yaw`, `material_tint`, `background`).
   - The category is the object's `category` property, else its name without `.001`.
   - `collection` limits labelling and framing to one collection. Each image also records the
@@ -45,6 +48,23 @@ Code lives in `application_v2/` (`xgpu` package); the plan is in `ROADMAP.md`.
 
 Every job's files: `GET /jobs/{id}/outputs[?folder=labels/]` returns a page of names with download
 links ("Files" in the job details).
+
+### Datasets
+
+A dataset is a folder of files used as job input: HDRIs, images, audio, text.
+- **Create and upload:** `POST /datasets` creates an open dataset. While it is open, its owner gets
+  an `upload` policy (a presigned form POST for any file under the dataset's prefix).
+- **Seal:** `POST /datasets/{id}/seal` counts the files and makes the dataset immutable. Only
+  sealed datasets can be job inputs, so every attempt and check task of a job sees the same files.
+- **Read:** `GET /datasets/{id}/files[?folder=]` lists the files with download links.
+- **Share:** datasets are shared like AI models, with `is_public` or
+  `POST /groups/{id}/datasets/{dataset_id}`.
+- **Job results:** a `blender-synthetic` job leaves its output as a sealed dataset of its owner
+  (`result.dataset_id`).
+
+Workloads read datasets through `xgpu/workloads/inputs.py`. At submission the dataset's file keys
+are frozen in the job (at most 10,000). Each task downloads only the files it needs, under names
+made from their position, never from the user's file names.
 
 ### Result verification
 
