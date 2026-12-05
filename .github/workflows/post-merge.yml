@@ -1,5 +1,11 @@
-# POST-MERGE: the merged develop commit goes through the full PRE-MERGE gate again (the merge
-# result is not the PR head). release.yml starts automatically when this run is green.
+# POST-MERGE = release qualification of the merged develop commit:
+#
+#   gate:    the full PRE-MERGE gate again (the merge result is not the PR head); keeps the image
+#   ui-e2e:  the UI tests of render-app-frontend (its reusable ui-e2e.yml) against THIS backend
+#            image and the latest frontend release - an API change that breaks the UI stops here,
+#            before a release, instead of surfacing in the next frontend PR
+#
+# release.yml starts automatically when this run is green and publishes the same image.
 name: post-merge
 
 on:
@@ -10,6 +16,19 @@ permissions:
   contents: read
   pull-requests: write
 
+concurrency:
+  group: post-merge
+  cancel-in-progress: false
+
 jobs:
   gate:
     uses: ./.github/workflows/pre-merge.yml
+    with:
+      keep_image: true
+
+  ui-e2e:
+    needs: [gate]
+    uses: TBS093A/render-app-frontend/.github/workflows/ui-e2e.yml@develop
+    with:
+      backend_image: render-app-backend:${{ github.sha }}
+      backend_image_artifact: backend-image

@@ -85,6 +85,20 @@ Reputation is `(passed + 1) / (passed + failed + 2)`. Settings:
 
 Checkers need at least 0.5. OpenEXR renders are not checked yet.
 
+## CI
+
+The work is split into loops by what each one catches. UI tests run only where they pay off.
+
+| Loop | When | What |
+|---|---|---|
+| `pre-merge` | every PR to develop (once per push), or by hand | secret scan, ruff, pytest, Semgrep, Trivy fs, image build + smoke test + Trivy image |
+| `post-merge` | every merge to develop | the same gate on the merged commit, then the frontend's UI tests (`render-app-frontend` `ui-e2e.yml`) against this backend image and the latest frontend release |
+| `release` | post-merge green | semver tag, master fast-forward, pushes **the image post-merge tested** (no rebuild), helm chart bump |
+
+The frontend runs its own UI tests on PRs only with the `e2e` label, and always after a merge,
+before its release. So an API change that breaks the UI stops the backend release, instead of
+showing up in the next frontend PR.
+
 ## Structure
 
 ```bash
