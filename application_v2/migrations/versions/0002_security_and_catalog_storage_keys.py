@@ -28,8 +28,10 @@ CATALOG_TABLES = ("three_d_models", "ai_models", "three_d_renders")
 
 def _hash_tokens(table: str, unique_constraint: str | None, old_index: str | None) -> None:
     op.add_column(table, sa.Column("token_hash", sa.String(length=64), nullable=True))
-    op.execute(f"UPDATE {table} SET token_hash = encode(sha256(convert_to(token, 'UTF8')), 'hex')")
-    op.execute(f"DELETE FROM {table} WHERE token_hash IS NULL")
+    rows = sa.table(table, sa.column("token"), sa.column("token_hash"))
+    digest = sa.func.encode(sa.func.sha256(sa.func.convert_to(rows.c.token, "UTF8")), "hex")
+    op.execute(rows.update().values(token_hash=digest))
+    op.execute(rows.delete().where(rows.c.token_hash.is_(None)))
     op.alter_column(table, "token_hash", nullable=False)
     if unique_constraint:
         op.drop_constraint(unique_constraint, table, type_="unique")
@@ -71,7 +73,7 @@ def downgrade() -> None:
     STORAGE_TYPE.create(op.get_bind(), checkfirst=True)
     for table in CATALOG_TABLES:
         op.add_column(table, sa.Column("storage_type", STORAGE_TYPE, nullable=True))
-        op.execute(f"UPDATE {table} SET storage_type = 'MINIO'")
+        op.execute(sa.table(table, sa.column("storage_type")).update().values(storage_type="MINIO"))
     op.add_column("users", sa.Column("aws_access_key", sa.VARCHAR(), nullable=True))
     op.add_column("users", sa.Column("aws_secret_key", sa.VARCHAR(), nullable=True))
 

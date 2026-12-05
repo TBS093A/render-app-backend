@@ -6,6 +6,7 @@ Create Date: 2026-12-05 11:08:55.782368
 """
 from alembic import op
 import sqlalchemy as sa
+from sqlalchemy.dialects import postgresql
 
 
 revision = '0001'
@@ -325,4 +326,4 @@ def downgrade() -> None:
         "attempt_status", "task_status", "task_group_status", "job_status", "serverstatus",
         "servertype", "workertype", "storagetype", "userrole",
     ):
-        op.execute(f"DROP TYPE IF EXISTS {enum_name}")
+        postgresql.ENUM(name=enum_name).drop(op.get_bind(), checkfirst=True)
