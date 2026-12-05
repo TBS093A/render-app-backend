@@ -16,11 +16,18 @@ hidden by others are cut, fully hidden ones get no annotation) and their pixel `
 it, boxes come from the object's evaluated mesh vertices projected into the image (occlusion not
 taken into account); that box is recorded in both cases as ``xgpu.projected_bbox``.
 
+Domain randomisation, each off by default and drawn after the camera and sun (so enabling one
+does not change the cameras): ``object_yaw_max`` turns each labelled object around the vertical
+axis through its origin, ``material_variation`` tints each object's materials (hue, saturation,
+value in front of every Principled BSDF Base Color, on per-object copies), ``random_background``
+replaces the world with a random colour and strength.
+
 Each image also carries ``xgpu``: camera pose (camera-to-world, Blender convention: -Z forward),
-pinhole intrinsics and the sun. Depth is the distance along the camera axis in scene units
+pinhole intrinsics, the sun and whatever was randomised. Depth is the distance along the camera axis in scene units
 (background: 1e10).
 """
 
+import colorsys
 import json
 import math
 import os
@@ -29,7 +36,7 @@ import random
 import bpy
 import numpy
 from bpy_extras.object_utils import world_to_camera_view
-from mathutils import Vector
+from mathutils import Matrix, Vector
 
 args = ARGS  # noqa: F821 - defined by the backend in front of this script
 scene = bpy.context.scene
@@ -55,9 +62,16 @@ if not objects:
 categories = sorted({category(o) for o in objects})
 category_ids = {name: number for number, name in enumerate(categories, start=1)}
 
-corners = [o.matrix_world @ Vector(corner) for o in objects for corner in o.bound_box]
-center = sum(corners, Vector()) / len(corners)
-radius = max((corner - center).length for corner in corners) or 1.0
+corners = [(o, o.matrix_world @ Vector(corner)) for o in objects for corner in o.bound_box]
+center = sum((corner for _, corner in corners), Vector()) / len(corners)
+YAW = math.radians(args.get("object_yaw_max") or 0.0)
+if YAW:
+    # an object turning around its origin keeps each corner within this distance of the center
+    origins = {o.name: o.matrix_world.translation for o in objects}
+    reach = [(origins[o.name] - center).length + (corner - origins[o.name]).length for o, corner in corners]
+else:
+    reach = [(corner - center).length for _, corner in corners]
+radius = max(reach) or 1.0
 
 target = bpy.data.objects.new("xgpu_target", None)
 target.location = center
@@ -103,6 +117,81 @@ if SEGMENTATION:
     passes_out.format.exr_codec = "ZIP"
     tree.links.new(combine.outputs["Image"], passes_out.inputs[0])
     passes_slot = passes_out.file_slots[0]
+
+
+poses = {o.name: o.matrix_world.copy() for o in objects}  # as modelled; yaw is applied on top
+
+VARIATION = float(args.get("material_variation") or 0.0)
+tints = {}  # object name -> Hue/Saturation/Value nodes in front of its Base Colors
+if VARIATION:
+    # Every labelled object gets its own copies of its materials (linked to the object, so
+    # objects sharing a mesh or a material are tinted independently), with a Hue/Saturation/Value
+    # node in front of each Principled BSDF's Base Color.
+    for obj in objects:
+        if not obj.material_slots:
+            obj.data.materials.append(None)
+        tints[obj.name] = nodes = []
+        for slot in obj.material_slots:
+            original = slot.material
+            material = original.copy() if original else bpy.data.materials.new(f"xgpu_{obj.name}")
+            if not material.use_nodes:
+                material.use_nodes = True
+                bsdf = next((n for n in material.node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None)
+                if bsdf is not None and original is not None:
+                    bsdf.inputs["Base Color"].default_value = original.diffuse_color
+            slot.link = "OBJECT"
+            slot.material = material
+            tree = material.node_tree
+            for bsdf in [n for n in tree.nodes if n.type == "BSDF_PRINCIPLED"]:
+                base = bsdf.inputs["Base Color"]
+                hsv = tree.nodes.new("ShaderNodeHueSaturation")
+                if base.is_linked:
+                    tree.links.new(base.links[0].from_socket, hsv.inputs["Color"])
+                else:
+                    hsv.inputs["Color"].default_value = base.default_value
+                tree.links.new(hsv.outputs["Color"], base)
+                nodes.append(hsv)
+
+background = None
+if args.get("random_background"):
+    world = scene.world.copy() if scene.world else bpy.data.worlds.new("xgpu_world")
+    scene.world = world
+    world.use_nodes = True
+    tree = world.node_tree
+    output = next((n for n in tree.nodes if n.type == "OUTPUT_WORLD"), None) or tree.nodes.new("ShaderNodeOutputWorld")
+    background = tree.nodes.new("ShaderNodeBackground")
+    tree.links.new(background.outputs["Background"], output.inputs["Surface"])  # replaces any HDRI
+
+
+def randomise(rng):
+    """Object yaw, material tints and background for one image (each only when enabled)."""
+    drawn = {}
+    if YAW:
+        drawn["object_yaw"] = {}
+        for obj in objects:
+            yaw = rng.uniform(-YAW, YAW)
+            pivot = poses[obj.name].translation
+            obj.matrix_world = (
+                Matrix.Translation(pivot) @ Matrix.Rotation(yaw, 4, "Z") @ Matrix.Translation(-pivot) @ poses[obj.name]
+            )
+            drawn["object_yaw"][obj.name] = math.degrees(yaw)
+    if tints:
+        drawn["material_tint"] = {}
+        for obj in objects:
+            hue = 0.5 + rng.uniform(-VARIATION, VARIATION) / 2
+            saturation = max(0.0, rng.uniform(1 - VARIATION, 1 + VARIATION))
+            value = max(0.0, rng.uniform(1 - VARIATION / 2, 1 + VARIATION / 2))
+            for node in tints[obj.name]:
+                node.inputs["Hue"].default_value = hue
+                node.inputs["Saturation"].default_value = saturation
+                node.inputs["Value"].default_value = value
+            drawn["material_tint"][obj.name] = {"hue": hue, "saturation": saturation, "value": value}
+    if background is not None:
+        color = colorsys.hsv_to_rgb(rng.random(), rng.uniform(0.0, 0.6), rng.uniform(0.05, 1.0))
+        background.inputs["Color"].default_value = (*color, 1.0)
+        background.inputs["Strength"].default_value = rng.uniform(*args["background_strength"])
+        drawn["background"] = {"color": list(color), "strength": background.inputs["Strength"].default_value}
+    return drawn
 
 
 def object_ids(path):
@@ -156,6 +245,7 @@ def place(rng):
     )
     sun.rotation_euler = (math.radians(rng.uniform(0.0, 60.0)), 0.0, rng.uniform(0.0, 2 * math.pi))
     sun.data.energy = rng.uniform(*args["sun_strength"])
+    randomised = randomise(rng)  # drawn after the camera and sun: datasets without it stay the same
     bpy.context.view_layer.update()
     focal_px = camera.data.lens * max(width, height) / camera.data.sensor_width  # sensor fit AUTO
     return {
@@ -163,6 +253,7 @@ def place(rng):
         "intrinsics": [[focal_px, 0.0, width / 2], [0.0, focal_px, height / 2], [0.0, 0.0, 1.0]],
         "lens_mm": camera.data.lens,
         "sun": {"rotation_euler": list(sun.rotation_euler), "strength": sun.data.energy},
+        **randomised,
     }
 
 

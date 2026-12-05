@@ -50,6 +50,7 @@ RANGES = {
     "camera_elevation": ("camera_elevation_min", "camera_elevation_max"),
     "focal_length": ("focal_length_min", "focal_length_max"),
     "sun_strength": ("sun_strength_min", "sun_strength_max"),
+    "background_strength": ("background_strength_min", "background_strength_max"),
 }
 
 
@@ -74,6 +75,16 @@ class BlenderSyntheticParams(BlenderSceneParams):
         default=True,
         description="Masks (COCO RLE), boxes of the visible part and depth (Cycles only)",
     )
+    # domain randomisation (off by default: the scene as modelled)
+    object_yaw_max: float = Field(
+        default=0.0, ge=0, le=180, description="Degrees each labelled object turns around its vertical axis (±)"
+    )
+    material_variation: float = Field(
+        default=0.0, ge=0, le=1, description="0: materials as modelled, 1: any hue, saturation and brightness shifts"
+    )
+    random_background: bool = Field(default=False, description="A random world colour behind the objects")
+    background_strength_min: float = Field(default=0.2, ge=0, le=100)
+    background_strength_max: float = Field(default=1.5, ge=0, le=100)
 
     @model_validator(mode="after")
     def _ranges(self):
@@ -98,7 +109,8 @@ class BlenderSynthetic(BlenderWorkload):
     params_model = BlenderSyntheticParams
     description = (
         "Synthetic training data: renders of a .blend scene from random cameras and lighting, "
-        "with COCO labels (bounding boxes, camera pose)."
+        "with COCO labels (masks, boxes, depth, camera pose); optionally random object poses, "
+        "materials and backgrounds."
     )
 
     def plan(self, params: BlenderSyntheticParams) -> list[GroupSpec]:
@@ -120,6 +132,9 @@ class BlenderSynthetic(BlenderWorkload):
             "seed": params.seed,
             "collection": params.collection,
             "segmentation": params.segmentation,
+            "object_yaw_max": params.object_yaw_max,
+            "material_variation": params.material_variation,
+            "random_background": params.random_background,
             **ranges,
         }
 
