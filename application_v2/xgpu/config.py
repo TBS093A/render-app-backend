@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 
 
-def _bool(name: str, default: bool) -> bool:
+def _bool(name: str, default: bool | None) -> bool | None:
     value = os.getenv(name)
     if value is None or value == "":
         return default
@@ -55,6 +55,11 @@ class Settings:
     minio_admin_access_key: str | None = field(default_factory=lambda: os.getenv("MINIO_ADMIN_ACCESS_KEY"))
     minio_admin_secret_key: str | None = field(default_factory=lambda: os.getenv("MINIO_ADMIN_SECRET_KEY"))
     minio_secure: bool = field(default_factory=lambda: _bool("MINIO_SECURE", True))
+    # Address in presigned URLs, when browsers and nodes reach storage differently than the
+    # backend does (docker-compose: backend -> minio:9000, browser -> localhost:9000).
+    minio_public_url: str | None = field(default_factory=lambda: os.getenv("MINIO_PUBLIC_URL"))
+    minio_public_secure: bool | None = field(default_factory=lambda: _bool("MINIO_PUBLIC_SECURE", None))  # None: MINIO_SECURE
+    minio_region: str = field(default_factory=lambda: os.getenv("MINIO_REGION", "us-east-1"))
     storage_bucket: str = field(default_factory=lambda: os.getenv("XGPU_STORAGE_BUCKET", "xgpu"))
     # "minio" (default) or "fake" (tests / local runs without object storage)
     storage_backend: str = field(default_factory=lambda: os.getenv("XGPU_STORAGE_BACKEND", "minio"))

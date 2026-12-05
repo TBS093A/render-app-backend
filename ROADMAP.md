@@ -30,9 +30,15 @@ change (pytest on real PostgreSQL), migrations through Alembic only.
 
 ## Stage 2: develop, CI, deployment
 
-- Merge `feat/ci-workflows`, then the platform-core and node-agent branches; pytest in CI.
-- Helm chart for the single backend image with PostgreSQL, Redis and MinIO; migrations at startup.
-- Agent installation as a systemd service, with NVIDIA Container Toolkit.
+- [x] Merge `feat/ci-workflows`, then the platform-core, node-agent, frontend and chart branches;
+  pytest in CI. Releases push `ghcr.io/tbs093a/render-app-{backend,frontend}` (public).
+- [x] `docker-compose.yml`: the whole control plane on one machine from the ghcr images
+  (verified: render → video with the real agent through the UI). `MINIO_PUBLIC_URL` signs
+  presigned URLs for the address browsers and nodes use.
+- [x] Helm chart for the single backend image with PostgreSQL, Redis and MinIO; migrations at startup.
+- [x] Agent installation as a systemd service, with NVIDIA Container Toolkit.
+- [ ] Kubernetes: ArgoCD application in `cloud.config/kubernetes` (like trading.ai.backend),
+  `HELM_CHARTS_TOKEN` for the release bump, chart on the helm-charts master.
 
 ## Stage 3: security for untrusted nodes
 

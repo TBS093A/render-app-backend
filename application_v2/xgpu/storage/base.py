@@ -62,15 +62,36 @@ class FakeStorage:
 
 
 class MinioStorage:
+    """``endpoint`` is where the backend talks to storage; ``public_endpoint`` (default: the same)
+    is the address signed into URLs for browsers and nodes. Signing is offline (fixed region), so
+    the backend never needs to reach the public address itself."""
+
     def __init__(
-        self, endpoint: str, access_key: str, secret_key: str, bucket: str, secure: bool, expires_seconds: int
+        self,
+        endpoint: str,
+        access_key: str,
+        secret_key: str,
+        bucket: str,
+        secure: bool,
+        expires_seconds: int,
+        *,
+        public_endpoint: str | None = None,
+        public_secure: bool | None = None,
+        region: str = "us-east-1",
     ) -> None:
         from minio import Minio
 
-        self._client = Minio(endpoint, access_key=access_key, secret_key=secret_key, secure=secure)
+        public_secure = secure if public_secure is None else public_secure
+        self._client = Minio(endpoint, access_key=access_key, secret_key=secret_key, secure=secure, region=region)
+        self._signer = Minio(
+            public_endpoint or endpoint,
+            access_key=access_key,
+            secret_key=secret_key,
+            secure=public_secure,
+            region=region,
+        )
         self._bucket = bucket
-        self._endpoint = endpoint
-        self._scheme = "https" if secure else "http"
+        self._public_base = f"{'https' if public_secure else 'http'}://{public_endpoint or endpoint}"
         self._expires = timedelta(seconds=expires_seconds)
 
     def ensure_bucket(self) -> None:
@@ -78,18 +99,18 @@ class MinioStorage:
             self._client.make_bucket(self._bucket)
 
     def presign_get(self, key: str) -> str:
-        return self._client.presigned_get_object(self._bucket, key, expires=self._expires)
+        return self._signer.presigned_get_object(self._bucket, key, expires=self._expires)
 
     def presign_put(self, key: str) -> str:
-        return self._client.presigned_put_object(self._bucket, key, expires=self._expires)
+        return self._signer.presigned_put_object(self._bucket, key, expires=self._expires)
 
     def presign_post(self, prefix: str) -> dict:
         from minio.datatypes import PostPolicy
 
         policy = PostPolicy(self._bucket, datetime.utcnow() + self._expires)
         policy.add_starts_with_condition("key", prefix)
-        fields = self._client.presigned_post_policy(policy)
-        return {"url": f"{self._scheme}://{self._endpoint}/{self._bucket}", "fields": fields}
+        fields = self._signer.presigned_post_policy(policy)
+        return {"url": f"{self._public_base}/{self._bucket}", "fields": fields}
 
     def list(self, prefix: str) -> list[str]:
         return sorted(obj.object_name for obj in self._client.list_objects(self._bucket, prefix=prefix, recursive=True))
@@ -113,5 +134,8 @@ def build_storage(settings) -> Storage:
             settings.storage_bucket,
             settings.minio_secure,
             settings.presign_seconds,
+            public_endpoint=settings.minio_public_url,
+            public_secure=settings.minio_public_secure,
+            region=settings.minio_region,
         )
     raise ValueError(f"Unknown XGPU_STORAGE_BACKEND: {settings.storage_backend}")

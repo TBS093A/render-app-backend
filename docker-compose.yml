@@ -1,67 +1,92 @@
-version: '3.9'
+# xgpu on one machine: backend + frontend (images from ghcr.io) with PostgreSQL, Redis and MinIO.
+#
+#   cp compose.env.example .env      # set the secrets
+#   docker compose up -d
+#   open http://localhost:8080        # sign up, add a GPU node, run jobs
+#
+# GPU nodes run the agent next to Docker (render-app-scripts: deploy/install.sh or the venv),
+# pointing at http://<this host>:8080/api with the node token from the UI. Presigned storage URLs
+# carry XGPU_PUBLIC_STORAGE, so browsers and nodes must reach MinIO there (default: localhost:9000,
+# i.e. a node on this machine; use the LAN address for nodes elsewhere).
+
+name: xgpu
+
+x-db-env: &db-env
+  POSTGRESQL_USERNAME: xgpu
+  POSTGRESQL_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+  POSTGRESQL_DB_NAME: xgpu
+  POSTGRESQL_URL: postgres:5432
 
 services:
-  
-  render-app-frontend:
-    container_name: render-app-frontend
-    build: ../render-app-frontend
-    # image: 00x097/render-app-frontend:0.1.0
-    command:
-      - /bin/sh
-      - -c
-      - |
-        /app/node_modules/.bin/gatsby develop -H 0.0.0.0
-    ports: 
-      - 8000:8000
+  postgres:
+    image: postgres:16
     environment:
-      HOST: '0.0.0.0'
-      PORT: 8000
+      POSTGRES_USER: xgpu
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: xgpu
     volumes:
-      - ./../render-app-frontend/src:/app/src
-    networks:
-      - general
-
-  render-app-backend:
-    container_name: render-app-backend
-    build: ./application
-    # image: 00x097/render-app-backend:0.1.0
-    ports:
-      - 9090
-    environment:
-      ALLOWED_HOSTS: '*'
-      CORS_ALLOWED_ORIGINS: 'http://unknown'
-      CORS_ORIGIN_WHITELIST: 'http://0.0.0.0;http://nginx;http://render-app-frontend;http://render-app-backend'
-      MONGO_DB_ADDRESS: 'mongodb://mongo-router:27017'
-      MONGO_SHARD_DB_NAME: 'render-app'
-      MONGO_SHARD_COLLECTION_NAME: 'meta-data'
-    volumes:
-      - ./application/static/:/app/static
-      - ./application/:/app/
-    networks:
-      - general
-      - router-server_mongo-router
-  
-  nginx:
-    container_name: nginx
-    image: 'nginx:1.19.0-alpine'
-    ports:
-      - 80:80
-      - 9090:9090
-    volumes:
-      - ./micro-services/nginx:/etc/nginx/conf.d
-      - ./application/static:/static
-      - ./../render-app-frontend/public:/usr/share/nginx/html/
-    networks:
-      - general
+      - postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "xgpu", "-d", "xgpu"]
+      interval: 3s
+      retries: 20
+    restart: unless-stopped
 
   redis:
-    container_name: redis
-    image: 'redis:5'
-    networks:
-      - general
+    image: redis:7
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      retries: 20
+    restart: unless-stopped
 
-networks:
-  general:
-    driver: bridge
-  router-server_mongo-router:
-    external: true
+  minio:
+    # MinIO no longer publishes images on Docker Hub / quay.io: Chainguard's build, pinned by digest
+    # (the same as the Helm chart).
+    image: chainguard/minio@sha256:7cba7a29c46ea160cf4680fec4071732fb46837c2ef403bd322cd8ed8a7c2589
+    command: ["server", "/data"]
+    environment:
+      MINIO_ROOT_USER: xgpu
+      MINIO_ROOT_PASSWORD: ${MINIO_PASSWORD:?set MINIO_PASSWORD in .env (8+ characters)}
+    volumes:
+      - minio:/data
+    ports:
+      - "${XGPU_STORAGE_PORT:-9000}:9000"
+    restart: unless-stopped
+
+  backend:
+    image: ghcr.io/tbs093a/render-app-backend:${XGPU_BACKEND_TAG:-0.5.0}
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      minio: { condition: service_started }
+    environment:
+      <<: *db-env
+      SECRET_KEY: ${SECRET_KEY:?set SECRET_KEY in .env}
+      REDIS_URL: redis://redis:6379
+      MINIO_URL: minio:9000
+      MINIO_SECURE: "false"
+      MINIO_PUBLIC_URL: ${XGPU_PUBLIC_STORAGE:-localhost:9000}
+      MINIO_PUBLIC_SECURE: ${XGPU_PUBLIC_STORAGE_SECURE:-false}
+      MINIO_ADMIN_ACCESS_KEY: xgpu
+      MINIO_ADMIN_SECRET_KEY: ${MINIO_PASSWORD}
+      XGPU_SUPER_ADMIN_USERNAME: ${XGPU_ADMIN_USERNAME:-admin}
+      XGPU_SUPER_ADMIN_PASSWORD: ${XGPU_ADMIN_PASSWORD:?set XGPU_ADMIN_PASSWORD in .env}
+      XGPU_SUPER_ADMIN_EMAIL: ${XGPU_ADMIN_EMAIL:-admin@example.com}
+      # images the nodes run for each workload (built on the node or pulled from a registry)
+      XGPU_BLENDER_IMAGE: ${XGPU_BLENDER_IMAGE:-xgpu-blender:4.2.23}
+      XGPU_FFMPEG_IMAGE: ${XGPU_FFMPEG_IMAGE:-xgpu-ffmpeg:6.1}
+    restart: unless-stopped
+
+  frontend:
+    image: ghcr.io/tbs093a/render-app-frontend:${XGPU_FRONTEND_TAG:-0.4.1}
+    depends_on: [backend]
+    environment:
+      XGPU_BACKEND_UPSTREAM: http://backend:9090
+    ports:
+      - "${XGPU_PORT:-8080}:8080"
+    restart: unless-stopped
+
+volumes:
+  postgres:
+  minio:
