@@ -1,5 +1,19 @@
 # Render App Backend Microservices
 
+## Run it (docker compose)
+
+The xgpu control plane (backend, frontend, PostgreSQL, Redis, MinIO) from the published images:
+
+```bash
+cp compose.env.example .env   # set the four secrets
+docker compose up -d          # UI on http://localhost:8080
+```
+
+GPU nodes run the agent from `render-app-scripts` next to Docker, with the node token from the
+UI and `http://<this host>:8080/api` as the backend. Presigned file URLs use
+`XGPU_PUBLIC_STORAGE` (default `localhost:9000`): set it to an address nodes and browsers reach.
+Code lives in `application_v2/` (`xgpu` package); the plan is in `ROADMAP.md`.
+
 ## Structure
 
 ```bash

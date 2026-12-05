@@ -58,6 +58,20 @@ def _token_cleanup() -> None:
         db.close()
 
 
+async def _ensure_bucket(storage: Storage, tries: int = 60, delay: float = 2.0) -> None:
+    for attempt in range(1, tries + 1):
+        try:
+            await asyncio.to_thread(storage.ensure_bucket)
+            return
+        except Exception as exc:
+            if attempt == tries:
+                logger.exception("Could not ensure the storage bucket exists; create it by hand")
+                return
+            if attempt == 1:
+                logger.warning("Storage not reachable yet (%s); retrying", exc)
+            await asyncio.sleep(delay)
+
+
 async def _loop(name: str, interval: float, fn: Callable[[], object]) -> None:
     while True:
         try:
@@ -82,13 +96,8 @@ def create_app(
             setup_super_admin(db)
         if isinstance(app.state.storage, FakeStorage) and settings.storage_backend != "fake":
             logger.warning("MINIO_URL is not set: presigned URLs are fake, agents cannot transfer files")
-        try:
-            await asyncio.to_thread(app.state.storage.ensure_bucket)
-        except Exception:
-            # Storage may come up after the backend; presigned URLs are still issued and the
-            # bucket can be created later (or by the operator).
-            logger.exception("Could not ensure the storage bucket exists")
-        tasks: list[asyncio.Task] = []
+        # Storage may come up after the backend (docker-compose, k8s): keep trying in the background.
+        tasks: list[asyncio.Task] = [asyncio.create_task(_ensure_bucket(app.state.storage))]
         if settings.background_loops:
             bus_ = app.state.bus
             storage_ = app.state.storage
@@ -99,7 +108,7 @@ def create_app(
             def schedule() -> None:
                 _scheduler_pass(storage_)
 
-            tasks = [
+            tasks += [
                 asyncio.create_task(_loop("scheduler", settings.scheduler_interval_seconds, schedule)),
                 asyncio.create_task(_loop("outbox", 0.5, relay)),
                 asyncio.create_task(_loop("token_cleanup", settings.token_cleanup_interval_seconds, _token_cleanup)),
