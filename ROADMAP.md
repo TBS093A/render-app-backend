@@ -69,7 +69,10 @@ change (pytest on real PostgreSQL), migrations through Alembic only.
   against the backend image, PostgreSQL, Redis and MinIO.
 - [x] Click-through of every view in headless Chromium, with a simulated agent driving a job to
   SUCCEEDED (live progress, render created).
-- [ ] Automated UI tests in CI (Playwright, the same scenario).
+- [x] Automated UI tests in CI: Playwright in render-app-frontend `e2e/`, run on the image under test
+  with the released backend (`e2e/compose.yml`) and fake agents. Scenarios: auth, the render path
+  (upload, node, live job, render), result verification (confirm, reject, reputation).
+  `pre-merge` job `ui-e2e`.
 
 ## Stage 5: more workloads on the same core
 
