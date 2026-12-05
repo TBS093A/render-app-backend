@@ -50,7 +50,9 @@ change (pytest on real PostgreSQL), migrations through Alembic only.
   (render-app-frontend `feat/api-v2`).
 - [x] `/api` proxy in nginx (container) and `gatsby develop`; verified end to end through nginx
   against the backend image, PostgreSQL, Redis and MinIO.
-- [ ] Click-through of every view in a browser; UI tests.
+- [x] Click-through of every view in headless Chromium, with a simulated agent driving a job to
+  SUCCEEDED (live progress, render created).
+- [ ] Automated UI tests in CI (Playwright, the same scenario).
 
 ## Stage 5: more workloads on the same core
 
