@@ -80,6 +80,8 @@ class JobSchema(BaseModel):
     finished_at: datetime | None
     pipeline_id: str | None = None
     pipeline_step: int | None = None
+    sweep_id: str | None = None
+    sweep_trial: int | None = None
 
 
 class JobDetailSchema(JobSchema):
@@ -108,6 +110,8 @@ def _job_payload(job: Job) -> dict:
         "finished_at": job.finished_at,
         "pipeline_id": job.pipeline_id,
         "pipeline_step": job.pipeline_step,
+        "sweep_id": job.sweep_id,
+        "sweep_trial": job.sweep_trial,
     }
 
 

@@ -67,6 +67,8 @@ def submit_job(
     *,
     pipeline_id: str | None = None,
     pipeline_step: int | None = None,
+    sweep_id: str | None = None,
+    sweep_trial: int | None = None,
 ) -> Job:
     workload = get_workload(workload_type)
     params = workload.validate(db, user, raw_params or {})
@@ -82,6 +84,8 @@ def submit_job(
         idempotency_key=idempotency_key,
         pipeline_id=pipeline_id,
         pipeline_step=pipeline_step,
+        sweep_id=sweep_id,
+        sweep_trial=sweep_trial,
     )
     db.add(job)
     db.flush()

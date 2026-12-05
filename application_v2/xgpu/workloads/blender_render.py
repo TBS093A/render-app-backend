@@ -119,7 +119,7 @@ class BlenderRender(BlenderWorkload):
         model = db.query(ThreeDModel).filter(ThreeDModel.id == params.model_id).first()
         render = ThreeDRender(
             user_id=job.user_id,
-            model_id=params.model_id,
+            model_id=model.id if model else None,  # the model may have been deleted while rendering
             job_id=job.id,
             name=params.name or f"{model.name if model else 'render'}-{job.id[:8]}",
             path=self.output_prefix(job),

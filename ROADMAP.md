@@ -118,7 +118,9 @@ Embarrassingly parallel first:
   every node), the images and their prompts and seeds as a dataset; verified by regenerating one
   image per chunk. Next: video generation, image-to-image and ControlNet from a dataset of inputs.
 - Photogrammetry, NeRF, Gaussian Splatting → models straight into the 3D catalog.
-- Hyperparameter sweeps and model benchmarks.
+- [x] Sweeps (`/sweeps`): one workload over a grid or a list of params, `max_parallel` trials at
+  a time, the best trial by a result metric or `duration_seconds` (benchmarks). Next: random and
+  Bayesian search, early stopping from live metrics.
 
 Single GPU:
 - LLM fine-tuning with LoRA/QLoRA on public catalog models.

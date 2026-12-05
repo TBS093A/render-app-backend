@@ -92,6 +92,24 @@ Workloads read datasets through `xgpu/workloads/inputs.py`. At submission the da
 are frozen in the job (at most 10,000). Each task downloads only the files it needs, under names
 made from their position, never from the user's file names.
 
+### Sweeps
+
+`POST /sweeps` runs one workload with many parameter sets (trials). Each trial is an ordinary
+job, linked by `sweep_id` and `sweep_trial`.
+- **Trials:** `params` is what every trial shares. Add either a `grid` (values per param; every
+  combination is a trial) or explicit `trials` (overrides, one trial each), at most 100.
+- **Checks:** every trial is validated when the sweep is created, so a bad value fails the
+  request and no job starts.
+- **Parallelism:** at most `max_parallel` trials run at once. The reconciler starts the next as
+  earlier ones finish.
+- **Objective:** `{"metric", "goal": "min" | "max"}`. The metric is a numeric key of the trial
+  job's result (dotted when nested) or `duration_seconds` (wall time, for benchmarks).
+  `result.best` is the best successful trial; `result.trials` lists every trial with its status
+  and metric.
+- **Outcome:** a sweep SUCCEEDED when at least one trial did. A failed trial is part of the
+  answer (e.g. out of memory at that size), and a trial that could not start is recorded with
+  its error. `POST /sweeps/{id}/cancel` stops the running trials and starts no more.
+
 ### Result verification
 
 Work done on your own nodes is trusted. A task that ran on another user's (shared) node may be
