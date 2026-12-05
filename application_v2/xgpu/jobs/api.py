@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from fastapi import APIRouter, Depends, Header, Query, Response, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -178,6 +178,24 @@ def cancel_job(job_id: str, current_user: User = Depends(get_current_active_user
     service.cancel_job(db, job, datetime.utcnow())
     db.commit()
     return _detail(job)
+
+
+@router.get("/jobs/{job_id}/attempts/{attempt_id}/log")
+def attempt_log(
+    job_id: str,
+    attempt_id: int,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db),
+    storage: Storage = Depends(get_storage),
+):
+    """Presigned link to the full log of a finished attempt (the job details show only the tail)."""
+    job = load_readable(db, current_user, JOBS, job_id)
+    if not any(attempt.id == attempt_id for task in job.tasks for attempt in task.attempt_list):
+        raise HTTPException(status_code=404, detail="Attempt not found")
+    key = service.attempt_log_key(job, attempt_id)
+    if key not in storage.list(key):
+        raise HTTPException(status_code=404, detail="The node has not uploaded this log (yet)")
+    return {"url": storage.presign_get(key)}
 
 
 @router.websocket("/jobs/{job_id}/events")

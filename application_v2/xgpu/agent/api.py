@@ -111,6 +111,8 @@ def _assignment_payload(db: Session, attempt: Attempt, storage: Storage) -> dict
         "lease_seconds": get_settings().lease_seconds,
         # e.g. {"gpu": false} lets the agent start a CPU task without GPU access
         "requirements": asdict(workload.requirements(workload.parse(job.params))),
+        # the whole container output, uploaded by the agent before it reports the final status
+        "log": {"upload": storage.presign_put(service.attempt_log_key(job, attempt.id))},
         **asdict(assignment),
     }
 
