@@ -59,6 +59,18 @@ Code lives in `application_v2/` (`xgpu` package); the plan is in `ROADMAP.md`.
     (`HF_HUB_OFFLINE`). `device` `CPU` needs no GPU.
   - Verification re-runs one file of a chunk on another owner's node. Results agree when
     embeddings have cosine ≥ 0.99, texts are ≥ 90 % similar, or the top label is the same.
+- **`image-generation`:** text-to-image with a diffusers pipeline of the AI catalog (Stable
+  Diffusion, SDXL, Flux), in the same image as `batch-inference`.
+  - `prompts` (up to 100, 32 KiB together): image `n` uses prompt `n % len(prompts)`.
+    `negative_prompt`, `width`/`height` (multiples of 8), `steps`, `guidance_scale`.
+  - Each image's seed is drawn from the job `seed` and its index. Its noise comes from a CPU
+    generator, so the same job gives the same images and any image can be generated again
+    elsewhere.
+  - Output: `images/img_<index>.png` and `metadata/<start>_<end>.jsonl` (index, file, prompt,
+    seed), as a sealed dataset.
+  - Verification regenerates one image per chunk. The tolerance is 6 % mean difference, because
+    half precision drifts between GPU models.
+  - The pipeline's own safety checker, if the snapshot has one, stays on.
 
 Every job's files: `GET /jobs/{id}/outputs[?folder=labels/]` returns a page of names with download
 links ("Files" in the job details).
@@ -73,7 +85,7 @@ A dataset is a folder of files used as job input: HDRIs, images, audio, text.
 - **Read:** `GET /datasets/{id}/files[?folder=]` lists the files with download links.
 - **Share:** datasets are shared like AI models, with `is_public` or
   `POST /groups/{id}/datasets/{dataset_id}`.
-- **Job results:** `blender-synthetic` and `batch-inference` jobs leave their output as a sealed
+- **Job results:** `blender-synthetic`, `batch-inference` and `image-generation` jobs leave their output as a sealed
   dataset of their owner (`result.dataset_id`).
 
 Workloads read datasets through `xgpu/workloads/inputs.py`. At submission the dataset's file keys
