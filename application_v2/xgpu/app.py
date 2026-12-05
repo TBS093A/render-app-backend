@@ -82,6 +82,12 @@ def create_app(
             setup_super_admin(db)
         if isinstance(app.state.storage, FakeStorage) and settings.storage_backend != "fake":
             logger.warning("MINIO_URL is not set: presigned URLs are fake, agents cannot transfer files")
+        try:
+            await asyncio.to_thread(app.state.storage.ensure_bucket)
+        except Exception:
+            # Storage may come up after the backend; presigned URLs are still issued and the
+            # bucket can be created later (or by the operator).
+            logger.exception("Could not ensure the storage bucket exists")
         tasks: list[asyncio.Task] = []
         if settings.background_loops:
             bus_ = app.state.bus

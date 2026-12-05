@@ -34,8 +34,10 @@ def test_blender_render_end_to_end(api):
 
     beat = api.heartbeat(node)
     assert len(beat["assignments"]) == 2 and beat["cancel"] == []
+    assert beat["tasks_limit"] == 2
     first = beat["assignments"][0]
     assert first["workload_type"] == "blender-render"
+    assert first["requirements"] == {"gpu": True, "min_gpu_memory_mb": 0}
     assert first["command"][:3] == ["blender", "-b", "/work/in/scene.blend"]
     assert first["inputs"][0]["url"].endswith(model["path"] + "?signature=fake")
     assert first["outputs"]["prefix"] == f"{job['user_id']}/renders/{job['id']}/"

@@ -11,6 +11,9 @@ from typing import Protocol
 
 
 class Storage(Protocol):
+    def ensure_bucket(self) -> None:
+        """Create the bucket when missing (called once at startup)."""
+
     def presign_get(self, key: str) -> str:
         """URL to download one object."""
 
@@ -34,6 +37,9 @@ class FakeStorage:
         self.base_url = base_url.rstrip("/")
         self.bucket = bucket
         self.objects: set[str] = set()
+
+    def ensure_bucket(self) -> None:
+        pass
 
     def put(self, key: str) -> None:
         """Simulate a client upload."""

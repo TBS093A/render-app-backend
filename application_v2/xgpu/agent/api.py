@@ -78,7 +78,13 @@ def update_self(
     _mark_alive(server, datetime.utcnow())
     emit(db, server_topic(server.id), "server.online", server_id=server.id)
     db.commit()
-    return {"server_id": server.id, "status": server.status, "capabilities": server.capabilities, "site": server.site}
+    return {
+        "server_id": server.id,
+        "status": server.status,
+        "capabilities": server.capabilities,
+        "site": server.site,
+        "tasks_limit": server.tasks_limit,
+    }
 
 
 def _assignment_payload(db: Session, attempt: Attempt, storage: Storage) -> dict:
@@ -103,6 +109,8 @@ def _assignment_payload(db: Session, attempt: Attempt, storage: Storage) -> dict
         "rank": task.rank,
         "group_size": task.group.size,
         "lease_seconds": get_settings().lease_seconds,
+        # e.g. {"gpu": false} lets the agent start a CPU task without GPU access
+        "requirements": asdict(workload.requirements(workload.parse(job.params))),
         **asdict(assignment),
     }
 
@@ -150,7 +158,13 @@ def heartbeat(
         attempt.lease_expires_at = lease_until
         assignments.append(_assignment_payload(db, attempt, storage))
     db.commit()
-    return {"assignments": assignments, "cancel": stop, "heartbeat_interval_seconds": max(1, settings.lease_seconds // 4)}
+    return {
+        "assignments": assignments,
+        "cancel": stop,
+        "heartbeat_interval_seconds": max(1, settings.lease_seconds // 4),
+        # the owner can change it at any time (PUT /servers/{id}); agents size their slots by it
+        "tasks_limit": server.tasks_limit,
+    }
 
 
 @router.post("/attempts/{attempt_id}/events")
