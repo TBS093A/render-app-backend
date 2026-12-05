@@ -1,0 +1,23 @@
+fastapi==0.108.0  # >=0.108 allows anyio 4
+anyio==4.16.0  # transitive (starlette); 3.7.1 has CVE-2026-63374 (CRITICAL)
+uvicorn==0.24.0.post1
+pydantic==2.2.1
+peewee==3.17.0
+pymongo==4.11
+psycopg2-binary==2.9.7
+sqlalchemy==2.0.37
+ldap3==2.9.1
+passlib==1.7.4
+bcrypt==4.0.1
+python-jose==3.4.0
+python-multipart==0.0.5
+prometheus_client==0.21.1
+requests==2.31.0
+pretty-errors==1.2.25
+boto3==1.34.69
+minio==7.2.5
+redis==4.0.0
+hiredis==3.1.0
+apscheduler==3.10.4
+fastapi-utils==0.8.0
+typing-inspect==0.9.0

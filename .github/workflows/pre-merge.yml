@@ -1,0 +1,261 @@
+# PRE-MERGE gate, same model as trading.ai.backend/.github/workflows/pre-merge.yml:
+#
+#   secret scan (gitleaks) | lint (ruff) | SAST (Semgrep) | SCA deps (Trivy fs)
+#   | image build + smoke test (startup against Postgres/Mongo/Redis) + scan (Trivy image)
+#   -> "pre-merge gate" job: merges the verdicts (ci-gate.py), writes the table to the run summary
+#      and to a sticky PR comment, fails if any gate failed.
+#
+# Runs on every push to a feature branch and on every PR to develop. post-merge.yml calls this
+# same workflow on develop, and release.yml starts only after post-merge is green.
+#
+# Make "pre-merge / pre-merge gate" a required status check on develop (branch protection),
+# otherwise a red run is advisory only. Nothing is pushed from here.
+name: pre-merge
+
+on:
+  pull_request:
+    branches: [develop]
+  push:
+    branches-ignore: [develop, master]
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-gate-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/develop' }}
+
+env:
+  APP_DIR: application_v2
+  FAIL_SEVERITIES: CRITICAL       # 8 HIGH with a fix in the pinned deps on 2026-12-05 - raise to CRITICAL,HIGH once bumped
+  RUFF_VERSION: "0.17.6"
+  GITLEAKS_IMAGE: zricethezav/gitleaks:v8.30.1
+  TRIVY_IMAGE: aquasec/trivy:0.75.0
+  SEMGREP_IMAGE: semgrep/semgrep
+
+jobs:
+  secrets:
+    name: secret scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - name: gitleaks on tracked files
+        run: |
+          set -euo pipefail
+          # Exactly the tracked files of the commit under test, not the workspace.
+          mkdir .gitleaks-src
+          git archive HEAD | tar -x -C .gitleaks-src
+          rc=0
+          docker run --rm -v "$PWD:/src" "$GITLEAKS_IMAGE" \
+            dir /src/.gitleaks-src --redact --no-banner \
+            --report-format json --report-path /src/gitleaks-report.json || rc=$?
+          rm -rf .gitleaks-src
+          leaks=$(python3 -c "import json; print(len(json.load(open('gitleaks-report.json'))))" 2>/dev/null || echo "?")
+          python3 ci-gate.py result secrets "$rc" "$leaks leaks in tracked files"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: gate-secrets
+          path: |
+            gate-results.json
+            gitleaks-report.json
+          if-no-files-found: ignore
+
+  lint:
+    name: lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - name: ruff (fatal-error rule set, application_v2/ruff.toml)
+        run: |
+          set -euo pipefail
+          pip install --quiet "ruff==$RUFF_VERSION"
+          rc=0
+          ruff check --no-cache --output-format github --config "$APP_DIR/ruff.toml" "$APP_DIR" || rc=$?
+          python3 ci-gate.py result lint "$rc" "ruff E9,F63,F7,F82 (F821 ignored, see ruff.toml)"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: gate-lint, path: gate-results.json, if-no-files-found: ignore }
+
+  semgrep:
+    name: SAST (Semgrep)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - name: semgrep --config=auto, fail on ERROR
+        run: |
+          set -euo pipefail
+          docker run --rm -v "$PWD:/src" "$SEMGREP_IMAGE" \
+            semgrep scan --config=auto --json --output=/src/semgrep-report.json "/src/$APP_DIR"
+          python3 ci-gate.py semgrep semgrep-report.json --fail-on ERROR
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: gate-semgrep
+          path: |
+            gate-results.json
+            semgrep-report.json
+          if-no-files-found: ignore
+
+  sca-fs:
+    name: SCA dependencies (Trivy fs)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - name: trivy fs on requirements.txt (fail on FAIL_SEVERITIES with a fix)
+        run: |
+          set -euo pipefail
+          docker run --rm -v "$PWD:/src" "$TRIVY_IMAGE" fs \
+            --format json --output /src/trivy-fs-report.json \
+            --severity HIGH,CRITICAL "/src/$APP_DIR"
+          python3 ci-gate.py trivy trivy-fs-report.json --name sca-fs \
+            --fail-on "$FAIL_SEVERITIES" --ignore-unfixed
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: gate-sca-fs
+          path: |
+            gate-results.json
+            trivy-fs-report.json
+          if-no-files-found: ignore
+
+  image:
+    name: image build, smoke test & scan (Trivy image)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:13
+        env:
+          POSTGRES_USER: render
+          POSTGRES_PASSWORD: render
+          POSTGRES_DB: render
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U render"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+      mongo:
+        image: mongo:4.4
+        ports: ["27017:27017"]
+      redis:
+        image: redis:7
+        ports: ["6379:6379"]
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - name: docker build (nothing is pushed)
+        env:
+          SHA: ${{ github.sha }}
+        run: docker build -t "render-app-backend:$SHA" "$APP_DIR"
+      - name: smoke test - startup hooks (create_all, Mongo indexes, super admin) + /openapi.json + /metrics
+        env:
+          SHA: ${{ github.sha }}
+        run: |
+          set -uo pipefail
+          docker run -d --name backend --network host \
+            -e SECRET_KEY=ci-secret \
+            -e POSTGRESQL_USERNAME=render -e POSTGRESQL_PASSWORD=render \
+            -e POSTGRESQL_DB_NAME=render -e POSTGRESQL_URL=localhost:5432 \
+            -e MONGODB_URL=localhost:27017 -e MONGODB_DB_NAME=render \
+            -e REDIS_URL=redis://localhost:6379 \
+            -e XGPU_SUPER_ADMIN_USERNAME=admin -e XGPU_SUPER_ADMIN_PASSWORD=admin \
+            -e XGPU_SUPER_ADMIN_EMAIL=admin@example.com \
+            "render-app-backend:$SHA"
+          rc=1
+          for _ in $(seq 1 30); do
+            if curl -fsS -o /dev/null http://localhost:9090/openapi.json; then rc=0; break; fi
+            sleep 2
+          done
+          if [ "$rc" -eq 0 ] && ! docker logs backend 2>&1 | grep -q "Application startup complete"; then rc=1; fi
+          if [ "$rc" -eq 0 ] && ! curl -fsS -o /dev/null http://localhost:9090/metrics; then rc=1; fi
+          docker logs backend
+          docker rm -f backend > /dev/null
+          python3 ci-gate.py result tests "$rc" "uvicorn startup + GET /openapi.json, /metrics"
+      - name: trivy image (scan the local tarball)
+        if: ${{ !cancelled() }}
+        env:
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          docker save -o image.tar "render-app-backend:$SHA"
+          docker run --rm -v "$PWD:/out" "$TRIVY_IMAGE" image \
+            --input /out/image.tar \
+            --format json --output /out/trivy-image-report.json \
+            --severity HIGH,CRITICAL
+          rm -f image.tar
+          python3 ci-gate.py trivy trivy-image-report.json --name sca-image \
+            --fail-on "$FAIL_SEVERITIES" --ignore-unfixed
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: gate-image
+          path: |
+            gate-results.json
+            trivy-image-report.json
+          if-no-files-found: ignore
+
+  gate:
+    name: pre-merge gate
+    needs: [secrets, lint, semgrep, sca-fs, image]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false, sparse-checkout: build-pr-comment.py, sparse-checkout-cone-mode: false }
+      - uses: actions/download-artifact@v4
+        with: { pattern: gate-*, path: gates }
+      - name: Merge verdicts and render the table
+        env:
+          CI_MODE: gate
+          COMMIT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          BUILD_NUMBER: ${{ github.run_number }}
+          BUILD_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          BUILD_RESULT: ${{ contains(needs.*.result, 'failure') && 'FAILURE' || (contains(needs.*.result, 'cancelled') && 'ABORTED' || 'SUCCESS') }}
+        run: |
+          set -euo pipefail
+          mapfile -t files < <(find gates -name gate-results.json)
+          if [ "${#files[@]}" -gt 0 ]; then jq -s 'add' "${files[@]}" > gate-results.json; else echo '{}' > gate-results.json; fi
+          python3 build-pr-comment.py > comment.json
+          jq -r .body comment.json | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Sticky PR comment
+        if: github.event_name == 'pull_request'
+        continue-on-error: true      # fork PRs get a read-only token
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          marker='<!-- pre-merge-gate -->'
+          body="$(jq -r .body comment.json)"$'\n'"$marker"
+          id=$(gh api "repos/$REPO/issues/$PR/comments" --paginate \
+                 -q ".[] | select(.user.login == \"github-actions[bot]\" and (.body | contains(\"$marker\"))) | .id" | tail -1)
+          if [ -n "$id" ]; then
+            gh api -X PATCH "repos/$REPO/issues/comments/$id" -f body="$body" > /dev/null
+          else
+            gh api -X POST "repos/$REPO/issues/$PR/comments" -f body="$body" > /dev/null
+          fi
+      - name: Verdict
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "job results: $RESULTS"
+          for r in $RESULTS; do
+            if [ "$r" != "success" ]; then echo "::error::PRE-MERGE gate failed - do not merge"; exit 1; fi
+          done
+          echo "PRE-MERGE gate passed"

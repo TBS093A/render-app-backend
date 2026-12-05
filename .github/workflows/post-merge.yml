@@ -1,0 +1,15 @@
+# POST-MERGE: the merged develop commit goes through the full PRE-MERGE gate again (the merge
+# result is not the PR head). release.yml starts automatically when this run is green.
+name: post-merge
+
+on:
+  push:
+    branches: [develop]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  gate:
+    uses: ./.github/workflows/pre-merge.yml
