@@ -2,9 +2,5 @@ target-version = "py311"
 
 [lint]
 # Blocking checks in CI: syntax errors, invalid comparisons, misplaced statements,
-# undefined names in __all__.
+# undefined names (F821) and undefined names in __all__.
 select = ["E9", "F63", "F7", "F82"]
-# TODO: F821 (undefined name) currently flags real bugs in main.py
-# (OPENLDAP_URL, OPENLDAP_BIND_DN, OPENLDAP_BIND_PASSWORD, verify_password,
-# get_password_hash, logger, Task). Remove this ignore once they are fixed.
-ignore = ["F821"]
