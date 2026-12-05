@@ -10,7 +10,8 @@ import requests
 import pretty_errors
 from prometheus_client import Counter, Gauge, generate_latest
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
-from ldap3 import Server, Connection, ALL, MODIFY_REPLACE
+# Aliased: the SQLAlchemy model `Server` (worker servers) is defined below and would shadow it
+from ldap3 import Server as LdapServer, Connection, ALL, MODIFY_REPLACE
 from passlib.hash import ldap_salted_sha1
 from datetime import datetime, timedelta
 from jose import JWTError, jwt
@@ -30,7 +31,10 @@ from botocore.exceptions import ClientError
 from minio import Minio
 from minio.error import MinioException
 import json
+import logging
 import re
+
+logger = logging.getLogger(__name__)
 
 # Env Variables
 SECRET_KEY = os.getenv("SECRET_KEY")
@@ -48,8 +52,10 @@ MINIO_ADMIN_SECRET_KEY = os.getenv("MINIO_ADMIN_SECRET_KEY")
 
 POSTGRESQL_URL = os.getenv("POSTGRESQL_URL")
 MONGODB_URL = os.getenv("MONGODB_URL")
-JENKINS_RENDER_URL = os.getenv("JENKINS_URL_REDNER_JOB_ENDPOINT_PIPELINE")
-JENKINS_AI_URL = os.getenv("JENKINS_URL_AI_JOB_ENDPOINT_PIPELINE")
+
+OPENLDAP_URL = os.getenv("OPENLDAP_URL")
+OPENLDAP_BIND_DN = os.getenv("OPENLDAP_BIND_DN")
+OPENLDAP_BIND_PASSWORD = os.getenv("OPENLDAP_BIND_PASSWORD")
 
 POSTGRESQL_USERNAME = os.getenv("POSTGRESQL_USERNAME")
 POSTGRESQL_PASSWORD = os.getenv("POSTGRESQL_PASSWORD")
@@ -667,24 +673,10 @@ models_crud = CRUD(ModelDB)
 renders_crud = CRUD(RenderDB)
 
 ########################################
-# Jenkins minimal
-########################################
-class JenkinsAPI:
-    @staticmethod
-    def trigger_render_task(payload):
-        response = requests.post(JENKINS_RENDER_URL, json=payload)
-        return response.status_code == 200
-    
-    @staticmethod
-    def trigger_ai_task(payload):
-        response = requests.post(JENKINS_AI_URL, json=payload)
-        return response.status_code == 200
-
-########################################
 # LDAP Helper
 ########################################
 def get_ldap_connection():
-    server = Server(OPENLDAP_URL, get_info=ALL)
+    server = LdapServer(OPENLDAP_URL, get_info=ALL)
     conn = Connection(server, OPENLDAP_BIND_DN, OPENLDAP_BIND_PASSWORD, auto_bind=True)
     return conn
 
@@ -871,6 +863,14 @@ from fastapi import Form
 
 # Password hashing
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
+
+
+def verify_password(plain_password: str, hashed_password: str) -> bool:
+    return pwd_context.verify(plain_password, hashed_password)
+
+
+def get_password_hash(password: str) -> str:
+    return pwd_context.hash(password)
 
 # FastAPI app
 app = FastAPI()
@@ -1186,15 +1186,11 @@ def metrics():
 @app.put("/user/profile")
 async def update_user_profile(
     profile_data: UserUpdateProfileSchema,
-    current_user_id: int = Depends(get_current_user_id),
+    current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),
-    token: str = Depends(oauth2_scheme)
 ):
-    role = get_current_user_role(token)
-    user_id = get_current_user_id(token)
-    
-    if user_id != current_user_id:
-        raise HTTPException(status_code=403, detail="Not authorized to update this profile")
+    # The JWT has no "id" claim (see create_user_token), so get_current_user_id() was always 0
+    current_user_id = current_user.id
 
     user = db.query(User).filter(User.id == current_user_id).first()
     if not user:
@@ -1214,15 +1210,11 @@ async def update_user_profile(
 @app.delete("/user/delete")
 async def delete_user_account(
     delete_data: UserDeleteSchema,
-    current_user_id: int = Depends(get_current_user_id),
+    current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),
-    token: str = Depends(oauth2_scheme)
 ):
-    role = get_current_user_role(token)
-    user_id = get_current_user_id(token)
-    
-    if user_id != current_user_id:
-        raise HTTPException(status_code=403, detail="Not authorized to delete this account")
+    # The JWT has no "id" claim (see create_user_token), so get_current_user_id() was always 0
+    current_user_id = current_user.id
 
     if delete_data.password != "DELETE":
         raise HTTPException(status_code=400, detail="Invalid confirmation text")
@@ -3164,14 +3156,14 @@ def add_task_to_group(
     if not check_group_permissions(db, group_id, current_user.id):
         raise HTTPException(status_code=403, detail="Not enough permissions")
     
-    # Sprawdź uprawnienia do taska
-    task = db.query(Task).filter(Task.task_id == task_id).first()
+    # Sprawdź uprawnienia do taska (taski są w MongoDB, nie w PostgreSQL)
+    task = mongo_db.tasks.find_one({"_id.task_id": task_id})
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
-    
-    if not check_object_permissions(db, group_id, current_user.id, task.user_id, is_write=True):
+
+    if not check_object_permissions(db, group_id, current_user.id, task["_id"]["user_id"], is_write=True):
         raise HTTPException(status_code=403, detail="Not enough permissions")
-    
+
     # Sprawdź czy task już jest w grupie
     if db.query(GroupTask).filter(
         GroupTask.group_id == group_id,
@@ -3201,14 +3193,14 @@ def remove_task_from_group(
     if not check_group_permissions(db, group_id, current_user.id):
         raise HTTPException(status_code=403, detail="Not enough permissions")
     
-    # Sprawdź uprawnienia do taska
-    task = db.query(Task).filter(Task.task_id == task_id).first()
+    # Sprawdź uprawnienia do taska (taski są w MongoDB, nie w PostgreSQL)
+    task = mongo_db.tasks.find_one({"_id.task_id": task_id})
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
-    
-    if not check_object_permissions(db, group_id, current_user.id, task.user_id, is_write=True):
+
+    if not check_object_permissions(db, group_id, current_user.id, task["_id"]["user_id"], is_write=True):
         raise HTTPException(status_code=403, detail="Not enough permissions")
-    
+
     # Pobierz powiązanie taska z grupą
     group_task = db.query(GroupTask).filter(
         GroupTask.group_id == group_id,
