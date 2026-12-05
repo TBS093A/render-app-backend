@@ -1,0 +1,82 @@
+# xgpu roadmap
+
+xgpu is a GPU job platform: users submit jobs, workload plugins split them into tasks, a
+reconciling scheduler places tasks on nodes (own, shared or group servers), and a node agent
+pulls work over a heartbeat and runs it in containers. Files move only through presigned
+storage URLs.
+
+Engineering rules for every stage: hexagonal modules (domain in the middle, adapters at the
+edges), one place for each rule (state transitions in `jobs/domain.py`, permissions in
+`authz/policy.py`, workload logic in its plugin), no copy-pasted logic, tests next to every
+change (pytest on real PostgreSQL), migrations through Alembic only.
+
+## Stage 0: platform core (done, `feat/platform-core`)
+
+- Modular monolith `application_v2/xgpu`, PostgreSQL only, Alembic migrations.
+- Job → TaskGroup → Task → Attempt state machines.
+- Reconciliation loop: filter → score placement, leases and heartbeats, gang placement on one site.
+- Pull-based agent protocol `/agent/v1`, transactional outbox + Redis Streams, job events over
+  WebSocket, `/metrics`.
+- Workload plugin registry with `blender-render` (frame splitting).
+- Node agent `xgpu_agent` (render-app-scripts, `feat/node-agent`).
+
+## Stage 1: a real render
+
+- Headless Blender image (official Blender build, CUDA/OptiX), set as `XGPU_BLENDER_IMAGE`.
+- One full job on real Docker and MinIO (CPU on machines without NVIDIA), then on a GPU node.
+- Logs stored in object storage; only the tail lives in the database.
+
+## Stage 2: develop, CI, deployment
+
+- Merge `feat/ci-workflows`, then the platform-core and node-agent branches; pytest in CI.
+- Helm chart for the single backend image with PostgreSQL, Redis and MinIO; migrations at startup.
+- Agent installation as a systemd service, with NVIDIA Container Toolkit.
+
+## Stage 3: security for untrusted nodes
+
+- Done (backend): clients get only presigned URLs (storage keys by id, never by name); user
+  sessions and server tokens hashed at rest; server token shown once and rotatable
+  (`POST /servers/{id}/token`); `Idempotency-Key` on `POST /jobs` (agent reports are already
+  idempotent: a repeated terminal event gets `stop`); one access policy for every shared
+  resource (`authz/policy.py`); password hashes no longer in admin responses; pytest in CI.
+- In progress (agent): container isolation on nodes (resource limits, no network by default,
+  non-root user, dropped capabilities).
+- Next: node reputation and result verification (re-rendering a sample frame elsewhere).
+
+## Stage 4: frontend on the new API
+
+- Job form, live progress, node list with token registration, render gallery.
+
+## Stage 5: more workloads on the same core
+
+Embarrassingly parallel first:
+- Synthetic training data from Blender (randomised scenes, cameras, lights → labelled images).
+- Batch inference: embeddings for RAG, Whisper transcription, OCR, image captioning, classification.
+- Image and video generation (Stable Diffusion, Flux).
+- Photogrammetry, NeRF, Gaussian Splatting → models straight into the 3D catalog.
+- Video transcoding (ffmpeg with NVENC).
+- Hyperparameter sweeps and model benchmarks.
+
+Single GPU:
+- LLM fine-tuning with LoRA/QLoRA on public catalog models.
+- On-demand inference endpoints (node as serverless GPU).
+- GPU CI runners.
+
+Multi-step jobs use a saga (e.g. render → assemble video → upload) with compensation.
+
+## Stage 6: distributed training
+
+- Overlay network (WireGuard/headscale) between nodes of one site, needed by NCCL.
+- `pytorch-ddp` workload: master election, `MASTER_ADDR`/port/`world_size` to all ranks,
+  torchrun, mandatory checkpoints in storage, elastic continuation after a lost node.
+- Then FSDP and scientific simulations (GROMACS, CFD, Monte Carlo).
+- WAN training with low-communication methods (DiLoCo-style) as research.
+
+## Stage 7: Rust and Go
+
+- Node agent rewritten in Go or Rust as a single static binary (protocol is isolated in one module).
+- `gltf-preview` workload in Rust (wgpu): thumbnails and product renders next to Blender.
+
+## Stage 8: product
+
+- GPU-hour credits and billing, quotas, priorities and preemption.
