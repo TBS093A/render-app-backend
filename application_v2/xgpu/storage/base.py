@@ -27,6 +27,9 @@ class Storage(Protocol):
     def list(self, prefix: str) -> list[str]:
         """Keys of the objects under ``prefix``, sorted."""
 
+    def sizes(self, prefix: str) -> dict[str, int]:
+        """Size in bytes of every object under ``prefix``, by key."""
+
     def delete_prefix(self, prefix: str) -> None:
         """Remove every object under ``prefix``."""
 
@@ -70,6 +73,9 @@ class FakeStorage:
 
     def list(self, prefix: str) -> list[str]:
         return sorted(key for key in self.objects if key.startswith(prefix))
+
+    def sizes(self, prefix: str) -> dict[str, int]:
+        return {key: len(self.contents.get(key, b"")) for key in self.list(prefix)}
 
     def delete_prefix(self, prefix: str) -> None:
         self.objects = {key for key in self.objects if not key.startswith(prefix)}
@@ -128,6 +134,10 @@ class MinioStorage:
 
     def list(self, prefix: str) -> list[str]:
         return sorted(obj.object_name for obj in self._client.list_objects(self._bucket, prefix=prefix, recursive=True))
+
+    def sizes(self, prefix: str) -> dict[str, int]:
+        objects = self._client.list_objects(self._bucket, prefix=prefix, recursive=True)
+        return {obj.object_name: obj.size for obj in objects}
 
     def read(self, key: str, max_bytes: int) -> bytes:
         size = self._client.stat_object(self._bucket, key).size

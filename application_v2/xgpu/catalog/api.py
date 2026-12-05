@@ -1,20 +1,23 @@
-"""3D models, AI models and renders.
+"""3D models, AI models, renders and datasets.
 
 Access rules come from ``xgpu.authz`` (one policy for every shared resource); files are moved by
 clients and agents through presigned URLs from the ``Storage`` port, never through the backend.
 """
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from xgpu.auth.deps import get_current_active_user
 from xgpu.authz.guards import load_editable, load_readable, load_removable
-from xgpu.authz.policy import AI_MODELS, RENDERS, THREE_D_MODELS, SharedResource, can_edit, visible
-from xgpu.catalog.models import AiModel, ThreeDModel
+from xgpu.authz.policy import AI_MODELS, DATASETS, RENDERS, THREE_D_MODELS, SharedResource, can_edit, visible
+from xgpu.catalog.models import AiModel, Dataset, ThreeDModel
 from xgpu.catalog.schemas import (
     AiModelCreateSchema,
     AiModelResponseSchema,
     AiModelUpdateSchema,
+    DatasetCreateSchema,
+    DatasetResponseSchema,
+    DatasetUpdateSchema,
     StoredFile,
     ThreeDModelCreateSchema,
     ThreeDModelResponseSchema,
@@ -29,6 +32,7 @@ from xgpu.identity.models import User
 from xgpu.pagination import Page, PageParams, paginate
 from xgpu.storage.base import Storage
 from xgpu.storage.deps import get_storage
+from xgpu.storage.files import FileSchema, file_page, folder_query
 
 router = APIRouter(tags=["catalog"])
 
@@ -273,4 +277,106 @@ def delete_ai_model(
     model = load_removable(db, current_user, AI_MODELS, model_id)
     response = AiModelResponseSchema.model_validate(model)
     _remove(db, storage, model)
+    return response
+
+
+# --- datasets -----------------------------------------------------------------------------------
+
+
+def _dataset(dataset: Dataset, user: User, storage: Storage) -> DatasetResponseSchema:
+    data = DatasetResponseSchema.model_validate(dataset)
+    if not dataset.sealed and can_edit(user, dataset):
+        data.upload = UploadPolicy(**storage.presign_post(dataset.storage_prefix))
+    return data
+
+
+@router.get("/datasets", response_model=Page[DatasetResponseSchema])
+def get_datasets(
+    params: PageParams = Depends(),
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db),
+):
+    return _list(db, current_user, DATASETS, params, DatasetResponseSchema)
+
+
+@router.get("/datasets/{dataset_id}", response_model=DatasetResponseSchema)
+def get_dataset(
+    dataset_id: int,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db),
+    storage: Storage = Depends(get_storage),
+):
+    return _dataset(load_readable(db, current_user, DATASETS, dataset_id), current_user, storage)
+
+
+@router.get("/datasets/{dataset_id}/files", response_model=Page[FileSchema])
+def get_dataset_files(
+    dataset_id: int,
+    params: PageParams = Depends(),
+    folder: str = folder_query(),
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db),
+    storage: Storage = Depends(get_storage),
+):
+    dataset = load_readable(db, current_user, DATASETS, dataset_id)
+    return file_page(storage, dataset.storage_prefix, folder, params)
+
+
+@router.post("/datasets", response_model=DatasetResponseSchema)
+def create_dataset(
+    data: DatasetCreateSchema,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db),
+    storage: Storage = Depends(get_storage),
+):
+    """An open dataset: upload its files with the returned policy, then seal it."""
+    dataset = _save(db, Dataset(user_id=current_user.id, **data.model_dump()))
+    return _dataset(dataset, current_user, storage)
+
+
+@router.post("/datasets/{dataset_id}/seal", response_model=DatasetResponseSchema)
+def seal_dataset(
+    dataset_id: int,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db),
+    storage: Storage = Depends(get_storage),
+):
+    """Count the uploaded files and freeze the dataset: from now on it can be a job input."""
+    dataset = load_editable(db, current_user, DATASETS, dataset_id)
+    if dataset.sealed:
+        raise HTTPException(status_code=409, detail="The dataset is already sealed")
+    sizes = storage.sizes(dataset.storage_prefix)
+    if not sizes:
+        raise HTTPException(status_code=422, detail="Upload files before sealing the dataset")
+    dataset.seal(len(sizes), sum(sizes.values()))
+    db.commit()
+    return _dataset(dataset, current_user, storage)
+
+
+@router.put("/datasets/{dataset_id}", response_model=DatasetResponseSchema)
+def update_dataset(
+    dataset_id: int,
+    data: DatasetUpdateSchema,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db),
+    storage: Storage = Depends(get_storage),
+):
+    dataset = load_editable(db, current_user, DATASETS, dataset_id)
+    for field, value in data.model_dump(exclude_unset=True).items():
+        if value is not None or field == "description":
+            setattr(dataset, field, value)
+    db.commit()
+    return _dataset(dataset, current_user, storage)
+
+
+@router.delete("/datasets/{dataset_id}", response_model=DatasetResponseSchema)
+def delete_dataset(
+    dataset_id: int,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db),
+    storage: Storage = Depends(get_storage),
+):
+    dataset = load_removable(db, current_user, DATASETS, dataset_id)
+    response = DatasetResponseSchema.model_validate(dataset)
+    _remove(db, storage, dataset)
     return response

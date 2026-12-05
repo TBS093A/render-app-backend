@@ -1,0 +1,69 @@
+"""Datasets as job inputs, shared by every workload that reads one.
+
+- ``readable_dataset`` (validate): the dataset exists, the user may read it and it is sealed,
+- ``dataset_files`` (resolve): its file keys, filtered by extension, frozen in the job params,
+- ``dataset_inputs`` (build_assignment): ``Assignment.inputs`` downloading some of those files.
+
+Sealed datasets never change, so the frozen keys stay valid for every attempt and check task.
+"""
+
+from __future__ import annotations
+
+import posixpath
+import random
+
+from xgpu.authz.policy import DATASETS, can_read
+from xgpu.catalog.models import Dataset
+from xgpu.workloads.base import WorkloadError
+
+# Keys are stored in the job params: bounded so a job row stays small.
+MAX_INPUT_FILES = 10_000
+
+
+def readable_dataset(db, user, dataset_id: int) -> Dataset:
+    dataset = db.get(Dataset, dataset_id)
+    if dataset is None:
+        raise WorkloadError("Dataset not found", status_code=404)
+    if not can_read(db, user, dataset, DATASETS):
+        raise WorkloadError("Not enough permissions for this dataset", status_code=403)
+    if not dataset.sealed:
+        raise WorkloadError("Seal the dataset before using it as a job input")
+    return dataset
+
+
+def extension(key: str) -> str:
+    """Lower-case extension of ``key``, or "" when it is not plain alphanumeric (user data)."""
+    suffix = posixpath.splitext(key)[1].lower().lstrip(".")
+    return suffix if suffix.isascii() and suffix.isalnum() and len(suffix) <= 10 else ""
+
+
+def dataset_files(storage, dataset: Dataset, extensions: frozenset[str] | None = None) -> list[str]:
+    """Keys of the dataset's files (with one of ``extensions``), sorted; at least one."""
+    keys = [key for key in storage.list(dataset.storage_prefix) if extensions is None or extension(key) in extensions]
+    if not keys:
+        wanted = f" ({', '.join(sorted(extensions))})" if extensions else ""
+        raise WorkloadError(f"Dataset {dataset.name!r} has no input files{wanted}")
+    if len(keys) > MAX_INPUT_FILES:
+        raise WorkloadError(f"Dataset {dataset.name!r} has {len(keys)} files; a job takes at most {MAX_INPUT_FILES}")
+    return keys
+
+
+def pick(keys: list[str], seed: int, index: int, purpose: str) -> int:
+    """Position in ``keys`` of the file used for item ``index``: drawn from (seed, index) only, on
+    its own stream (so it neither depends on nor shifts other random draws)."""
+    return random.Random(f"xgpu:{purpose}:{seed}:{index}").randrange(len(keys))
+
+
+def local_path(directory: str, keys: list[str], position: int) -> str:
+    """Where file ``position`` is downloaded: a name made of its position (never of the key, which
+    is user data) and its extension."""
+    suffix = extension(keys[position])
+    return f"{directory}/{position:06d}" + (f".{suffix}" if suffix else "")
+
+
+def dataset_inputs(storage, keys: list[str], positions, directory: str) -> list[dict[str, str]]:
+    """``Assignment.inputs`` for the files at ``positions`` (each downloaded once)."""
+    return [
+        {"url": storage.presign_get(keys[position]), "path": local_path(directory, keys, position)}
+        for position in sorted(set(positions))
+    ]

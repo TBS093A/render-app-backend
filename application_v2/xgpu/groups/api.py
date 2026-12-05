@@ -14,6 +14,7 @@ from xgpu.auth.deps import get_current_active_user
 from xgpu.authz.guards import FORBIDDEN, load
 from xgpu.authz.policy import (
     AI_MODELS,
+    DATASETS,
     JOBS,
     RENDERS,
     SERVERS,
@@ -243,4 +244,5 @@ _link_routes("3d-models", "3d_model", THREE_D_MODELS, int)
 _link_routes("ai-models", "ai_model", AI_MODELS, int)
 _link_routes("servers", "server", SERVERS, int)
 _link_routes("renders", "render", RENDERS, int)
+_link_routes("datasets", "dataset", DATASETS, int)
 _link_routes("jobs", "job", JOBS, str)

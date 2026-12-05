@@ -23,6 +23,7 @@ from xgpu.jobs.domain import JOB_TERMINAL, JobStatus
 from xgpu.jobs.models import Job
 from xgpu.storage.base import Storage
 from xgpu.storage.deps import get_storage
+from xgpu.storage.files import FileSchema, file_page, folder_query
 from xgpu.workloads.base import all_workloads, get_workload
 
 router = APIRouter(tags=["jobs"])
@@ -200,16 +201,11 @@ def attempt_log(
     return {"url": storage.presign_get(key)}
 
 
-class OutputFileSchema(BaseModel):
-    name: str  # path under the job's output prefix, e.g. "labels/coco_000000_000024.json"
-    url: str  # presigned download link
-
-
-@router.get("/jobs/{job_id}/outputs", response_model=Page[OutputFileSchema])
+@router.get("/jobs/{job_id}/outputs", response_model=Page[FileSchema])
 def job_outputs(
     job_id: str,
     params: PageParams = Depends(),
-    folder: str = Query(default="", max_length=200, pattern=r"^([A-Za-z0-9_-][A-Za-z0-9_.-]*/)*$"),
+    folder: str = folder_query(),
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),
     storage: Storage = Depends(get_storage),
@@ -220,14 +216,7 @@ def job_outputs(
     prefix = get_workload(job.workload_type).output_prefix(job)
     if prefix is None:
         raise HTTPException(status_code=404, detail="This workload stores no output files")
-    keys = storage.list(prefix + folder)
-    page = keys[(params.page - 1) * params.limit : params.page * params.limit]
-    return {
-        "page": params.page,
-        "limit": params.limit,
-        "total_count": len(keys),
-        "items": [{"name": key[len(prefix) :], "url": storage.presign_get(key)} for key in page],
-    }
+    return file_page(storage, prefix, folder, params)
 
 
 @router.websocket("/jobs/{job_id}/events")

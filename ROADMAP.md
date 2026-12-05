@@ -98,12 +98,18 @@ change (pytest on real PostgreSQL), migrations through Alembic only.
 - [ ] Next: the items below.
 
 Embarrassingly parallel first:
-- Synthetic data, more: HDRI backgrounds (needs non-.blend assets in the catalog as job inputs);
-  keypoints; object placement beyond yaw (scatter, physics drop).
-  Done: segmentation masks (COCO RLE), depth, occlusion-aware boxes (`segmentation`); object yaw,
-  material tints and random backgrounds (`object_yaw_max`, `material_variation`,
-  `random_background`).
-- Batch inference: embeddings for RAG, Whisper transcription, OCR, image captioning, classification.
+- [x] Datasets (`/datasets`): folders of input files. Sealed datasets are immutable and are the
+  only ones jobs accept. They are shared like AI models, and synthetic job results become
+  datasets. Workloads read them through `workloads/inputs.py`: keys are frozen at submission
+  and each task downloads only the files it needs.
+- Synthetic data, more: keypoints; object placement beyond yaw (scatter, physics drop).
+  Done:
+  - segmentation masks (COCO RLE), depth and occlusion-aware boxes (`segmentation`);
+  - object yaw, material tints and random backgrounds (`object_yaw_max`, `material_variation`,
+    `random_background`);
+  - HDRI backgrounds from a dataset (`background_dataset_id`).
+- Batch inference over a dataset: embeddings for RAG, Whisper transcription, OCR, image captioning,
+  classification.
 - Image and video generation (Stable Diffusion, Flux).
 - Photogrammetry, NeRF, Gaussian Splatting → models straight into the 3D catalog.
 - Hyperparameter sweeps and model benchmarks.

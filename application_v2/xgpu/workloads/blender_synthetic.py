@@ -12,7 +12,12 @@ with ``segmentation`` also ``passes/img_<index>.exr`` (object id, depth), and on
 chunk, ``labels/coco_<start>_<end>.json`` (masks and boxes of the visible part, categories, plus
 camera pose, intrinsics and sun per image). The files are not merged into one COCO file (that
 would mean reading every chunk inside the scheduler pass); COCO files with disjoint image ids
-are merged by concatenating ``images`` and ``annotations``.
+are merged by concatenating ``images`` and ``annotations``. The finished output is registered as a
+sealed dataset of the job's owner.
+
+With ``background_dataset_id`` the HDRIs of that dataset are frozen at submission; the HDRI of
+each image is picked from (seed, index) by the backend, so a task downloads only its own ones to
+``/work/in/backgrounds/`` and a check task gets the same file as the original.
 """
 
 from __future__ import annotations
@@ -22,8 +27,10 @@ from pathlib import Path
 
 from pydantic import Field, model_validator
 
+from xgpu.catalog.models import Dataset
 from xgpu.verification.images import compare_stored_frames
 from xgpu.workloads.base import (
+    WORK_IN,
     WORK_OUT,
     Assignment,
     AssignmentContext,
@@ -41,8 +48,11 @@ from xgpu.workloads.blender import (
     blender_command,
     scene_settings,
 )
+from xgpu.workloads.inputs import dataset_files, dataset_inputs, local_path, pick, readable_dataset
 
 SCRIPT = (Path(__file__).parent / "blender_scripts" / "synthetic.py").read_text()
+HDRI_EXTENSIONS = frozenset({"hdr", "exr"})
+BACKGROUNDS_DIR = f"{WORK_IN}/backgrounds"
 
 # (lower, upper) parameter pairs drawn from per image
 RANGES = {
@@ -83,6 +93,9 @@ class BlenderSyntheticParams(BlenderSceneParams):
         default=0.0, ge=0, le=1, description="0: materials as modelled, 1: any hue, saturation and brightness shifts"
     )
     random_background: bool = Field(default=False, description="A random world colour behind the objects")
+    background_dataset_id: int | None = Field(
+        default=None, description="Sealed dataset of HDRIs (.hdr, .exr): each image gets one at a random rotation"
+    )
     background_strength_min: float = Field(default=0.2, ge=0, le=100)
     background_strength_max: float = Field(default=1.5, ge=0, le=100)
 
@@ -93,6 +106,8 @@ class BlenderSyntheticParams(BlenderSceneParams):
                 raise ValueError(f"{low} must be <= {high}")
         if self.segmentation and self.engine != RenderEngine.CYCLES:
             raise ValueError("segmentation needs the CYCLES engine (object index pass)")
+        if self.random_background and self.background_dataset_id is not None:
+            raise ValueError("choose random_background or background_dataset_id, not both")
         return self
 
 
@@ -123,7 +138,27 @@ class BlenderSynthetic(BlenderWorkload):
     def output_prefix(job) -> str:
         return f"{job.user_id}/datasets/{job.id}/"
 
-    def script_args(self, params: BlenderSyntheticParams, start: int, end: int) -> dict:
+    def validate(self, db, user, raw_params):
+        params: BlenderSyntheticParams = super().validate(db, user, raw_params)
+        if params.background_dataset_id is not None:
+            readable_dataset(db, user, params.background_dataset_id)
+        return params
+
+    def resolve(self, db, params: BlenderSyntheticParams, storage) -> dict:
+        resolved = super().resolve(db, params, storage)
+        if params.background_dataset_id is not None:
+            dataset = db.get(Dataset, params.background_dataset_id)
+            resolved["_backgrounds"] = dataset_files(storage, dataset, HDRI_EXTENSIONS)
+        return resolved
+
+    @staticmethod
+    def background_positions(keys: list[str] | None, seed: int, start: int, end: int) -> dict[int, int]:
+        """Image index -> position of its HDRI in the frozen ``keys`` (none without a dataset)."""
+        if not keys:
+            return {}
+        return {index: pick(keys, seed, index, "background") for index in range(start, end + 1)}
+
+    def script_args(self, params: BlenderSyntheticParams, start: int, end: int, backgrounds: dict | None = None) -> dict:
         ranges = {key: [getattr(params, low), getattr(params, high)] for key, (low, high) in RANGES.items()}
         return {
             "out": WORK_OUT,
@@ -135,22 +170,30 @@ class BlenderSynthetic(BlenderWorkload):
             "object_yaw_max": params.object_yaw_max,
             "material_variation": params.material_variation,
             "random_background": params.random_background,
+            "backgrounds": {str(index): path for index, path in (backgrounds or {}).items()},
             **ranges,
         }
 
-    def build_command(self, params: BlenderSyntheticParams, start: int, end: int) -> list[str]:
+    def build_command(
+        self, params: BlenderSyntheticParams, start: int, end: int, backgrounds: dict | None = None
+    ) -> list[str]:
+        """``backgrounds``: image index -> local path of its HDRI."""
         settings = "\n".join(["import bpy", "s = bpy.context.scene", *scene_settings(params)])
-        arguments = f"import json\nARGS = json.loads({json.dumps(self.script_args(params, start, end))!r})"
+        args = self.script_args(params, start, end, backgrounds)
+        arguments = f"import json\nARGS = json.loads({json.dumps(args)!r})"
         return blender_command(params, f"{settings}\n{arguments}\n{SCRIPT}", [])
 
     def build_assignment(self, ctx: AssignmentContext) -> Assignment:
         params: BlenderSyntheticParams = self.parse(ctx.job.params)
         spec = ctx.task.spec
         prefix = check_prefix(ctx.job, ctx.task) if ctx.task.is_check else self.output_prefix(ctx.job)
+        keys = ctx.job.params.get("_backgrounds")
+        positions = self.background_positions(keys, params.seed, spec["start"], spec["end"])
+        backgrounds = {index: local_path(BACKGROUNDS_DIR, keys, position) for index, position in positions.items()}
         return Assignment(
             image=self.image(),
-            command=self.build_command(params, spec["start"], spec["end"]),
-            inputs=self.scene_input(ctx),
+            command=self.build_command(params, spec["start"], spec["end"], backgrounds),
+            inputs=self.scene_input(ctx) + dataset_inputs(ctx.storage, keys or [], positions.values(), BACKGROUNDS_DIR),
             outputs=upload_outputs(ctx.storage, prefix),
             progress=frame_progress(r"Synth:(\d+)", spec["start"], spec["end"]),
         )
@@ -166,12 +209,26 @@ class BlenderSynthetic(BlenderWorkload):
         return compare_stored_frames(storage, self.output_prefix(job) + name, check_prefix(job, check) + name)
 
     def finalize(self, db, job) -> dict:
+        """The output becomes a sealed dataset of the job's owner (usable as input of other jobs)."""
         params: BlenderSyntheticParams = self.parse(job.params)
         prefix = self.output_prefix(job)
+        label_files = len(index_chunks(params.images, params.images_per_task))  # labels/coco_<s>_<e>.json
+        files_per_image = 2 if params.segmentation else 1  # images/*.png (+ passes/*.exr)
+        dataset = Dataset(
+            user_id=job.user_id,
+            name=params.name or f"synthetic {job.id[:8]}",
+            description=f"blender-synthetic, seed {params.seed}, {params.images} images",
+            path=prefix,
+            job_id=job.id,
+        )
+        dataset.seal(params.images * files_per_image + label_files)
+        db.add(dataset)
+        db.flush()
         return {
             "path": prefix,
+            "dataset_id": dataset.id,
             "images": params.images,
-            "label_files": len(index_chunks(params.images, params.images_per_task)),  # labels/coco_<s>_<e>.json
+            "label_files": label_files,
             "seed": params.seed,
         }
 

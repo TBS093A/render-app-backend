@@ -20,7 +20,8 @@ Domain randomisation, each off by default and drawn after the camera and sun (so
 does not change the cameras): ``object_yaw_max`` turns each labelled object around the vertical
 axis through its origin, ``material_variation`` tints each object's materials (hue, saturation,
 value in front of every Principled BSDF Base Color, on per-object copies), ``random_background``
-replaces the world with a random colour and strength.
+replaces the world with a random colour and strength, ``backgrounds`` (image index -> HDRI file,
+picked by the backend from a dataset) with that HDRI at a random rotation and strength.
 
 Each image also carries ``xgpu``: camera pose (camera-to-world, Blender convention: -Z forward),
 pinhole intrinsics, the sun and whatever was randomised. Depth is the distance along the camera axis in scene units
@@ -152,18 +153,26 @@ if VARIATION:
                 tree.links.new(hsv.outputs["Color"], base)
                 nodes.append(hsv)
 
-background = None
-if args.get("random_background"):
+HDRIS = args.get("backgrounds") or {}  # image index (str) -> local path of its HDRI
+background = environment = mapping = None
+if args.get("random_background") or HDRIS:
     world = scene.world.copy() if scene.world else bpy.data.worlds.new("xgpu_world")
     scene.world = world
     world.use_nodes = True
     tree = world.node_tree
     output = next((n for n in tree.nodes if n.type == "OUTPUT_WORLD"), None) or tree.nodes.new("ShaderNodeOutputWorld")
     background = tree.nodes.new("ShaderNodeBackground")
-    tree.links.new(background.outputs["Background"], output.inputs["Surface"])  # replaces any HDRI
+    tree.links.new(background.outputs["Background"], output.inputs["Surface"])  # replaces the scene's world
+    if HDRIS:
+        # HDRI around the scene, turned around the vertical axis: Generated coordinates -> Mapping
+        environment = tree.nodes.new("ShaderNodeTexEnvironment")
+        mapping = tree.nodes.new("ShaderNodeMapping")
+        tree.links.new(tree.nodes.new("ShaderNodeTexCoord").outputs["Generated"], mapping.inputs["Vector"])
+        tree.links.new(mapping.outputs["Vector"], environment.inputs["Vector"])
+        tree.links.new(environment.outputs["Color"], background.inputs["Color"])
 
 
-def randomise(rng):
+def randomise(rng, index):
     """Object yaw, material tints and background for one image (each only when enabled)."""
     drawn = {}
     if YAW:
@@ -186,7 +195,19 @@ def randomise(rng):
                 node.inputs["Saturation"].default_value = saturation
                 node.inputs["Value"].default_value = value
             drawn["material_tint"][obj.name] = {"hue": hue, "saturation": saturation, "value": value}
-    if background is not None:
+    if environment is not None:
+        # the HDRI itself was picked by the backend (only the chosen files are downloaded)
+        path = HDRIS[str(index)]
+        environment.image = bpy.data.images.load(path, check_existing=True)
+        rotation = rng.uniform(0.0, 2 * math.pi)
+        mapping.inputs["Rotation"].default_value = (0.0, 0.0, rotation)
+        background.inputs["Strength"].default_value = rng.uniform(*args["background_strength"])
+        drawn["background"] = {
+            "hdri": os.path.basename(path),
+            "rotation_z": math.degrees(rotation),
+            "strength": background.inputs["Strength"].default_value,
+        }
+    elif background is not None:
         color = colorsys.hsv_to_rgb(rng.random(), rng.uniform(0.0, 0.6), rng.uniform(0.05, 1.0))
         background.inputs["Color"].default_value = (*color, 1.0)
         background.inputs["Strength"].default_value = rng.uniform(*args["background_strength"])
@@ -234,7 +255,7 @@ def filling_distance(lens):
     return radius / math.sin(math.atan(narrow / lens))
 
 
-def place(rng):
+def place(rng, index):
     """Camera and sun for one image; returns what the label records about them."""
     camera.data.lens = rng.uniform(*args["focal_length"])
     distance = filling_distance(camera.data.lens) * rng.uniform(*args["camera_distance"])
@@ -245,7 +266,7 @@ def place(rng):
     )
     sun.rotation_euler = (math.radians(rng.uniform(0.0, 60.0)), 0.0, rng.uniform(0.0, 2 * math.pi))
     sun.data.energy = rng.uniform(*args["sun_strength"])
-    randomised = randomise(rng)  # drawn after the camera and sun: datasets without it stay the same
+    randomised = randomise(rng, index)  # drawn after the camera and sun: datasets without it stay the same
     bpy.context.view_layer.update()
     focal_px = camera.data.lens * max(width, height) / camera.data.sensor_width  # sensor fit AUTO
     return {
@@ -282,7 +303,7 @@ os.makedirs(f"{OUT}/labels", exist_ok=True)
 images, annotations = [], []
 start, end = args["start"], args["end"]
 for index in range(start, end + 1):
-    pose = place(random.Random(args["seed"] * 1_000_003 + index))
+    pose = place(random.Random(args["seed"] * 1_000_003 + index), index)
     name = f"img_{index:06d}"
     scene.render.filepath = f"{OUT}/images/{name}.png"
     if passes_slot is not None:
