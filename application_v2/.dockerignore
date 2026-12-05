@@ -1,0 +1,11 @@
+.env
+.env.*
+!.env.example
+.tox/
+__pycache__/
+*.pyc
+tests/
+plan.prompt.md
+docker.compose.sh
+Dockerfile
+.dockerignore
