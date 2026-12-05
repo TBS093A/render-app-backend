@@ -22,9 +22,11 @@ change (pytest on real PostgreSQL), migrations through Alembic only.
 
 ## Stage 1: a real render
 
-- Headless Blender image (official Blender build, CUDA/OptiX), set as `XGPU_BLENDER_IMAGE`.
-- One full job on real Docker and MinIO (CPU on machines without NVIDIA), then on a GPU node.
-- Logs stored in object storage; only the tail lives in the database.
+- [x] Headless Blender image (Blender 4.2 LTS, CUDA/OptiX), set as `XGPU_BLENDER_IMAGE`.
+- [x] One full job on real Docker and MinIO on the CPU (render, then video, through the UI).
+- [ ] The same on a GPU node (OptiX/CUDA, NVENC).
+- [x] Full attempt logs in object storage (uploaded by the agent, presigned link in the job
+  details); only the tail lives in the database.
 
 ## Stage 2: develop, CI, deployment
 
