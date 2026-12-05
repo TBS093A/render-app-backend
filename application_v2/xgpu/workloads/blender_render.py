@@ -16,6 +16,8 @@ from xgpu.authz.policy import THREE_D_MODELS, can_read
 from xgpu.catalog.models import ThreeDModel, ThreeDRender
 from xgpu.config import get_settings
 from xgpu.workloads.base import (
+    WORK_IN,
+    WORK_OUT,
     Assignment,
     AssignmentContext,
     GroupSpec,
@@ -23,11 +25,10 @@ from xgpu.workloads.base import (
     TaskSpec,
     Workload,
     WorkloadError,
+    frame_progress,
     register,
+    upload_outputs,
 )
-
-WORK_IN = "/work/in"
-WORK_OUT = "/work/out"
 
 
 class RenderEngine(str, enum.Enum):
@@ -93,7 +94,7 @@ class BlenderRender(Workload):
             raise WorkloadError("blender-render needs a .blend model")
         return params
 
-    def resolve(self, db, params: BlenderRenderParams) -> dict:
+    def resolve(self, db, params: BlenderRenderParams, storage) -> dict:
         model = db.query(ThreeDModel).filter(ThreeDModel.id == params.model_id).first()
         return {"_model_path": model.path}
 
@@ -139,18 +140,12 @@ class BlenderRender(Workload):
         params: BlenderRenderParams = self.parse(ctx.job.params)
         spec = ctx.task.spec
         model_path = ctx.job.params.get("_model_path")
-        prefix = self.output_prefix(ctx.job)
         return Assignment(
             image=get_settings().blender_image,
             command=self.build_command(params, spec["frame_start"], spec["frame_end"]),
             inputs=[{"url": ctx.storage.presign_get(model_path), "path": f"{WORK_IN}/scene.blend"}],
-            outputs={"local_dir": WORK_OUT, "prefix": prefix, "upload": ctx.storage.presign_post(prefix)},
-            progress={
-                "pattern": r"Fra:(\d+)",
-                "kind": "frame",
-                "frame_start": spec["frame_start"],
-                "frame_end": spec["frame_end"],
-            },
+            outputs=upload_outputs(ctx.storage, self.output_prefix(ctx.job)),
+            progress=frame_progress(r"Fra:(\d+)", spec["frame_start"], spec["frame_end"]),
         )
 
     def finalize(self, db, job) -> dict:

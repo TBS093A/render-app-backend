@@ -21,6 +21,12 @@ if TYPE_CHECKING:
     from xgpu.storage.base import Storage
 
 
+# Container paths every workload uses: inputs are downloaded under WORK_IN, everything the
+# command writes to WORK_OUT is uploaded to the assignment's output prefix.
+WORK_IN = "/work/in"
+WORK_OUT = "/work/out"
+
+
 class WorkloadError(Exception):
     """Invalid job request; ``status_code`` is used by the API."""
 
@@ -59,6 +65,16 @@ class Assignment:
     progress: dict[str, Any] | None = None  # how the agent turns log lines into 0..1
 
 
+def upload_outputs(storage: Storage, prefix: str, local_dir: str = WORK_OUT) -> dict[str, Any]:
+    """``Assignment.outputs``: upload every file the command wrote to ``local_dir`` under ``prefix``."""
+    return {"local_dir": local_dir, "prefix": prefix, "upload": storage.presign_post(prefix)}
+
+
+def frame_progress(pattern: str, frame_start: int, frame_end: int) -> dict[str, Any]:
+    """``Assignment.progress``: the first group of ``pattern`` is the frame being worked on."""
+    return {"pattern": pattern, "kind": "frame", "frame_start": frame_start, "frame_end": frame_end}
+
+
 @dataclass
 class AssignmentContext:
     job: Job
@@ -80,10 +96,11 @@ class Workload(ABC):
         except Exception as exc:  # pydantic.ValidationError
             raise WorkloadError(str(exc)) from exc
 
-    def resolve(self, db: Session, params: BaseModel) -> dict:
-        """Extra values stored with the job at submission (e.g. storage keys of inputs).
+    def resolve(self, db: Session, params: BaseModel, storage: Storage) -> dict:
+        """Extra values stored with the job at submission (e.g. storage keys of inputs), so every
+        attempt sees the same inputs. May raise WorkloadError (e.g. nothing to process).
 
-        Keys should start with ``_`` so they never collide with user parameters.
+        Keys start with ``_``: they never collide with user parameters and the API hides them.
         """
         return {}
 

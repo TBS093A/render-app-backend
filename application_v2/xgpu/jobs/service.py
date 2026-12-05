@@ -22,6 +22,7 @@ from xgpu.jobs.domain import (
     transition,
 )
 from xgpu.jobs.models import Attempt, Job, Task, TaskGroup
+from xgpu.storage.base import Storage
 from xgpu.workloads.base import get_workload
 
 LOG_TAIL_LINES = 200
@@ -33,6 +34,7 @@ def find_submitted(db: Session, user: User, idempotency_key: str) -> Job | None:
 
 def submit_job(
     db: Session,
+    storage: Storage,
     user: User,
     workload_type: str,
     raw_params: dict,
@@ -42,7 +44,7 @@ def submit_job(
     workload = get_workload(workload_type)
     params = workload.validate(db, user, raw_params or {})
     groups = workload.plan(params)
-    stored = {**params.model_dump(mode="json"), **workload.resolve(db, params)}
+    stored = {**params.model_dump(mode="json"), **workload.resolve(db, params, storage)}
     job = Job(
         user_id=user.id,
         workload_type=workload.name,

@@ -75,6 +75,8 @@ class Settings:
     token_cleanup_interval_seconds: int = field(default_factory=lambda: _int("XGPU_TOKEN_CLEANUP_INTERVAL", 3 * 3600))
 
     blender_image: str = field(default_factory=lambda: os.getenv("XGPU_BLENDER_IMAGE", "linuxserver/blender:4.2.3"))
+    # ffmpeg with no entrypoint (the command starts with "ffmpeg"); render-app-scripts images/ffmpeg
+    ffmpeg_image: str = field(default_factory=lambda: os.getenv("XGPU_FFMPEG_IMAGE", "xgpu-ffmpeg:6.1"))
 
 
 @lru_cache

@@ -21,6 +21,8 @@ from xgpu.identity.service import verify_token
 from xgpu.jobs import service
 from xgpu.jobs.domain import JOB_TERMINAL, JobStatus
 from xgpu.jobs.models import Job
+from xgpu.storage.base import Storage
+from xgpu.storage.deps import get_storage
 from xgpu.workloads.base import WorkloadError, all_workloads
 
 router = APIRouter(tags=["jobs"])
@@ -121,6 +123,7 @@ def create_job(
     idempotency_key: str | None = Header(default=None, max_length=128),
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),
+    storage: Storage = Depends(get_storage),
 ):
     """Submit a job. With an ``Idempotency-Key`` header a retried request (e.g. after a dropped
     connection) returns the job created by the first one, with status 200 instead of 201."""
@@ -128,7 +131,9 @@ def create_job(
         response.status_code = 200
         return _detail(existing)
     try:
-        job = service.submit_job(db, current_user, data.workload_type, data.params, data.priority, idempotency_key)
+        job = service.submit_job(
+            db, storage, current_user, data.workload_type, data.params, data.priority, idempotency_key
+        )
         db.commit()
     except WorkloadError as exc:
         db.rollback()
