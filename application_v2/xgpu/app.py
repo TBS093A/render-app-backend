@@ -40,10 +40,10 @@ def run_migrations() -> None:
     command.upgrade(config, "head")
 
 
-def _scheduler_pass() -> None:
+def _scheduler_pass(storage: Storage) -> None:
     from xgpu.scheduling.reconciler import run_once
 
-    report = run_once()
+    report = run_once(storage)
     if report.ran:
         scheduler_passes.inc()
         scheduler_assigned.inc(report.assigned)
@@ -91,12 +91,16 @@ def create_app(
         tasks: list[asyncio.Task] = []
         if settings.background_loops:
             bus_ = app.state.bus
+            storage_ = app.state.storage
 
             def relay() -> None:
                 outbox_published.inc(relay_outbox(bus_))
 
+            def schedule() -> None:
+                _scheduler_pass(storage_)
+
             tasks = [
-                asyncio.create_task(_loop("scheduler", settings.scheduler_interval_seconds, _scheduler_pass)),
+                asyncio.create_task(_loop("scheduler", settings.scheduler_interval_seconds, schedule)),
                 asyncio.create_task(_loop("outbox", 0.5, relay)),
                 asyncio.create_task(_loop("token_cleanup", settings.token_cleanup_interval_seconds, _token_cleanup)),
             ]
@@ -126,6 +130,7 @@ def create_app(
     from xgpu.identity.api import router as identity_router
     from xgpu.jobs.api import router as jobs_router
     from xgpu.observability import router as observability_router
+    from xgpu.pipelines.api import router as pipelines_router
 
     for router in (
         identity_router,
@@ -133,6 +138,7 @@ def create_app(
         compute_router,
         groups_router,
         jobs_router,
+        pipelines_router,
         agent_router,
         observability_router,
     ):

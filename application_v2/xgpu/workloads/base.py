@@ -88,6 +88,17 @@ class Workload(ABC):
     name: ClassVar[str]
     params_model: ClassVar[type[BaseModel]]
     description: ClassVar[str] = ""
+    # Pipelines: which workloads this one can follow, and which of its params come from the
+    # previous job's result: {previous workload: {param: result key}}.
+    chains_from: ClassVar[dict[str, dict[str, str]]] = {}
+
+    def bind(self, previous: Job) -> dict:
+        """Params taken from the result of ``previous`` (the step before this one in a pipeline)."""
+        binding = self.chains_from.get(previous.workload_type)
+        if binding is None:
+            raise WorkloadError(f"{self.name} cannot follow {previous.workload_type}")
+        result = previous.result or {}
+        return {param: result.get(key) for param, key in binding.items()}
 
     def validate(self, db: Session, user: User, raw_params: dict) -> BaseModel:
         """Parse and authorise the parameters; raise WorkloadError when they are not acceptable."""

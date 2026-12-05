@@ -191,7 +191,7 @@ class Api:
     def schedule(self, now: datetime | None = None):
         from xgpu.scheduling.reconciler import run_once
 
-        return run_once(now)
+        return run_once(self.storage, now)
 
     def relay(self) -> int:
         return relay_outbox(self.bus)

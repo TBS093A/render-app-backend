@@ -86,6 +86,7 @@ class VideoEncode(Workload):
     name = "video-encode"
     params_model = VideoEncodeParams
     description = "Encode the frames of a render into an MP4 video (NVENC on the node's GPU, or CPU)."
+    chains_from = {"blender-render": {"render_id": "render_id"}}
 
     def validate(self, db, user, raw_params):
         params: VideoEncodeParams = super().validate(db, user, raw_params)

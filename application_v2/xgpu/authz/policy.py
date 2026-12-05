@@ -35,16 +35,17 @@ from xgpu.groups.models import (
 )
 from xgpu.identity.models import User, UserRole
 from xgpu.jobs.models import Job
+from xgpu.pipelines.models import Pipeline
 
 
 @dataclass(frozen=True)
 class SharedResource:
-    """An owned model (``user_id``) shared with groups through a link table."""
+    """An owned model (``user_id``), shared with groups through a link table when it has one."""
 
     name: str
     model: type
-    link: type
-    link_column: str
+    link: type | None = None
+    link_column: str | None = None
     public_column: str | None = None
 
     @property
@@ -57,6 +58,7 @@ AI_MODELS = SharedResource("AI model", AiModel, GroupAiModel, "model_id", public
 RENDERS = SharedResource("Render", ThreeDRender, GroupRender, "render_id")
 SERVERS = SharedResource("Server", Server, GroupServer, "server_id")
 JOBS = SharedResource("Job", Job, GroupJob, "job_id")
+PIPELINES = SharedResource("Pipeline", Pipeline)  # owner (and admins) only
 
 
 # --- group rules (semantics of the previous monolith) -------------------------------------------
@@ -143,7 +145,7 @@ def visible(db: Session, user: User, resource: SharedResource) -> Query:
     conditions = [resource.model.user_id == user.id]
     if resource.public_column:
         conditions.append(getattr(resource.model, resource.public_column).is_(True))
-    group_ids = readable_group_ids(db, user.id)
+    group_ids = readable_group_ids(db, user.id) if resource.link else set()
     if group_ids:
         shared_ids = select(resource.link_fk).where(resource.link.group_id.in_(group_ids))
         conditions.append(resource.model.id.in_(shared_ids))
@@ -163,6 +165,8 @@ def can_edit(user: User, obj) -> bool:
 def can_remove(db: Session, user: User, obj, resource: SharedResource) -> bool:
     if can_edit(user, obj):
         return True
+    if resource.link is None:
+        return False
     links = db.query(resource.link).filter(resource.link_fk == obj.id).all()
     return any(check_object_remove_permissions(db, link.group_id, user.id, obj.user_id) for link in links)
 

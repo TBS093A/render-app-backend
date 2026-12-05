@@ -6,7 +6,8 @@ Each pass compares the desired state (pending task groups, leases) with the obse
 1. attempts whose lease expired are LOST -> task retried or failed,
 2. servers without a recent heartbeat go OFFLINE,
 3. pending task groups are placed on servers (filter -> score, all-or-nothing gangs),
-4. job statuses are re-derived.
+4. job statuses are re-derived,
+5. pipelines whose current job finished move on (next step submitted) or end.
 
 Only one replica runs a pass at a time (transaction-scoped advisory lock); rows are locked with
 FOR UPDATE SKIP LOCKED so agent requests are never blocked for long.
@@ -28,7 +29,9 @@ from xgpu.events.outbox import emit, job_topic, server_topic
 from xgpu.jobs import service
 from xgpu.jobs.domain import ATTEMPT_ACTIVE, JOB_TERMINAL, AttemptStatus, JobStatus, TaskStatus, transition
 from xgpu.jobs.models import Attempt, Job, TaskGroup
+from xgpu.pipelines.service import advance_pipelines
 from xgpu.scheduling.placement import Candidate, place_group
+from xgpu.storage.base import Storage
 from xgpu.workloads.base import WorkloadError, get_workload
 
 logger = logging.getLogger(__name__)
@@ -43,6 +46,7 @@ class ReconcileReport:
     offline: int = 0
     assigned: int = 0
     finished_jobs: list[str] = field(default_factory=list)
+    finished_pipelines: list[str] = field(default_factory=list)
 
 
 def _try_lock(db: Session) -> bool:
@@ -200,7 +204,7 @@ def aggregate_active_jobs(db: Session, now: datetime) -> list[str]:
     return finished
 
 
-def reconcile(db: Session, now: datetime | None = None) -> ReconcileReport:
+def reconcile(db: Session, storage: Storage, now: datetime | None = None) -> ReconcileReport:
     """One scheduler pass inside the caller's transaction."""
     settings = get_settings()
     now = now or datetime.utcnow()
@@ -212,14 +216,16 @@ def reconcile(db: Session, now: datetime | None = None) -> ReconcileReport:
     report.offline = mark_offline(db, now, settings.heartbeat_timeout_seconds)
     report.assigned = assign_pending(db, now, settings.lease_seconds, settings.heartbeat_timeout_seconds)
     report.finished_jobs = aggregate_active_jobs(db, now)
+    db.flush()
+    report.finished_pipelines = advance_pipelines(db, storage, now)
     return report
 
 
-def run_once(now: datetime | None = None) -> ReconcileReport:
+def run_once(storage: Storage, now: datetime | None = None) -> ReconcileReport:
     from xgpu.db import unit_of_work
 
     with unit_of_work() as db:
-        return reconcile(db, now)
+        return reconcile(db, storage, now)
 
 
 __all__ = ["ReconcileReport", "reconcile", "run_once"]

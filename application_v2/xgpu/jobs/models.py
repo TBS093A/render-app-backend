@@ -44,9 +44,13 @@ class Job(Base):
     finished_at = Column(DateTime, nullable=True)
     # Client-chosen key (Idempotency-Key header): resubmitting with the same key returns this job.
     idempotency_key = Column(String(128), nullable=True)
+    # Set for the jobs of a pipeline: which pipeline and which step (0-based).
+    pipeline_id = Column(String(36), ForeignKey("pipelines.id", ondelete="SET NULL"), nullable=True, index=True)
+    pipeline_step = Column(Integer, nullable=True)
 
     __table_args__ = (UniqueConstraint("user_id", "idempotency_key", name="uq_jobs_user_idempotency_key"),)
 
+    pipeline = relationship("Pipeline", back_populates="jobs")
     groups = relationship("TaskGroup", back_populates="job", cascade="all, delete-orphan", order_by="TaskGroup.index")
     tasks = relationship("Task", back_populates="job", cascade="all, delete-orphan", order_by="Task.index")
 

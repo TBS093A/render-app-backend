@@ -5,9 +5,8 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, Header, Query, Response, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from xgpu.auth.deps import get_current_active_user
@@ -15,6 +14,7 @@ from xgpu.authz.guards import load_editable, load_readable
 from xgpu.authz.policy import JOBS, can_read, visible
 from xgpu.db import SessionLocal, get_db
 from xgpu.events.outbox import job_topic
+from xgpu.idempotency import submit_once
 from xgpu.identity.models import User
 from xgpu.pagination import Page, PageParams, paginate
 from xgpu.identity.service import verify_token
@@ -23,7 +23,7 @@ from xgpu.jobs.domain import JOB_TERMINAL, JobStatus
 from xgpu.jobs.models import Job
 from xgpu.storage.base import Storage
 from xgpu.storage.deps import get_storage
-from xgpu.workloads.base import WorkloadError, all_workloads
+from xgpu.workloads.base import all_workloads
 
 router = APIRouter(tags=["jobs"])
 
@@ -75,6 +75,8 @@ class JobSchema(BaseModel):
     created_at: datetime
     started_at: datetime | None
     finished_at: datetime | None
+    pipeline_id: str | None = None
+    pipeline_step: int | None = None
 
 
 class JobDetailSchema(JobSchema):
@@ -101,7 +103,13 @@ def _job_payload(job: Job) -> dict:
         "created_at": job.created_at,
         "started_at": job.started_at,
         "finished_at": job.finished_at,
+        "pipeline_id": job.pipeline_id,
+        "pipeline_step": job.pipeline_step,
     }
+
+
+def job_summary(job: Job) -> JobSchema:
+    return JobSchema(**_job_payload(job))
 
 
 def _detail(job: Job) -> JobDetailSchema:
@@ -110,8 +118,15 @@ def _detail(job: Job) -> JobDetailSchema:
 
 @router.get("/workloads")
 def list_workloads(current_user: User = Depends(get_current_active_user)):
+    """Workload types; ``chains_from`` says which workloads each can follow in a pipeline and
+    which of its params it takes from that workload's result."""
     return [
-        {"name": w.name, "description": w.description, "params_schema": w.params_model.model_json_schema()}
+        {
+            "name": w.name,
+            "description": w.description,
+            "params_schema": w.params_model.model_json_schema(),
+            "chains_from": w.chains_from,
+        }
         for w in all_workloads()
     ]
 
@@ -127,26 +142,15 @@ def create_job(
 ):
     """Submit a job. With an ``Idempotency-Key`` header a retried request (e.g. after a dropped
     connection) returns the job created by the first one, with status 200 instead of 201."""
-    if idempotency_key and (existing := service.find_submitted(db, current_user, idempotency_key)):
-        response.status_code = 200
-        return _detail(existing)
-    try:
-        job = service.submit_job(
+    job = submit_once(
+        db,
+        response,
+        idempotency_key,
+        lambda key: service.find_submitted(db, current_user, key),
+        lambda: service.submit_job(
             db, storage, current_user, data.workload_type, data.params, data.priority, idempotency_key
-        )
-        db.commit()
-    except WorkloadError as exc:
-        db.rollback()
-        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
-    except IntegrityError:
-        # A concurrent request with the same key committed first.
-        db.rollback()
-        existing = service.find_submitted(db, current_user, idempotency_key) if idempotency_key else None
-        if existing is None:
-            raise
-        response.status_code = 200
-        return _detail(existing)
-    db.refresh(job)
+        ),
+    )
     return _detail(job)
 
 
@@ -160,7 +164,7 @@ def list_jobs(
     query = visible(db, current_user, JOBS)
     if status:
         query = query.filter(Job.status == status)
-    return paginate(query, params, Job.created_at.desc(), lambda job: JobSchema(**_job_payload(job)))
+    return paginate(query, params, Job.created_at.desc(), job_summary)
 
 
 @router.get("/jobs/{job_id}", response_model=JobDetailSchema)
