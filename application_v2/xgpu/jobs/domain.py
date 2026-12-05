@@ -35,6 +35,17 @@ class AttemptStatus(str, enum.Enum):
     FAILED = "FAILED"
     LOST = "LOST"  # lease expired: the node stopped reporting
     CANCELLED = "CANCELLED"
+    REJECTED = "REJECTED"  # reported success, but a check of its output disagreed
+
+
+class Verification(str, enum.Enum):
+    """Whether the output of a succeeded task was checked on another node (see xgpu.verification)."""
+
+    SKIPPED = "SKIPPED"  # ran on the job owner's node, not sampled, or the workload has no check
+    PENDING = "PENDING"  # a check task is on its way; the job waits for the verdict
+    PASSED = "PASSED"
+    FAILED = "FAILED"  # the attempt was rejected and the task re-run elsewhere
+    INCONCLUSIVE = "INCONCLUSIVE"  # the check itself could not finish
 
 
 JOB_TERMINAL = frozenset({JobStatus.SUCCEEDED, JobStatus.FAILED, JobStatus.CANCELLED})
@@ -56,7 +67,8 @@ TASK_TRANSITIONS: dict[TaskStatus, frozenset[TaskStatus]] = {
         {TaskStatus.RUNNING, TaskStatus.SUCCEEDED, TaskStatus.PENDING, TaskStatus.FAILED, TaskStatus.CANCELLED}
     ),
     TaskStatus.RUNNING: frozenset({TaskStatus.SUCCEEDED, TaskStatus.PENDING, TaskStatus.FAILED, TaskStatus.CANCELLED}),
-    TaskStatus.SUCCEEDED: frozenset(),
+    # a check rejected the result: run again elsewhere, or fail when no attempts are left
+    TaskStatus.SUCCEEDED: frozenset({TaskStatus.PENDING, TaskStatus.FAILED}),
     TaskStatus.FAILED: frozenset(),
     TaskStatus.CANCELLED: frozenset(),
 }
@@ -74,10 +86,11 @@ ATTEMPT_TRANSITIONS: dict[AttemptStatus, frozenset[AttemptStatus]] = {
     AttemptStatus.RUNNING: frozenset(
         {AttemptStatus.SUCCEEDED, AttemptStatus.FAILED, AttemptStatus.LOST, AttemptStatus.CANCELLED}
     ),
-    AttemptStatus.SUCCEEDED: frozenset(),
+    AttemptStatus.SUCCEEDED: frozenset({AttemptStatus.REJECTED}),
     AttemptStatus.FAILED: frozenset(),
     AttemptStatus.LOST: frozenset(),
     AttemptStatus.CANCELLED: frozenset(),
+    AttemptStatus.REJECTED: frozenset(),
 }
 
 _MACHINES: dict[type[enum.Enum], dict] = {

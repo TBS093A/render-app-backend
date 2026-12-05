@@ -39,6 +39,10 @@ class ServerResponseSchema(BaseModel):
     labels: dict | None = None
     capabilities: list[str] | None = None
     last_heartbeat_at: datetime | None = None
+    # result verification record: checks of this node's output on other nodes
+    checks_passed: int = 0
+    checks_failed: int = 0
+    reputation: float = 0.5
 
     model_config = {"from_attributes": True}
 

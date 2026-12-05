@@ -57,6 +57,8 @@ class TaskSchema(BaseModel):
     attempts: int
     progress: float
     error: str | None
+    verifies_task_id: int | None = None  # set for a check task (result verification)
+    verification: str | None = None  # verdict on this task's result, see jobs.domain.Verification
     attempt_list: list[AttemptSchema] = []
 
     model_config = {"from_attributes": True}
@@ -88,7 +90,7 @@ def _public_params(params: dict) -> dict:
 
 
 def _job_payload(job: Job) -> dict:
-    tasks = job.tasks
+    tasks = [t for t in job.tasks if not t.is_check]  # checks are not part of the job's progress
     progress = sum(t.progress for t in tasks) / len(tasks) if tasks else 0.0
     return {
         "id": job.id,

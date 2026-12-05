@@ -6,7 +6,7 @@ Each pass compares the desired state (pending task groups, leases) with the obse
 1. attempts whose lease expired are LOST -> task retried or failed,
 2. servers without a recent heartbeat go OFFLINE,
 3. pending task groups are placed on servers (filter -> score, all-or-nothing gangs),
-4. job statuses are re-derived,
+4. job statuses are re-derived; finished checks of other nodes' results get their verdict,
 5. pipelines whose current job finished move on (next step submitted) or end.
 
 Only one replica runs a pass at a time (transaction-scoped advisory lock); rows are locked with
@@ -28,10 +28,12 @@ from xgpu.config import get_settings
 from xgpu.events.outbox import emit, job_topic, server_topic
 from xgpu.jobs import service
 from xgpu.jobs.domain import ATTEMPT_ACTIVE, JOB_TERMINAL, AttemptStatus, JobStatus, TaskStatus, transition
-from xgpu.jobs.models import Attempt, Job, TaskGroup
+from xgpu.jobs.models import Attempt, Job, Task, TaskGroup
 from xgpu.pipelines.service import advance_pipelines
 from xgpu.scheduling.placement import Candidate, place_group
 from xgpu.storage.base import Storage
+from xgpu.verification.limits import group_limits
+from xgpu.verification.service import judge_checks
 from xgpu.workloads.base import WorkloadError, get_workload
 
 logger = logging.getLogger(__name__)
@@ -47,6 +49,7 @@ class ReconcileReport:
     assigned: int = 0
     finished_jobs: list[str] = field(default_factory=list)
     finished_pipelines: list[str] = field(default_factory=list)
+    judged: int = 0  # checked tasks that got their verdict
 
 
 def _try_lock(db: Session) -> bool:
@@ -56,9 +59,11 @@ def _try_lock(db: Session) -> bool:
 def expire_leases(db: Session, now: datetime) -> int:
     expired = (
         db.query(Attempt)
+        .join(Task, Task.id == Attempt.task_id)
+        .join(Job, Job.id == Task.job_id)
         .filter(Attempt.status.in_(list(ATTEMPT_ACTIVE)), Attempt.lease_expires_at < now)
         .order_by(Attempt.id)
-        .with_for_update(skip_locked=True)
+        .with_for_update(of=[Attempt, Job], skip_locked=True)  # job too: see jobs.service lock order
         .all()
     )
     for attempt in expired:
@@ -113,12 +118,15 @@ def _candidates(db: Session, now: datetime, timeout_seconds: int) -> dict[int, t
                 free_slots=max(0, (server.tasks_limit or 1) - active),
                 active=active,
                 gpu_memory_mb=server.max_gpu_memory_mb,
+                reputation=server.reputation,
             ),
         )
     return result
 
 
-def assign_pending(db: Session, now: datetime, lease_seconds: int, timeout_seconds: int) -> int:
+def assign_pending(
+    db: Session, now: datetime, lease_seconds: int, timeout_seconds: int, min_reputation: float = 0.0
+) -> int:
     servers = _candidates(db, now, timeout_seconds)
     if not servers:
         return 0
@@ -131,7 +139,7 @@ def assign_pending(db: Session, now: datetime, lease_seconds: int, timeout_secon
             Job.cancel_requested.is_(False),
         )
         .order_by(Job.priority.desc(), Job.created_at, TaskGroup.index)
-        .with_for_update(of=TaskGroup, skip_locked=True)
+        .with_for_update(of=[TaskGroup, Job], skip_locked=True)
         .limit(500)
         .all()
     )
@@ -155,7 +163,12 @@ def assign_pending(db: Session, now: datetime, lease_seconds: int, timeout_secon
             candidate.in_user_groups = candidate.server_id in group_ids
             candidates.append(candidate)
         chosen = place_group(
-            candidates, size=group.size, user_id=job.user_id, workload=workload.name, req=requirements
+            candidates,
+            size=group.size,
+            user_id=job.user_id,
+            workload=workload.name,
+            req=requirements,
+            limits=group_limits(group, min_reputation),
         )
         if not chosen:
             continue  # all-or-nothing: wait until enough nodes are free
@@ -214,8 +227,12 @@ def reconcile(db: Session, storage: Storage, now: datetime | None = None) -> Rec
     report.ran = True
     report.lost = expire_leases(db, now)
     report.offline = mark_offline(db, now, settings.heartbeat_timeout_seconds)
-    report.assigned = assign_pending(db, now, settings.lease_seconds, settings.heartbeat_timeout_seconds)
+    report.assigned = assign_pending(
+        db, now, settings.lease_seconds, settings.heartbeat_timeout_seconds, settings.min_reputation
+    )
     report.finished_jobs = aggregate_active_jobs(db, now)
+    db.flush()
+    report.judged = judge_checks(db, storage, now)
     db.flush()
     report.finished_pipelines = advance_pipelines(db, storage, now)
     return report

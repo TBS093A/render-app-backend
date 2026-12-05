@@ -132,15 +132,24 @@ def heartbeat(
         emit(db, server_topic(server.id), "server.metrics", server_id=server.id, metrics=data.metrics)
 
     running_ids = set(data.running_attempt_ids)
-    reported = {}
+    reported, busy = {}, set()
     if running_ids:
+        # An attempt locked by a request changing its job (lock order: job first) is skipped,
+        # not waited for: its lease is renewed by the next heartbeat.
         reported = {
             a.id: a
-            for a in db.query(Attempt).filter(Attempt.id.in_(running_ids)).with_for_update().all()
+            for a in db.query(Attempt)
+            .filter(Attempt.id.in_(running_ids))
+            .order_by(Attempt.id)
+            .with_for_update(skip_locked=True)
+            .all()
         }
+        missing = running_ids - set(reported)
+        if missing:
+            busy = {row.id for row in db.query(Attempt.id).filter(Attempt.id.in_(missing))}
     stop = []
     lease_until = now + timedelta(seconds=settings.lease_seconds)
-    for attempt_id in sorted(running_ids):
+    for attempt_id in sorted(running_ids - busy):
         attempt = reported.get(attempt_id)
         if attempt is None or attempt.server_id != server.id or attempt.status not in ATTEMPT_ACTIVE:
             stop.append(attempt_id)  # cancelled, lost, reassigned or unknown: the node must stop it
@@ -176,7 +185,7 @@ def attempt_event(
     server: Server = Depends(get_current_server),
     db: Session = Depends(get_db),
 ):
-    attempt = db.query(Attempt).filter(Attempt.id == attempt_id).with_for_update().first()
+    attempt = service.lock_attempt(db, attempt_id)
     if attempt is None or attempt.server_id != server.id:
         raise HTTPException(status_code=404, detail="Attempt not found")
     if attempt.status not in ATTEMPT_ACTIVE:

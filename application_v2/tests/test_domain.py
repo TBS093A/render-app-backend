@@ -23,8 +23,11 @@ def test_same_status_is_a_noop():
     [
         (JobStatus.SUCCEEDED, JobStatus.RUNNING),
         (JobStatus.CANCELLED, JobStatus.PENDING),
-        (TaskStatus.SUCCEEDED, TaskStatus.PENDING),
+        (TaskStatus.SUCCEEDED, TaskStatus.RUNNING),
+        (TaskStatus.CANCELLED, TaskStatus.PENDING),
         (TaskStatus.PENDING, TaskStatus.RUNNING),
+        (AttemptStatus.REJECTED, AttemptStatus.SUCCEEDED),
+        (AttemptStatus.FAILED, AttemptStatus.REJECTED),
         (AttemptStatus.LOST, AttemptStatus.RUNNING),
         (AttemptStatus.SUCCEEDED, AttemptStatus.FAILED),
     ],
@@ -39,6 +42,12 @@ def test_forbidden_transitions_raise(current, target):
 def test_retry_path_is_allowed():
     assert can_transition(TaskStatus.RUNNING, TaskStatus.PENDING)
     assert can_transition(TaskStatus.ASSIGNED, TaskStatus.PENDING)
+
+
+def test_a_rejected_result_sends_the_task_back():
+    assert can_transition(AttemptStatus.SUCCEEDED, AttemptStatus.REJECTED)
+    assert can_transition(TaskStatus.SUCCEEDED, TaskStatus.PENDING)
+    assert can_transition(TaskStatus.SUCCEEDED, TaskStatus.FAILED)
 
 
 def test_status_stored_as_string_is_coerced():

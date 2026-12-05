@@ -77,6 +77,13 @@ class Settings:
     scheduler_interval_seconds: float = field(default_factory=lambda: _float("XGPU_SCHEDULER_INTERVAL", 2.0))
     lease_seconds: int = field(default_factory=lambda: _int("XGPU_LEASE_SECONDS", 60))
     heartbeat_timeout_seconds: int = field(default_factory=lambda: _int("XGPU_HEARTBEAT_TIMEOUT", 30))
+
+    # Result verification of work done on other users' nodes (xgpu.verification).
+    # Share of tasks checked on a proven node; a node's first checks are always made (probation),
+    # and below min_reputation a node gets no more work from other users.
+    verify_rate: float = field(default_factory=lambda: _float("XGPU_VERIFY_RATE", 0.1))
+    verify_probation: int = field(default_factory=lambda: _int("XGPU_VERIFY_PROBATION", 5))
+    min_reputation: float = field(default_factory=lambda: _float("XGPU_MIN_REPUTATION", 0.3))
     token_cleanup_interval_seconds: int = field(default_factory=lambda: _int("XGPU_TOKEN_CLEANUP_INTERVAL", 3 * 3600))
 
     blender_image: str = field(default_factory=lambda: os.getenv("XGPU_BLENDER_IMAGE", "linuxserver/blender:4.2.3"))

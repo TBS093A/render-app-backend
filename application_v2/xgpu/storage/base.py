@@ -1,4 +1,5 @@
-"""Object storage port. Files never pass through the backend: it hands out presigned URLs.
+"""Object storage port. Files never pass through the backend: it hands out presigned URLs. The one
+exception is result verification, which reads small samples (a frame) to compare them.
 
 Keys are paths inside one bucket (``XGPU_STORAGE_BUCKET``), e.g. ``{user_id}/3d_models/...``.
 The storage credentials stay on the server; clients only ever receive signed URLs.
@@ -29,6 +30,9 @@ class Storage(Protocol):
     def delete_prefix(self, prefix: str) -> None:
         """Remove every object under ``prefix``."""
 
+    def read(self, key: str, max_bytes: int) -> bytes:
+        """Content of one small object; raises when it is missing or larger than ``max_bytes``."""
+
 
 class FakeStorage:
     """In-memory storage for tests and local runs without MinIO (URLs are not reachable)."""
@@ -37,13 +41,23 @@ class FakeStorage:
         self.base_url = base_url.rstrip("/")
         self.bucket = bucket
         self.objects: set[str] = set()
+        self.contents: dict[str, bytes] = {}
 
     def ensure_bucket(self) -> None:
         pass
 
-    def put(self, key: str) -> None:
+    def put(self, key: str, data: bytes = b"") -> None:
         """Simulate a client upload."""
         self.objects.add(key)
+        self.contents[key] = data
+
+    def read(self, key: str, max_bytes: int) -> bytes:
+        if key not in self.objects:
+            raise FileNotFoundError(key)
+        data = self.contents.get(key, b"")
+        if len(data) > max_bytes:
+            raise ValueError(f"{key} is larger than {max_bytes} bytes")
+        return data
 
     def presign_get(self, key: str) -> str:
         return f"{self.base_url}/{self.bucket}/{key}?signature=fake"
@@ -114,6 +128,17 @@ class MinioStorage:
 
     def list(self, prefix: str) -> list[str]:
         return sorted(obj.object_name for obj in self._client.list_objects(self._bucket, prefix=prefix, recursive=True))
+
+    def read(self, key: str, max_bytes: int) -> bytes:
+        size = self._client.stat_object(self._bucket, key).size
+        if size > max_bytes:
+            raise ValueError(f"{key} is larger than {max_bytes} bytes")
+        response = self._client.get_object(self._bucket, key)
+        try:
+            return response.read()
+        finally:
+            response.close()
+            response.release_conn()
 
     def delete_prefix(self, prefix: str) -> None:
         from minio.deleteobjects import DeleteObject

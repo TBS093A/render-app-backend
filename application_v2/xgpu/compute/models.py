@@ -22,6 +22,10 @@ class WorkerType(str, enum.Enum):
     SLAVE = "SLAVE"
 
 
+def reputation(passed: int, failed: int) -> float:
+    return (passed + 1) / (passed + failed + 2)
+
+
 class Server(Base):
     """A compute node registered by a user.
 
@@ -51,7 +55,20 @@ class Server(Base):
     last_heartbeat_at = Column(DateTime, nullable=True, index=True)
     last_metrics = Column(JSON, nullable=True)
 
+    # Result verification: checks of this node's output that agreed / disagreed with another node.
+    checks_passed = Column(Integer, nullable=False, default=0, server_default="0")
+    checks_failed = Column(Integer, nullable=False, default=0, server_default="0")
+
     user = relationship("User", back_populates="servers")
+
+    @property
+    def checks(self) -> int:
+        return (self.checks_passed or 0) + (self.checks_failed or 0)
+
+    @property
+    def reputation(self) -> float:
+        """0..1, 0.5 for a node never checked (Laplace estimate of the share of passed checks)."""
+        return reputation(self.checks_passed or 0, self.checks_failed or 0)
 
     def issue_token(self) -> str:
         """Replace the agent credential; returns the new token, which is not stored anywhere."""

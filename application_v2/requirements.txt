@@ -14,5 +14,6 @@ prometheus_client==0.21.1
 requests==2.31.0
 pretty-errors==1.2.25
 minio==7.2.5
+Pillow==12.3.0  # result verification compares re-rendered frames
 redis==4.0.0
 hiredis==3.1.0
