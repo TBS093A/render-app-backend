@@ -28,6 +28,12 @@ from xgpu.workloads.base import get_workload
 LOG_TAIL_LINES = 200
 
 
+def attempt_log_key(job: Job, attempt_id: int) -> str:
+    """Storage key of an attempt's full log; the agent uploads it when the attempt ends (only its
+    tail is kept in the database, see report_progress)."""
+    return f"{job.user_id}/logs/{job.id}/{attempt_id}.log"
+
+
 def find_submitted(db: Session, user: User, idempotency_key: str) -> Job | None:
     return db.query(Job).filter(Job.user_id == user.id, Job.idempotency_key == idempotency_key).first()
 
