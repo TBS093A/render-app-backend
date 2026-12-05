@@ -1,6 +1,7 @@
 fastapi==0.108.0  # >=0.108 allows anyio 4
 anyio==4.16.0  # transitive (starlette); 3.7.1 has CVE-2026-63374 (CRITICAL)
 uvicorn==0.24.0.post1
+websockets==12.0  # uvicorn's WebSocket protocol: without it /jobs/{id}/events rejects the upgrade
 pydantic==2.2.1
 psycopg2-binary==2.9.7
 sqlalchemy==2.0.37
