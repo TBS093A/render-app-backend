@@ -67,7 +67,7 @@ class BlenderRender(BlenderWorkload):
     params_model = BlenderRenderParams
     description = "Render a frame range of a .blend file, split into chunks rendered in parallel."
 
-    def plan(self, params: BlenderRenderParams) -> list[GroupSpec]:
+    def plan(self, params: BlenderRenderParams, resolved=None) -> list[GroupSpec]:
         return [
             GroupSpec(tasks=[TaskSpec(spec={"frame_start": s, "frame_end": e})])
             for s, e in frame_chunks(params.frame_start, params.frame_end, params.frames_per_task)

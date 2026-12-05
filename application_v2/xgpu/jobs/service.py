@@ -70,8 +70,9 @@ def submit_job(
 ) -> Job:
     workload = get_workload(workload_type)
     params = workload.validate(db, user, raw_params or {})
-    groups = workload.plan(params)
-    stored = {**params.model_dump(mode="json"), **workload.resolve(db, params, storage)}
+    resolved = workload.resolve(db, params, storage)
+    groups = workload.plan(params, resolved)
+    stored = {**params.model_dump(mode="json"), **resolved}
     job = Job(
         user_id=user.id,
         workload_type=workload.name,

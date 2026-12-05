@@ -49,6 +49,7 @@ from xgpu.workloads.blender import (
     scene_settings,
 )
 from xgpu.workloads.inputs import dataset_files, dataset_inputs, local_path, pick, readable_dataset
+from xgpu.workloads.outputs import dataset_prefix, index_chunks, register_dataset
 
 SCRIPT = (Path(__file__).parent / "blender_scripts" / "synthetic.py").read_text()
 HDRI_EXTENSIONS = frozenset({"hdr", "exr"})
@@ -111,10 +112,6 @@ class BlenderSyntheticParams(BlenderSceneParams):
         return self
 
 
-def index_chunks(count: int, size: int) -> list[tuple[int, int]]:
-    return [(start, min(start + size, count) - 1) for start in range(0, count, size)]
-
-
 def image_file(index: int) -> str:
     return f"images/img_{index:06d}.png"
 
@@ -128,7 +125,7 @@ class BlenderSynthetic(BlenderWorkload):
         "materials and backgrounds."
     )
 
-    def plan(self, params: BlenderSyntheticParams) -> list[GroupSpec]:
+    def plan(self, params: BlenderSyntheticParams, resolved=None) -> list[GroupSpec]:
         return [
             GroupSpec(tasks=[TaskSpec(spec={"start": s, "end": e})])
             for s, e in index_chunks(params.images, params.images_per_task)
@@ -136,7 +133,7 @@ class BlenderSynthetic(BlenderWorkload):
 
     @staticmethod
     def output_prefix(job) -> str:
-        return f"{job.user_id}/datasets/{job.id}/"
+        return dataset_prefix(job)
 
     def validate(self, db, user, raw_params):
         params: BlenderSyntheticParams = super().validate(db, user, raw_params)
@@ -214,16 +211,13 @@ class BlenderSynthetic(BlenderWorkload):
         prefix = self.output_prefix(job)
         label_files = len(index_chunks(params.images, params.images_per_task))  # labels/coco_<s>_<e>.json
         files_per_image = 2 if params.segmentation else 1  # images/*.png (+ passes/*.exr)
-        dataset = Dataset(
-            user_id=job.user_id,
+        dataset = register_dataset(
+            db,
+            job,
             name=params.name or f"synthetic {job.id[:8]}",
             description=f"blender-synthetic, seed {params.seed}, {params.images} images",
-            path=prefix,
-            job_id=job.id,
+            file_count=params.images * files_per_image + label_files,
         )
-        dataset.seal(params.images * files_per_image + label_files)
-        db.add(dataset)
-        db.flush()
         return {
             "path": prefix,
             "dataset_id": dataset.id,

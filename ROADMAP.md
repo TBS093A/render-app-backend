@@ -108,8 +108,11 @@ Embarrassingly parallel first:
   - object yaw, material tints and random backgrounds (`object_yaw_max`, `material_variation`,
     `random_background`);
   - HDRI backgrounds from a dataset (`background_dataset_id`).
-- Batch inference over a dataset: embeddings for RAG, Whisper transcription, OCR, image captioning,
-  classification.
+- [x] Batch inference over a dataset (`batch-inference`): embeddings for RAG, Whisper
+  transcription, OCR, image captioning, classification with `transformers` pipelines; the AI
+  model is a Hugging Face snapshot from the catalog, the results a dataset. Next: text
+  classification and LLM prompts over a dataset (vLLM), faster embeddings (sentence-transformers
+  pooling from the model's own config).
 - Image and video generation (Stable Diffusion, Flux).
 - Photogrammetry, NeRF, Gaussian Splatting → models straight into the 3D catalog.
 - Hyperparameter sweeps and model benchmarks.

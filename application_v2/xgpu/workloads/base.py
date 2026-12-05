@@ -128,7 +128,9 @@ class Workload(ABC):
     def requirements(self, params: BaseModel) -> Requirements: ...
 
     @abstractmethod
-    def plan(self, params: BaseModel) -> list[GroupSpec]: ...
+    def plan(self, params: BaseModel, resolved: dict | None = None) -> list[GroupSpec]:
+        """Task groups of the job; ``resolved`` is what ``resolve`` returned (e.g. the frozen input
+        keys, when the number of tasks depends on them)."""
 
     @abstractmethod
     def build_assignment(self, ctx: AssignmentContext) -> Assignment: ...

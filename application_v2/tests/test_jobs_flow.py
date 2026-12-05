@@ -205,7 +205,7 @@ class GangWorkload(Workload):
     def requirements(self, params):
         return Requirements(gpu=True)
 
-    def plan(self, params):
+    def plan(self, params, resolved=None):
         return [GroupSpec(tasks=[TaskSpec(spec={"rank": r}) for r in range(params.size)])]
 
     def build_assignment(self, ctx):
