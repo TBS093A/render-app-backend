@@ -1,0 +1,83 @@
+"""Application settings read from environment variables.
+
+Variable names are kept compatible with the previous monolith (see .env.example and the CI smoke
+test in .github/workflows/pre-merge.yml).
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from functools import lru_cache
+
+
+def _bool(name: str, default: bool) -> bool:
+    value = os.getenv(name)
+    if value is None or value == "":
+        return default
+    return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _int(name: str, default: int) -> int:
+    value = os.getenv(name)
+    return int(value) if value not in (None, "") else default
+
+
+def _float(name: str, default: float) -> float:
+    value = os.getenv(name)
+    return float(value) if value not in (None, "") else default
+
+
+def _database_url() -> str:
+    explicit = os.getenv("DATABASE_URL")
+    if explicit:
+        return explicit
+    user = os.getenv("POSTGRESQL_USERNAME", "")
+    password = os.getenv("POSTGRESQL_PASSWORD", "")
+    host = os.getenv("POSTGRESQL_URL", "localhost:5432")
+    name = os.getenv("POSTGRESQL_DB_NAME", "")
+    return f"postgresql://{user}:{password}@{host}/{name}"
+
+
+@dataclass(frozen=True)
+class Settings:
+    secret_key: str = field(default_factory=lambda: os.getenv("SECRET_KEY") or "")
+    secret_key_algorithm: str = field(default_factory=lambda: os.getenv("SECRET_KEY_ALGORITHM", "HS256"))
+    user_token_hours: int = field(default_factory=lambda: _int("XGPU_USER_TOKEN_HOURS", 3))
+
+    super_admin_username: str | None = field(default_factory=lambda: os.getenv("XGPU_SUPER_ADMIN_USERNAME"))
+    super_admin_password: str | None = field(default_factory=lambda: os.getenv("XGPU_SUPER_ADMIN_PASSWORD"))
+    super_admin_email: str | None = field(default_factory=lambda: os.getenv("XGPU_SUPER_ADMIN_EMAIL"))
+
+    aws_admin_access_key: str | None = field(default_factory=lambda: os.getenv("AWS_ADMIN_ACCESS_KEY"))
+    aws_admin_secret_key: str | None = field(default_factory=lambda: os.getenv("AWS_ADMIN_SECRET_KEY"))
+
+    minio_url: str | None = field(default_factory=lambda: os.getenv("MINIO_URL"))
+    minio_admin_access_key: str | None = field(default_factory=lambda: os.getenv("MINIO_ADMIN_ACCESS_KEY"))
+    minio_admin_secret_key: str | None = field(default_factory=lambda: os.getenv("MINIO_ADMIN_SECRET_KEY"))
+    minio_secure: bool = field(default_factory=lambda: _bool("MINIO_SECURE", True))
+    storage_bucket: str = field(default_factory=lambda: os.getenv("XGPU_STORAGE_BUCKET", "xgpu"))
+    # "minio" (default) or "fake" (tests / local runs without object storage)
+    storage_backend: str = field(default_factory=lambda: os.getenv("XGPU_STORAGE_BACKEND", "minio"))
+    presign_seconds: int = field(default_factory=lambda: _int("XGPU_PRESIGN_SECONDS", 6 * 3600))
+
+    database_url: str = field(default_factory=_database_url)
+    auto_migrate: bool = field(default_factory=lambda: _bool("XGPU_AUTO_MIGRATE", True))
+
+    redis_url: str = field(default_factory=lambda: os.getenv("REDIS_URL", "redis://localhost:6379"))
+    # "redis" (default) or "memory" (single process, tests)
+    event_bus_backend: str = field(default_factory=lambda: os.getenv("XGPU_EVENT_BUS", "redis"))
+
+    # Background loops; disabled in tests, which drive them explicitly.
+    background_loops: bool = field(default_factory=lambda: _bool("XGPU_BACKGROUND_LOOPS", True))
+    scheduler_interval_seconds: float = field(default_factory=lambda: _float("XGPU_SCHEDULER_INTERVAL", 2.0))
+    lease_seconds: int = field(default_factory=lambda: _int("XGPU_LEASE_SECONDS", 60))
+    heartbeat_timeout_seconds: int = field(default_factory=lambda: _int("XGPU_HEARTBEAT_TIMEOUT", 30))
+    token_cleanup_interval_seconds: int = field(default_factory=lambda: _int("XGPU_TOKEN_CLEANUP_INTERVAL", 3 * 3600))
+
+    blender_image: str = field(default_factory=lambda: os.getenv("XGPU_BLENDER_IMAGE", "linuxserver/blender:4.2.3"))
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
