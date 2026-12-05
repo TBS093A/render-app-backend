@@ -16,7 +16,7 @@
 #                            Unset = helm bump skipped.
 #   vars.HELM_CHARTS_REPO    default TBS093A/render-app-helm-charts
 #   vars.HELM_CHARTS_BRANCH  default master (the branch ArgoCD tracks)
-#   vars.HELM_IMAGE_KEYS     keys under .images in values.yaml, default "backend_render backend_auth"
+#   vars.HELM_IMAGE_KEYS     keys under .images in values.yaml, default "backend"
 name: release
 
 on:
@@ -41,7 +41,7 @@ env:
   REGISTRY: ${{ vars.IMAGE_REGISTRY }}
   HELM_CHARTS_REPO: ${{ vars.HELM_CHARTS_REPO || 'TBS093A/render-app-helm-charts' }}
   HELM_CHARTS_BRANCH: ${{ vars.HELM_CHARTS_BRANCH || 'master' }}
-  HELM_IMAGE_KEYS: ${{ vars.HELM_IMAGE_KEYS || 'backend_render backend_auth' }}
+  HELM_IMAGE_KEYS: ${{ vars.HELM_IMAGE_KEYS || 'backend' }}
 
 jobs:
   release:
