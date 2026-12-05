@@ -47,9 +47,18 @@ change (pytest on real PostgreSQL), migrations through Alembic only.
   (`POST /servers/{id}/token`); `Idempotency-Key` on `POST /jobs` (agent reports are already
   idempotent: a repeated terminal event gets `stop`); one access policy for every shared
   resource (`authz/policy.py`); password hashes no longer in admin responses; pytest in CI.
-- In progress (agent): container isolation on nodes (resource limits, no network by default,
+- Done (agent): container isolation on nodes (resource limits, no network by default,
   non-root user, dropped capabilities).
-- Next: node reputation and result verification (re-rendering a sample frame elsewhere).
+- Done: result verification and node reputation (`xgpu/verification`, README "Result
+  verification"):
+  - Results from other users' nodes are sampled: always during a node's probation, and more
+    often the worse its record.
+  - One random frame is re-rendered on a third owner's node and the frames are compared.
+  - A rejected result runs again elsewhere. Reputation steers placement.
+  - UI: node reputation, verdicts and check tasks in job details.
+  - Verified with two real agents of different owners (compose).
+- Next: verification for EXR (float comparison) and for other workloads (video: frame hashes or
+  SSIM of a sample); a node owner sees why their node was rejected.
 
 ## Stage 4: frontend on the new API
 

@@ -14,6 +14,25 @@ UI and `http://<this host>:8080/api` as the backend. Presigned file URLs use
 `XGPU_PUBLIC_STORAGE` (default `localhost:9000`): set it to an address nodes and browsers reach.
 Code lives in `application_v2/` (`xgpu` package); the plan is in `ROADMAP.md`.
 
+### Result verification
+
+Work done on your own nodes is trusted. A task that ran on another user's (shared) node may be
+checked: part of it (one random frame of a render chunk) is done again on a node of a third owner,
+and the outputs are compared (frames: mean pixel difference, tolerance 2%). The job finishes only
+after the verdict.
+
+- Agreement: both nodes' reputation goes up.
+- Disagreement: the result is rejected, the task runs again on a node of another owner (and is
+  always checked again), and the original node's reputation goes down.
+- No verdict (the check failed, outputs missing): nobody is blamed.
+
+Reputation is `(passed + 1) / (passed + failed + 2)`. Settings:
+- `XGPU_VERIFY_PROBATION`: a node's first results are all checked (default 5).
+- `XGPU_VERIFY_RATE`: after that, results are checked at `max(rate, 1 - reputation)` (default 0.1).
+- `XGPU_MIN_REPUTATION`: other users' nodes below this get no work (default 0.3).
+
+Checkers need at least 0.5. OpenEXR renders are not checked yet.
+
 ## Structure
 
 ```bash

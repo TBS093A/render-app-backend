@@ -2,6 +2,11 @@
 
 Functions here change state through the state machine (xgpu.jobs.domain.transition) and record
 events in the outbox; callers own the transaction (commit / rollback).
+
+Lock order: the job row first, then its groups / tasks / attempts. Any change to an attempt can
+touch the whole job (aggregate status, cancelling a failed job's other attempts), so two requests
+about two attempts of one job would otherwise deadlock. Callers that wait for locks take the job
+with ``lock_attempt``; the scheduler locks job and rows together with SKIP LOCKED (never waits).
 """
 
 from __future__ import annotations
@@ -19,13 +24,26 @@ from xgpu.jobs.domain import (
     AttemptStatus,
     JobStatus,
     TaskStatus,
+    Verification,
     transition,
 )
 from xgpu.jobs.models import Attempt, Job, Task, TaskGroup
 from xgpu.storage.base import Storage
+from xgpu.verification.sampling import plan_check
 from xgpu.workloads.base import get_workload
 
 LOG_TAIL_LINES = 200
+
+
+def lock_attempt(db: Session, attempt_id: int) -> Attempt | None:
+    """The attempt, locked for update together with its job (job first, see the lock order)."""
+    job_id = (
+        db.query(Task.job_id).join(Attempt, Attempt.task_id == Task.id).filter(Attempt.id == attempt_id).scalar()
+    )
+    if job_id is None:
+        return None
+    db.query(Job.id).filter(Job.id == job_id).with_for_update().scalar()
+    return db.query(Attempt).filter(Attempt.id == attempt_id).with_for_update().first()
 
 
 def attempt_log_key(job: Job, attempt_id: int) -> str:
@@ -140,6 +158,7 @@ def complete_attempt(db: Session, attempt: Attempt, now: datetime) -> None:
     if all(t.status == TaskStatus.SUCCEEDED for t in group.tasks):
         transition(group, TaskStatus.SUCCEEDED)
     emit(db, job_topic(task.job_id), "task.succeeded", task_id=task.id, attempt_id=attempt.id)
+    plan_check(db, task, attempt)
     aggregate_job(db, task.job, now)
 
 
@@ -198,12 +217,14 @@ def cancel_job(db: Session, job: Job, now: datetime) -> None:
 
 
 def aggregate_job(db: Session, job: Job, now: datetime) -> None:
-    """Derive the job status from its tasks."""
+    """Derive the job status from its work tasks. Check tasks (result verification) never decide
+    it; a job waits until every checked task has its verdict."""
     if job.status in JOB_TERMINAL:
         return
-    statuses = [task.status for task in job.tasks]
+    work = [task for task in job.tasks if not task.is_check]
+    statuses = [task.status for task in work]
     if any(status == TaskStatus.FAILED for status in statuses):
-        failed = next(task for task in job.tasks if task.status == TaskStatus.FAILED)
+        failed = next(task for task in work if task.status == TaskStatus.FAILED)
         _cancel_active_attempts(db, job.tasks, now)
         for task in job.tasks:
             if task.status not in TASK_TERMINAL:
@@ -216,7 +237,8 @@ def aggregate_job(db: Session, job: Job, now: datetime) -> None:
         job.finished_at = now
         emit(db, job_topic(job.id), "job.failed", job_id=job.id, error=job.error)
         return
-    if statuses and all(status == TaskStatus.SUCCEEDED for status in statuses):
+    awaiting_verdict = any(task.verification == Verification.PENDING for task in work)
+    if statuses and all(status == TaskStatus.SUCCEEDED for status in statuses) and not awaiting_verdict:
         job.result = get_workload(job.workload_type).finalize(db, job)
         transition(job, JobStatus.SUCCEEDED)
         job.finished_at = now

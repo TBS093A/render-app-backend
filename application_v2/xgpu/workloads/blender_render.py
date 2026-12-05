@@ -25,10 +25,12 @@ from xgpu.workloads.base import (
     TaskSpec,
     Workload,
     WorkloadError,
+    check_prefix,
     frame_progress,
     register,
     upload_outputs,
 )
+from xgpu.verification.images import disagreement
 
 
 class RenderEngine(str, enum.Enum):
@@ -76,6 +78,16 @@ class BlenderRenderParams(BaseModel):
 
 def frame_chunks(start: int, end: int, size: int) -> list[tuple[int, int]]:
     return [(s, min(s + size - 1, end)) for s in range(start, end + 1, size)]
+
+
+# File extension Blender gives each format; formats without one here are not checked.
+FRAME_EXTENSIONS = {OutputFormat.PNG: "png", OutputFormat.JPEG: "jpg"}
+MAX_CHECKED_FRAME_BYTES = 64 * 1024 * 1024
+
+
+def frame_file(frame: int, output_format: OutputFormat) -> str:
+    """Name Blender writes for ``-o /work/out/frame_####``."""
+    return f"frame_{frame:04d}.{FRAME_EXTENSIONS[output_format]}"
 
 
 class BlenderRender(Workload):
@@ -140,13 +152,30 @@ class BlenderRender(Workload):
         params: BlenderRenderParams = self.parse(ctx.job.params)
         spec = ctx.task.spec
         model_path = ctx.job.params.get("_model_path")
+        prefix = check_prefix(ctx.job, ctx.task) if ctx.task.is_check else self.output_prefix(ctx.job)
         return Assignment(
             image=get_settings().blender_image,
             command=self.build_command(params, spec["frame_start"], spec["frame_end"]),
             inputs=[{"url": ctx.storage.presign_get(model_path), "path": f"{WORK_IN}/scene.blend"}],
-            outputs=upload_outputs(ctx.storage, self.output_prefix(ctx.job)),
+            outputs=upload_outputs(ctx.storage, prefix),
             progress=frame_progress(r"Fra:(\d+)", spec["frame_start"], spec["frame_end"]),
         )
+
+    # --- result verification: one random frame of the chunk, rendered again elsewhere -----------
+
+    def check_spec(self, params: BlenderRenderParams, spec: dict, rng) -> dict | None:
+        if params.output_format not in FRAME_EXTENSIONS:  # EXR: no image comparison yet
+            return None
+        frame = rng.randint(spec["frame_start"], spec["frame_end"])
+        return {"frame_start": frame, "frame_end": frame}
+
+    def compare(self, storage, job, task, check) -> str | None:
+        params: BlenderRenderParams = self.parse(job.params)
+        name = frame_file(check.spec["frame_start"], params.output_format)
+        original = storage.read(self.output_prefix(job) + name, MAX_CHECKED_FRAME_BYTES)
+        again = storage.read(check_prefix(job, check) + name, MAX_CHECKED_FRAME_BYTES)
+        difference = disagreement(original, again)
+        return f"{name}: {difference}" if difference else None
 
     def finalize(self, db, job) -> dict:
         params: BlenderRenderParams = self.parse(job.params)

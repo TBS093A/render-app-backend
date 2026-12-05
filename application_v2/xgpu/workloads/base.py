@@ -7,6 +7,7 @@ scheduler and the agent protocol are generic and never look inside the parameter
 
 from __future__ import annotations
 
+import random
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, ClassVar
@@ -70,6 +71,11 @@ def upload_outputs(storage: Storage, prefix: str, local_dir: str = WORK_OUT) -> 
     return {"local_dir": local_dir, "prefix": prefix, "upload": storage.presign_post(prefix)}
 
 
+def check_prefix(job: Job, task: Task) -> str:
+    """Output prefix of a check task: apart from the job's results, removed after the verdict."""
+    return f"{job.user_id}/checks/{job.id}/{task.id}/"
+
+
 def frame_progress(pattern: str, frame_start: int, frame_end: int) -> dict[str, Any]:
     """``Assignment.progress``: the first group of ``pattern`` is the frame being worked on."""
     return {"pattern": pattern, "kind": "frame", "frame_start": frame_start, "frame_end": frame_end}
@@ -130,6 +136,18 @@ class Workload(ABC):
     def finalize(self, db: Session, job: Job) -> dict | None:
         """Called once when every task succeeded; returns the job result."""
         return None
+
+    # --- result verification (xgpu.verification) ------------------------------------------------
+
+    def check_spec(self, params: BaseModel, spec: dict, rng: random.Random) -> dict | None:
+        """Spec of a check task: a small sample of the task with ``spec`` that another node re-does
+        and that can be compared with the original output. None: this workload is not checked."""
+        return None
+
+    def compare(self, storage: Storage, job: Job, task: Task, check: Task) -> str | None:
+        """After ``check`` succeeded: None when its output agrees with ``task``'s, otherwise what
+        differs. Raises when the comparison cannot be made (the verdict is inconclusive)."""
+        raise NotImplementedError(f"{self.name} has no comparison")
 
 
 _REGISTRY: dict[str, Workload] = {}

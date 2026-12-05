@@ -18,7 +18,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import relationship
 
 from xgpu.db import Base
-from xgpu.jobs.domain import AttemptStatus, JobStatus, TaskStatus
+from xgpu.jobs.domain import AttemptStatus, JobStatus, TaskStatus, Verification
 
 
 def _uuid() -> str:
@@ -85,8 +85,17 @@ class Task(Base):
     max_attempts = Column(Integer, nullable=False, default=3)
     progress = Column(Float, nullable=False, default=0.0)
     error = Column(Text, nullable=True)
+    # Result verification (xgpu.verification): a check task re-does a sample of another task's
+    # work on a different node; the checked task records the verdict.
+    verifies_task_id = Column(Integer, ForeignKey("tasks.id", ondelete="CASCADE"), nullable=True, index=True)
+    verification = Column(Enum(Verification, name="task_verification"), nullable=True)
 
     job = relationship("Job", back_populates="tasks")
+    verifies = relationship("Task", remote_side=[id], foreign_keys=[verifies_task_id])
+
+    @property
+    def is_check(self) -> bool:
+        return self.verifies_task_id is not None
     group = relationship("TaskGroup", back_populates="tasks")
     attempt_list = relationship("Attempt", back_populates="task", cascade="all, delete-orphan", order_by="Attempt.id")
 
