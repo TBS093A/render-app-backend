@@ -17,6 +17,9 @@ TEST_DATABASE_URL=postgresql://xgpu:xgpu@127.0.0.1:55432/xgpu_test tox -e test
 TEST_DATABASE_URL=postgresql://xgpu:xgpu@127.0.0.1:55432/xgpu_test pytest tests
 ```
 
+CI runs the same suite in the `unit-tests` job of `.github/workflows/pre-merge.yml` (PostgreSQL 16
+and Redis as services, so the Redis bus tests run there too).
+
 **Warning:** the tests drop and recreate the `public` schema of `TEST_DATABASE_URL`, so never
 point it at a database you care about.
 
