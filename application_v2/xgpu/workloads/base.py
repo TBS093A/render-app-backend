@@ -137,6 +137,10 @@ class Workload(ABC):
         """Called once when every task succeeded; returns the job result."""
         return None
 
+    def output_prefix(self, job: Job) -> str | None:
+        """Storage prefix of the job's results (listed by GET /jobs/{id}/outputs); None: no files."""
+        return None
+
     # --- result verification (xgpu.verification) ------------------------------------------------
 
     def check_spec(self, params: BaseModel, spec: dict, rng: random.Random) -> dict | None:

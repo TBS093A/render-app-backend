@@ -87,10 +87,19 @@ change (pytest on real PostgreSQL), migrations through Alembic only.
   the next step starts (a reconciler step, idempotent across restarts). A failed or cancelled
   step ends the pipeline; finished steps keep their results, so nothing needs compensating.
   UI: "Then run" in the job form, the pipeline's steps in the job details.
+- [x] `blender-synthetic`: synthetic training data from a .blend scene. Per image index, a random
+  camera (distance relative to the framing, elevation, lens) and sun, drawn from (seed, index):
+  any image can be re-rendered identically, and results are verified like renders.
+  - Output: PNG images and COCO labels per chunk (2D boxes from projected mesh vertices,
+    categories from a `category` property or the object name, camera pose, intrinsics, sun).
+  - Shared Blender base for both Blender workloads (`workloads/blender.py`).
+  - `GET /jobs/{id}/outputs`: the files of any job, with download links ("Files" in the UI).
+  - Verified with real Blender (CPU) and two agents.
 - [ ] Next: the items below.
 
 Embarrassingly parallel first:
-- Synthetic training data from Blender (randomised scenes, cameras, lights → labelled images).
+- Synthetic data, more: randomised materials and object poses, segmentation masks and depth,
+  occlusion-aware boxes.
 - Batch inference: embeddings for RAG, Whisper transcription, OCR, image captioning, classification.
 - Image and video generation (Stable Diffusion, Flux).
 - Photogrammetry, NeRF, Gaussian Splatting → models straight into the 3D catalog.

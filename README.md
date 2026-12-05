@@ -14,6 +14,24 @@ UI and `http://<this host>:8080/api` as the backend. Presigned file URLs use
 `XGPU_PUBLIC_STORAGE` (default `localhost:9000`): set it to an address nodes and browsers reach.
 Code lives in `application_v2/` (`xgpu` package); the plan is in `ROADMAP.md`.
 
+### Workloads
+
+- **`blender-render`:** a frame range of a .blend scene, in chunks. The result is a render in the
+  3D catalog.
+- **`blender-synthetic`:** synthetic training data from a .blend scene.
+  - Each image gets a random camera (distance, elevation, lens) and sun, drawn from the job seed
+    and the image index: the same seed and scene give the same dataset.
+  - Files: `images/img_<index>.png` and `labels/coco_<start>_<end>.json`, one COCO file per chunk
+    with disjoint image ids, so merging them means concatenating `images` and `annotations`.
+  - Boxes come from projected mesh vertices; occlusion is not taken into account.
+  - The category is the object's `category` property, else its name without `.001`.
+  - `collection` limits labelling and framing to one collection. Each image also records the
+    camera pose (camera-to-world), its intrinsics and the sun.
+- **`video-encode`:** the frames of a render become an MP4 (ffmpeg, NVENC or CPU).
+
+Every job's files: `GET /jobs/{id}/outputs[?folder=labels/]` returns a page of names with download
+links ("Files" in the job details).
+
 ### Result verification
 
 Work done on your own nodes is trusted. A task that ran on another user's (shared) node may be
