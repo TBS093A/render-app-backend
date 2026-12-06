@@ -136,12 +136,14 @@ to the pipeline saga then.
 
 - Overlay network (WireGuard/headscale) between nodes of one site, needed by NCCL: set up by the
   operator; the agent announces the node's overlay IP (`XGPU_ADDRESS`).
-- [x] `pytorch-ddp` workload: rank 0 is the master (its announced site `address`), torchrun with
-  `--nnodes/--node_rank/--master_addr/--master_port` on every rank, the host network for
+- [x] `pytorch-ddp` workload: node 0 hosts the rendezvous (its announced site `address`), torchrun
+  `--rdzv-backend=c10d` on every node, the host network for
   multi-node gangs, checkpoints uploaded while training and handed to the restarted gang,
-  `metrics.json` as the result. Next: elastic world size (torchrun `--max-restarts` within an
-  attempt), NCCL interface selection per site.
-- Then FSDP and scientific simulations (GROMACS, CFD, Monte Carlo).
+  `metrics.json` as the result. Elastic within an attempt: c10d rendezvous on node 0 with
+  `max_restarts` (a crashed rank restarts the worker group without a new attempt);
+  `XGPU_NCCL_SOCKET_IFNAME` on the agent picks the NIC of the overlay.
+- [x] FSDP: `examples/pytorch-ddp` (DDP and FSDP scripts with the checkpoint/resume contract).
+- Scientific simulations (GROMACS, CFD, Monte Carlo).
 - WAN training with low-communication methods (DiLoCo-style) as research.
 
 ## Stage 7: Rust and Go

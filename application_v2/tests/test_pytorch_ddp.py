@@ -52,7 +52,9 @@ def test_ranks_start_together_with_the_master_address_of_rank_0(api):
     alice = api.user("alice")
     data = api.dataset(alice, {"shard0.bin": b"0", "shard1.bin": b"1"}, name="tokens")
     code = api.dataset(alice, CODE)
-    job = train(api, alice, code, data_dataset_id=data["id"], nodes=2, gpus_per_node=4, args=["--lr", "3e-4"])
+    job = train(
+        api, alice, code, data_dataset_id=data["id"], nodes=2, gpus_per_node=4, max_restarts=2, args=["--lr", "3e-4"]
+    )
     assert job.status_code == 201, job.text
     job_id = job.json()["id"]
 
@@ -69,16 +71,18 @@ def test_ranks_start_together_with_the_master_address_of_rank_0(api):
         assert assignment["command"] == [
             "torchrun",
             "--nnodes=2",
-            f"--node_rank={rank}",
             "--nproc_per_node=4",
-            "--master_addr=10.8.0.1",
-            f"--master_port={port}",
+            "--rdzv-backend=c10d",
+            f"--rdzv-endpoint=10.8.0.1:{port}",
+            f"--rdzv-id={job_id}",
+            "--max-restarts=2",
             "/work/in/code/train.py",
             "--lr",
             "3e-4",
         ]
         assert assignment["network"] == {"mode": "site", "ports": [port]}
         assert assignment["env"]["XGPU_RESUME_DIR"] == "/work/in/checkpoints"
+        assert assignment["env"]["XGPU_NODE_RANK"] == str(rank)
     # the code keeps its names (hidden folders left out), the data too
     assert [i["path"] for i in first["inputs"]] == [
         "/work/in/code/lib/model.py",
@@ -98,7 +102,8 @@ def test_a_single_node_keeps_the_sandbox_without_network(api):
     (server,) = nodes(api, alice, 1, address=False)
     api.schedule()
     (assignment,) = api.heartbeat(server)["assignments"]
-    assert assignment["network"] is None and "--master_addr=127.0.0.1" in assignment["command"]
+    assert assignment["network"] is None
+    assert any(arg.startswith("--rdzv-endpoint=127.0.0.1:") for arg in assignment["command"])
 
 
 def test_a_restarted_gang_resumes_from_the_uploaded_checkpoints(api, storage):

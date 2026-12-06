@@ -5,17 +5,21 @@ optionally another one; both are frozen at submission and downloaded under their
 names. A job is one task group of ``nodes`` tasks that start together on one site (see
 ``scheduling.placement``); every node runs
 
-    torchrun --nnodes N --node_rank R --nproc_per_node G --master_addr <rank 0> --master_port P \\
-        /work/in/code/<entrypoint> <args>
+    torchrun --nnodes N --nproc_per_node G --rdzv-backend=c10d --rdzv-endpoint=<node 0>:P \\
+        --rdzv-id=<job> --max-restarts=K /work/in/code/<entrypoint> <args>
 
-in ``XGPU_INFERENCE_IMAGE``. ``master_addr`` is the ``address`` rank 0's agent announced (its
-site overlay IP, e.g. WireGuard): a multi-node gang runs on the host network (``network`` of the
-assignment) instead of the sandbox without network, so the ranks reach each other.
+in ``XGPU_INFERENCE_IMAGE``. The rendezvous endpoint is the ``address`` node 0's agent announced
+(its site overlay IP, e.g. WireGuard): a multi-node gang runs on the host network (``network`` of
+the assignment) instead of the sandbox without network, so the ranks reach each other. With
+``max_restarts`` a crashed rank restarts every rank of the gang within the attempt (elastic
+agent); a lost node restarts the whole gang as new attempts.
 
 What the script gets (environment):
 
+    XGPU_NODE_RANK                  this node's place in the gang: node 0's output is the job's
+                                    (torch's global RANK may be on another node after a rendezvous)
     XGPU_CODE_DIR, XGPU_DATA_DIR    the code and the data
-    XGPU_OUTPUT_DIR                 /work/out: rank 0's files become the job's dataset
+    XGPU_OUTPUT_DIR                 /work/out: node 0's files become the job's dataset
     XGPU_CHECKPOINT_DIR             /work/out/checkpoints: uploaded while training runs
     XGPU_RESUME_DIR                 /work/in/checkpoints: the checkpoints of an earlier attempt
 
@@ -70,6 +74,12 @@ class PytorchDdpParams(BaseModel):
     data_dataset_id: int | None = Field(default=None, description="Sealed dataset with the training data")
     nodes: int = Field(default=2, ge=1, le=16, description="Nodes of one site that train together")
     gpus_per_node: int = Field(default=1, ge=1, le=16, description="Processes (GPUs) per node")
+    max_restarts: int = Field(
+        default=0,
+        ge=0,
+        le=10,
+        description="Restarts of all ranks within an attempt after one crashed, before the gang fails",
+    )
     min_gpu_memory_mb: int = Field(default=0, ge=0)
     name: str | None = Field(default=None, max_length=200, description="Name of the result dataset")
 
@@ -153,10 +163,11 @@ class PytorchDdp(Workload):
         command = [
             "torchrun",
             f"--nnodes={params.nodes}",
-            f"--node_rank={rank}",
             f"--nproc_per_node={params.gpus_per_node}",
-            f"--master_addr={master.address if multi_node else '127.0.0.1'}",
-            f"--master_port={port}",
+            "--rdzv-backend=c10d",
+            f"--rdzv-endpoint={master.address if multi_node else '127.0.0.1'}:{port}",
+            f"--rdzv-id={ctx.job.id}",
+            f"--max-restarts={params.max_restarts}",
             f"{CODE_DIR}/{params.entrypoint}",
             *params.args,
         ]
@@ -174,6 +185,7 @@ class PytorchDdp(Workload):
             command=command,
             env={
                 **OFFLINE_ENV,
+                "XGPU_NODE_RANK": str(rank),
                 "XGPU_CODE_DIR": CODE_DIR,
                 "XGPU_DATA_DIR": DATA_DIR,
                 "XGPU_OUTPUT_DIR": WORK_OUT,
