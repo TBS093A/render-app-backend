@@ -157,6 +157,7 @@ class Api:
         capabilities=("blender-render",),
         gpu_memory_mb: int = 24_000,
         site: str = "default",
+        address: str | None = None,
     ) -> dict:
         response = self.client.post(
             "/servers",
@@ -175,7 +176,14 @@ class Api:
         gpus = [{"name": "RTX", "memory": gpu_memory_mb}] if gpu_memory_mb else []
         response = self.client.put(
             "/agent/v1/self",
-            json={"gpu": gpus, "cpu": {"cores": 8}, "ram": "32GB", "capabilities": list(capabilities), "site": site},
+            json={
+                "gpu": gpus,
+                "cpu": {"cores": 8},
+                "ram": "32GB",
+                "capabilities": list(capabilities),
+                "site": site,
+                "address": address,
+            },
             headers=agent,
         )
         assert response.status_code == 200, response.text

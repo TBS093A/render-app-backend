@@ -4,7 +4,19 @@ from xgpu.workloads.base import Requirements
 GPU = Requirements(gpu=True)
 
 
-def node(server_id, owner=1, *, site="a", shared=False, free=1, active=0, vram=8_000, caps=("w",), groups=False):
+def node(
+    server_id,
+    owner=1,
+    *,
+    site="a",
+    shared=False,
+    free=1,
+    active=0,
+    vram=8_000,
+    caps=("w",),
+    groups=False,
+    address="10.0.0.1",
+):
     return Candidate(
         server_id=server_id,
         owner_id=owner,
@@ -15,6 +27,7 @@ def node(server_id, owner=1, *, site="a", shared=False, free=1, active=0, vram=8
         active=active,
         gpu_memory_mb=vram,
         in_user_groups=groups,
+        address=address,
     )
 
 
@@ -54,3 +67,11 @@ def test_gang_is_all_or_nothing_on_one_site():
 
 def test_no_candidates():
     assert place_group([], size=1, user_id=1, workload="w", req=GPU) is None
+
+
+def test_gang_members_need_an_address_the_others_reach():
+    nodes = [node(1), node(2, address=None)]
+    assert place_group(nodes, size=2, user_id=1, workload="w", req=GPU) is None
+    assert place_group(nodes, size=1, user_id=1, workload="w", req=GPU) is not None  # one node needs none
+    nodes.append(node(3, address="10.0.0.3"))
+    assert {c.server_id for c in place_group(nodes, size=2, user_id=1, workload="w", req=GPU)} == {1, 3}

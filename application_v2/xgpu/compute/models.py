@@ -52,6 +52,8 @@ class Server(Base):
     site = Column(String, nullable=False, default="default", server_default="default")
     labels = Column(JSON, nullable=True)
     capabilities = Column(JSON, nullable=True)  # workload type names this node can run
+    # Where the other nodes of its site reach it (e.g. its WireGuard overlay IP): gangs need one
+    address = Column(String(255), nullable=True)
     last_heartbeat_at = Column(DateTime, nullable=True, index=True)
     last_metrics = Column(JSON, nullable=True)
 
