@@ -28,6 +28,10 @@ def _float(name: str, default: float) -> float:
     return float(value) if value not in (None, "") else default
 
 
+def _list(name: str) -> tuple[str, ...]:
+    return tuple(item.strip() for item in os.getenv(name, "").split(",") if item.strip())
+
+
 def _database_url() -> str:
     explicit = os.getenv("DATABASE_URL")
     if explicit:
@@ -92,6 +96,9 @@ class Settings:
     # Python with torch, transformers, Pillow and ffmpeg; the command starts with "python"
     # (render-app-scripts images/inference)
     inference_image: str = field(default_factory=lambda: os.getenv("XGPU_INFERENCE_IMAGE", "xgpu-inference:3"))
+    # Images users may run with container-batch (simulations, Monte Carlo, CFD), besides the
+    # inference image: "repo:tag" exactly, or "repo" for any of its tags / digests
+    container_images: tuple[str, ...] = field(default_factory=lambda: _list("XGPU_CONTAINER_IMAGES"))
 
 
 @lru_cache
