@@ -95,7 +95,7 @@ def submit_job(
         db.add(group)
         db.flush()
         for rank, task_spec in enumerate(group_spec.tasks):
-            db.add(Task(job_id=job.id, group_id=group.id, index=index, rank=rank, spec=task_spec.spec))
+            db.add(Task(job_id=job.id, group_id=group.id, index=index, rank=rank, spec=task_spec.spec, max_attempts=task_spec.max_attempts))
             index += 1
     emit(db, job_topic(job.id), "job.created", job_id=job.id, tasks=index)
     return job

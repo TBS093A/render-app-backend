@@ -99,6 +99,10 @@ class Settings:
     # Images users may run with container-batch (simulations, Monte Carlo, CFD), besides the
     # inference image: "repo:tag" exactly, or "repo" for any of its tags / digests
     container_images: tuple[str, ...] = field(default_factory=lambda: _list("XGPU_CONTAINER_IMAGES"))
+    # GitHub Actions runner of the ci-runner workload (its entrypoint: /home/runner/run.sh)
+    ci_runner_image: str = field(
+        default_factory=lambda: os.getenv("XGPU_CI_RUNNER_IMAGE", "ghcr.io/actions/actions-runner:latest")
+    )
 
 
 @lru_cache

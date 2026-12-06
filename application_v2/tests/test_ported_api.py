@@ -125,4 +125,5 @@ def test_metrics_and_openapi(api):
         "lora-finetune",
         "pytorch-ddp",
         "container-batch",
+        "ci-runner",
     ]
