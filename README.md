@@ -70,6 +70,7 @@ Code lives in `application_v2/` (`xgpu` package); the plan is in `ROADMAP.md`.
     seed), as a sealed dataset.
   - Verification regenerates one image per chunk. The tolerance is 6 % mean difference, because
     half precision drifts between GPU models.
+  - The pipeline's own safety checker, if the snapshot has one, stays on.
 - **`lora-finetune`:** LoRA (or QLoRA, 4-bit, CUDA) fine-tuning of a causal language model of the
   AI catalog with `transformers` + `peft`, in the same image as `batch-inference`.
   - Training texts from a sealed dataset: `.txt`/`.md` (one example per file), `.jsonl`/`.json`
@@ -83,17 +84,19 @@ Code lives in `application_v2/` (`xgpu` package); the plan is in `ROADMAP.md`.
 - **`pytorch-ddp`:** multi-node PyTorch training (DDP, FSDP: anything `torchrun` starts) as a
   gang of `nodes` tasks that start together on one site.
   - The training code is a sealed dataset (a folder with `entrypoint`, default `train.py`), the
-    data optionally another one; both keep their file names in `/work/in/code` and `/work/in/data`.
-  - Every node runs `torchrun --nnodes --node_rank --nproc_per_node --master_addr --master_port`.
+  - Every node runs `torchrun --nnodes --nproc_per_node --rdzv-backend=c10d --rdzv-endpoint
+    --max-restarts`. The endpoint is the `address` node 0's agent announced (its site overlay IP,
+    e.g. WireGuard);
     `master_addr` is the `address` rank 0's agent announced (its site overlay IP, e.g. WireGuard);
-    nodes without one never join a gang. A multi-node gang runs on the host network instead of the
+    nodes without one never join a gang. `max_restarts` restarts every rank within the attempt
+    when one crashes. A multi-node gang runs on the host network instead of the
     sandbox without network; one node keeps the sandbox.
-  - Checkpoints: the script writes `XGPU_CHECKPOINT_DIR`, which rank 0's agent uploads while
+  - Checkpoints: the script writes `XGPU_CHECKPOINT_DIR`, which node 0's agent uploads while
     training runs. A lost node restarts the whole gang, and the new attempts get the uploaded
     checkpoints in `XGPU_RESUME_DIR`.
-  - Output: rank 0's `/work/out` as a sealed dataset; its `metrics.json` is the job result
+  - Output: node 0's `/work/out` (`XGPU_NODE_RANK=0`) as a sealed dataset; its `metrics.json` is the job result
     (`metrics.*`, a sweep objective). Not verified by a re-run.
-  - The pipeline's own safety checker, if the snapshot has one, stays on.
+  - Example DDP and FSDP scripts: `examples/pytorch-ddp/`.
 
 Every job's files: `GET /jobs/{id}/outputs[?folder=labels/]` returns a page of names with download
 links ("Files" in the job details).
