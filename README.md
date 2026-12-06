@@ -97,6 +97,17 @@ Code lives in `application_v2/` (`xgpu` package); the plan is in `ROADMAP.md`.
   - Output: node 0's `/work/out` (`XGPU_NODE_RANK=0`) as a sealed dataset; its `metrics.json` is the job result
     (`metrics.*`, a sweep objective). Not verified by a re-run.
   - Example DDP and FSDP scripts: `examples/pytorch-ddp/`.
+- **`container-batch`:** a command in an image the operator allows (`XGPU_CONTAINER_IMAGES`, plus
+  the inference image), for scientific simulations (GROMACS, OpenFOAM), Monte Carlo and
+  parameter studies.
+  - `tasks` independent replicas; each gets `XGPU_TASK_INDEX`, `XGPU_TASK_COUNT` and its own
+    `XGPU_SEED` drawn from the job `seed`.
+  - Optional input dataset in `/work/in/data` (file names kept). Each replica writes
+    `tasks/<index>/` of the result dataset.
+  - Checkpoints in `XGPU_CHECKPOINT_DIR` are synced while it runs, and a retried replica gets them
+    back in `XGPU_RESUME_DIR` (e.g. `gmx mdrun -cpi`).
+  - The job result holds the replicas' `metrics.json` averaged (`metrics.*`, `metrics.replicas`).
+  - Runs in the sandbox without network; only nodes with the `container-batch` capability take it.
 
 Every job's files: `GET /jobs/{id}/outputs[?folder=labels/]` returns a page of names with download
 links ("Files" in the job details).

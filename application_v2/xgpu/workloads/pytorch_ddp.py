@@ -54,13 +54,18 @@ from xgpu.workloads.base import (
     register,
     upload_outputs,
 )
-from xgpu.workloads.inputs import folder_files, folder_inputs, readable_dataset
+from xgpu.workloads.inputs import (
+    CHECKPOINTS,
+    RESUME_DIR,
+    folder_files,
+    folder_inputs,
+    readable_dataset,
+    resume_inputs,
+)
 from xgpu.workloads.outputs import METRICS_FILE, dataset_prefix, register_dataset, stored_metrics
 
 CODE_DIR = f"{WORK_IN}/code"
 DATA_DIR = f"{WORK_IN}/data"
-RESUME_DIR = f"{WORK_IN}/checkpoints"
-CHECKPOINTS = "checkpoints"
 # torchrun's rendezvous port on rank 0: one per job, so two gangs can share a node
 BASE_PORT, PORTS = 29_500, 500
 MAX_ARGS_BYTES = 16 * 1024
@@ -139,18 +144,6 @@ class PytorchDdp(Workload):
     def output_prefix(job) -> str:
         return dataset_prefix(job)
 
-    def _checkpoint_inputs(self, ctx: AssignmentContext) -> list[dict[str, str]]:
-        """The checkpoints an earlier attempt uploaded (none on the first one; written by a node,
-        so a folder with odd names is ignored rather than failing the gang)."""
-        prefix = self.output_prefix(ctx.job) + f"{CHECKPOINTS}/"
-        if not ctx.storage.list(prefix):
-            return []
-        try:
-            names = folder_files(ctx.storage, prefix, "checkpoint folder")
-            return folder_inputs(ctx.storage, prefix, names, RESUME_DIR)
-        except WorkloadError:
-            return []
-
     def build_assignment(self, ctx: AssignmentContext) -> Assignment:
         params: PytorchDdpParams = self.parse(ctx.job.params)
         stored = ctx.job.params
@@ -174,7 +167,7 @@ class PytorchDdp(Workload):
         inputs = folder_inputs(ctx.storage, stored["_code_prefix"], stored["_code_files"], CODE_DIR)
         if "_data_files" in stored:
             inputs += folder_inputs(ctx.storage, stored["_data_prefix"], stored["_data_files"], DATA_DIR)
-        inputs += self._checkpoint_inputs(ctx)
+        inputs += resume_inputs(ctx.storage, self.output_prefix(ctx.job))
         # rank 0 writes the job's output; the other ranks' files are kept apart, per rank
         prefix = self.output_prefix(ctx.job) + ("" if rank == 0 else f"ranks/{rank}/")
         outputs = upload_outputs(ctx.storage, prefix)

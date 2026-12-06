@@ -143,7 +143,9 @@ to the pipeline saga then.
   `max_restarts` (a crashed rank restarts the worker group without a new attempt);
   `XGPU_NCCL_SOCKET_IFNAME` on the agent picks the NIC of the overlay.
 - [x] FSDP: `examples/pytorch-ddp` (DDP and FSDP scripts with the checkpoint/resume contract).
-- Scientific simulations (GROMACS, CFD, Monte Carlo).
+- [x] Scientific simulations (GROMACS, CFD, Monte Carlo): `container-batch`, a command in an
+  operator-allowed image as replicas with their own seeds, checkpoints resumed on retry, the
+  replicas' metrics averaged. MPI across nodes reuses the gang path when needed.
 - WAN training with low-communication methods (DiLoCo-style) as research.
 
 ## Stage 7: Rust and Go

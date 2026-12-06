@@ -17,7 +17,7 @@ import re
 
 from xgpu.authz.policy import DATASETS, can_read
 from xgpu.catalog.models import Dataset
-from xgpu.workloads.base import WorkloadError
+from xgpu.workloads.base import WORK_IN, WorkloadError
 
 # Keys are stored in the job params: bounded so a job row stays small.
 MAX_INPUT_FILES = 10_000
@@ -100,3 +100,22 @@ def folder_files(storage, prefix: str, what: str) -> list[str]:
 def folder_inputs(storage, prefix: str, names: list[str], directory: str) -> list[dict[str, str]]:
     """``Assignment.inputs`` recreating the folder under ``directory``."""
     return [{"url": storage.presign_get(prefix + name), "path": f"{directory}/{name}"} for name in names]
+
+
+# --- checkpoints of an earlier attempt (long runs that resume) ------------------------------------
+
+CHECKPOINTS = "checkpoints"  # folder of the output a node syncs while it runs (Outputs.sync_dirs)
+RESUME_DIR = f"{WORK_IN}/checkpoints"
+
+
+def resume_inputs(storage, output_prefix: str) -> list[dict[str, str]]:
+    """``Assignment.inputs`` of the checkpoints an earlier attempt uploaded under
+    ``<output_prefix>checkpoints/``, into RESUME_DIR. None on a first attempt. Written by a node:
+    a folder with odd names is ignored (the run starts over) rather than failing the task."""
+    prefix = f"{output_prefix}{CHECKPOINTS}/"
+    if not storage.list(prefix):
+        return []
+    try:
+        return folder_inputs(storage, prefix, folder_files(storage, prefix, "checkpoint folder"), RESUME_DIR)
+    except WorkloadError:
+        return []
