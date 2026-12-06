@@ -127,7 +127,8 @@ Single GPU:
   of texts; the adapter or the merged model becomes an AI model, `eval_loss` the result (sweep
   objective). Next: chat templates, DPO, multi-GPU (stage 6).
 - On-demand inference endpoints (node as serverless GPU).
-- GPU CI runners.
+- [x] GPU CI runners (`ci-runner`): a GitHub Actions JIT runner for one workflow job on a node
+  that allows internet access; the JIT config is kept out of the API.
 
 Steps that leave something to undo when a later step fails (e.g. publishing) add compensation
 to the pipeline saga then.

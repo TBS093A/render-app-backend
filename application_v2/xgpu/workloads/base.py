@@ -45,6 +45,7 @@ class Requirements:
 @dataclass(frozen=True)
 class TaskSpec:
     spec: dict[str, Any]
+    max_attempts: int = 3  # attempts before the task fails (1: never retried, e.g. single-use secrets)
 
 
 @dataclass(frozen=True)
@@ -66,6 +67,7 @@ class Assignment:
     progress: dict[str, Any] | None = None  # how the agent turns log lines into 0..1
     # None: the sandbox without network. {"mode": "site", "ports": [...]}: the host network, so the
     # ranks of a gang reach each other (and the master listens on the ports) over the site overlay.
+    # {"mode": "internet"}: outbound internet, writable root, the image's own user (ci-runner).
     network: dict[str, Any] | None = None
 
 

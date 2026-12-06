@@ -108,6 +108,15 @@ Code lives in `application_v2/` (`xgpu` package); the plan is in `ROADMAP.md`.
     back in `XGPU_RESUME_DIR` (e.g. `gmx mdrun -cpi`).
   - The job result holds the replicas' `metrics.json` averaged (`metrics.*`, `metrics.replicas`).
   - Runs in the sandbox without network; only nodes with the `container-batch` capability take it.
+- **`ci-runner`:** a GitHub Actions just-in-time runner on a GPU node, for one workflow job
+  (`runs-on: [self-hosted, gpu]`, e.g. GPU tests).
+  - `jit_config`: the `encoded_jit_config` of
+    `gh api -X POST repos/OWNER/REPO/actions/runners/generate-jitconfig -f name=xgpu-1 -F runner_group_id=1 -f 'labels[]=gpu' --jq .encoded_jit_config`.
+    It is stored apart from the params (the API shows `**********`) and sent only to the node.
+  - Never retried (a JIT config registers once); `timeout_minutes` ends a runner that got no job.
+  - Image `XGPU_CI_RUNNER_IMAGE` (`ghcr.io/actions/actions-runner`). It needs the internet, a
+    writable root and its image's user (network mode `internet`), so only nodes with the
+    `ci-runner` capability whose agent allows internet access (`XGPU_ALLOW_INTERNET`) take it.
 
 Every job's files: `GET /jobs/{id}/outputs[?folder=labels/]` returns a page of names with download
 links ("Files" in the job details).
