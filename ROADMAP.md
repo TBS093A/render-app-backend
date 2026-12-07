@@ -18,7 +18,7 @@ change (pytest on real PostgreSQL), migrations through Alembic only.
 - Pull-based agent protocol `/agent/v1`, transactional outbox + Redis Streams, job events over
   WebSocket, `/metrics`.
 - Workload plugin registry with `blender-render` (frame splitting).
-- Node agent `xgpu_agent` (render-app-scripts, `feat/node-agent`).
+- Node agent `xgpu_agent` in Python (render-app-scripts, `feat/node-agent`); replaced by the Go agent in stage 7.
 
 ## Stage 1: a real render
 
@@ -160,7 +160,7 @@ to the pipeline saga then.
 ## Stage 7: Rust and Go
 
 - [x] Node agent rewritten in Go as a single static binary (render-app-scripts `agent/`, stdlib only;
-  the protocol is one package, the Python agent stays as the reference).
+  the protocol is one package). The Python agent is removed.
 - [x] `gltf-preview` workload in Rust (wgpu): thumbnails and product renders next to Blender
   (render-app-scripts `images/gltf-preview`; renders on GPU nodes or on the CPU via lavapipe).
 
