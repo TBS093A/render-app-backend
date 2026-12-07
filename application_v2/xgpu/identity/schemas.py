@@ -1,4 +1,4 @@
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from xgpu.identity.models import UserRole
 
@@ -28,6 +28,8 @@ class UserAdminUpdateSchema(BaseModel):
     is_banned: bool | None = None
     objections: str | None = None
     avatar: str | None = None
+    max_priority: int | None = Field(default=None, ge=-100, le=100)
+    max_guest_tasks: int | None = Field(default=None, ge=0)
 
 
 class UserUpdateProfileSchema(BaseModel):
@@ -55,5 +57,7 @@ class UserAdminResponseSchema(BaseModel):
     is_active: bool
     is_banned: bool
     objections: str | None
+    max_priority: int | None = None
+    max_guest_tasks: int | None = None
 
     model_config = {"from_attributes": True}

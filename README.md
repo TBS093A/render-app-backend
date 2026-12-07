@@ -221,6 +221,17 @@ GPU-hour credits pay for work on other users' nodes and reward the nodes' owners
   work placed on other users' nodes. Their own nodes keep working for them, and running attempts
   are not stopped. With billing off (the default), usage is still metered but nothing is refused.
 
+### Quotas and priorities
+
+- **Priority:** jobs, sweeps and pipelines are placed by `priority` (higher first). A user may ask
+  for at most `XGPU_MAX_USER_PRIORITY` (0), a `PRO_USER` for `XGPU_MAX_PRO_PRIORITY` (50), an
+  admin for 100; a higher one is refused with 403.
+- **Guest tasks:** `XGPU_MAX_GUEST_TASKS` caps how many tasks of one user may be active at once
+  on other users' nodes (0 = no cap). Past the cap, work waits for the user's own nodes or for
+  guest slots to free up.
+- **Per user:** admins override both with `PUT /admin/users/{id}`
+  `{"max_priority", "max_guest_tasks"}` (`null` returns to the defaults).
+
 ### Result verification
 
 Work done on your own nodes is trusted. A task that ran on another user's (shared) node may be

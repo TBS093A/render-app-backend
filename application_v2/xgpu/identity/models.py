@@ -38,6 +38,9 @@ class User(Base):
     is_active = Column(Boolean, default=True)
     is_banned = Column(Boolean, default=False)
     objections = Column(String, nullable=True)
+    # per-user limits (xgpu.quotas); None: the defaults of the role and the settings
+    max_priority = Column(Integer, nullable=True)
+    max_guest_tasks = Column(Integer, nullable=True)
 
     tokens = relationship("Token", back_populates="user", cascade="all, delete-orphan")
     three_d_models = relationship("ThreeDModel", back_populates="user")

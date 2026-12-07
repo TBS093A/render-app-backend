@@ -28,6 +28,7 @@ from xgpu.jobs.models import Job
 from xgpu.storage.base import Storage
 from xgpu.sweeps.models import Sweep
 from xgpu.workloads.base import WorkloadError, get_workload
+from xgpu.quotas import check_priority
 
 MAX_TRIALS = 100
 DURATION = "duration_seconds"
@@ -134,6 +135,7 @@ def create_sweep(
     workload = get_workload(workload_type)
     expanded = expand(params, grid, trials)
     check_objective(objective)
+    check_priority(user, priority)
     for index, trial in enumerate(expanded):
         try:
             workload.validate(db, user, trial["params"])

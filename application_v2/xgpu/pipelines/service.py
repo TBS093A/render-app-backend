@@ -20,6 +20,7 @@ from xgpu.jobs.models import Job
 from xgpu.pipelines.models import Pipeline
 from xgpu.storage.base import Storage
 from xgpu.workloads.base import Workload, WorkloadError, get_workload
+from xgpu.quotas import check_priority
 
 MAX_STEPS = 10
 ACTIVE = (JobStatus.PENDING, JobStatus.RUNNING)
@@ -91,6 +92,7 @@ def create_pipeline(
     idempotency_key: str | None = None,
 ) -> Pipeline:
     check_steps(steps)
+    check_priority(user, priority)
     pipeline = Pipeline(
         user_id=user.id,
         name=name,

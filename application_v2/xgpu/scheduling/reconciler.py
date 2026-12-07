@@ -39,6 +39,7 @@ from xgpu.jobs.domain import (
 )
 from xgpu.jobs.models import Attempt, Job, Task, TaskGroup
 from xgpu.pipelines.service import advance_pipelines
+from xgpu.quotas import GuestQuota
 from xgpu.scheduling.placement import Candidate, Constraints, place_group
 from xgpu.storage.base import Storage
 from xgpu.sweeps.service import advance_sweeps
@@ -168,7 +169,9 @@ def assign_pending(
         .limit(500)
         .all()
     )
-    credit = billing.balances(db, {group.job.user_id for group in groups}) if get_settings().billing else {}
+    owners = {group.job.user_id for group in groups}
+    credit = billing.balances(db, owners) if get_settings().billing else {}
+    guests = GuestQuota(db, owners)
     group_access_cache: dict[int, set[int]] = {}
     assigned = 0
     for group in groups:
@@ -194,7 +197,11 @@ def assign_pending(
             user_id=job.user_id,
             workload=workload.name,
             req=requirements,
-            limits=_limits(group, min_reputation, billing.may_use_other_nodes(credit, job.user_id)),
+            limits=_limits(
+                group,
+                min_reputation,
+                billing.may_use_other_nodes(credit, job.user_id) and guests.allows(job.user_id, group.size),
+            ),
         )
         if not chosen:
             continue  # all-or-nothing: wait until enough nodes are free
@@ -218,6 +225,7 @@ def assign_pending(
             candidate.active += 1
             assigned += 1
             emit(db, job_topic(job.id), "task.assigned", task_id=task.id, server_id=candidate.server_id)
+        guests.take(job.user_id, sum(1 for candidate in chosen if candidate.owner_id != job.user_id))
         transition(group, TaskStatus.ASSIGNED)
         group.site = chosen[0].site
         service.aggregate_job(db, storage, job, now)

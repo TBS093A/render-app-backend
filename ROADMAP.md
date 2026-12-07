@@ -167,6 +167,7 @@ to the pipeline saga then.
 - [x] GPU-hour credits (`/credits`): usage metered per attempt into a ledger, node owners earn a
   share of what others pay, admin grants, placement on other users' nodes needs a positive
   balance when `XGPU_BILLING` is on. Payments (top-ups) are not part of it.
-- Quotas and priorities: per-user limits on shared nodes, who may raise priority.
+- [x] Quotas and priorities: priority caps per role (admin override per user), a cap on a user's
+  active tasks on other users' nodes.
 - Preemption: a node owner's jobs and higher priorities evict guests (checkpointed work resumes).
 - Credits page in the UI.
