@@ -70,6 +70,7 @@ def colmap_script(method: Method, quality: Quality, gpu: bool) -> list[str]:
     workspace = f"{SCRATCH}/colmap"
     dense = method == Method.MESH
     lines = [
+        f"mkdir -p {workspace}",
         f"colmap automatic_reconstructor --workspace_path {workspace} --image_path {IMAGES_DIR}"
         f" --quality {quality.value} --dense {int(dense)} --mesher poisson --use_gpu {int(gpu)}",
         f"test -d {workspace}/sparse/0 || {{ echo 'COLMAP registered too few photos' >&2; exit 3; }}",
