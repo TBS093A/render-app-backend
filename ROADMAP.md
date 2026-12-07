@@ -95,7 +95,7 @@ change (pytest on real PostgreSQL), migrations through Alembic only.
   - Shared Blender base for both Blender workloads (`workloads/blender.py`).
   - `GET /jobs/{id}/outputs`: the files of any job, with download links ("Files" in the UI).
   - Verified with real Blender (CPU) and two agents.
-- [ ] Next: the items below.
+- [x] The items below (stage 5 done; each lists its own "Next").
 
 Embarrassingly parallel first:
 - [x] Datasets (`/datasets`): folders of input files. Sealed datasets are immutable and are the
@@ -141,7 +141,7 @@ to the pipeline saga then.
 
 ## Stage 6: distributed training
 
-- Overlay network (WireGuard/headscale) between nodes of one site, needed by NCCL: set up by the
+- [x] Overlay network (WireGuard/headscale) between nodes of one site, needed by NCCL: set up by the
   operator; the agent announces the node's overlay IP (`XGPU_ADDRESS`).
 - [x] `pytorch-ddp` workload: node 0 hosts the rendezvous (its announced site `address`), torchrun
   `--rdzv-backend=c10d` on every node, the host network for
@@ -153,7 +153,9 @@ to the pipeline saga then.
 - [x] Scientific simulations (GROMACS, CFD, Monte Carlo): `container-batch`, a command in an
   operator-allowed image as replicas with their own seeds, checkpoints resumed on retry, the
   replicas' metrics averaged. MPI across nodes reuses the gang path when needed.
-- WAN training with low-communication methods (DiLoCo-style) as research.
+- [x] WAN training with low-communication methods: research note `docs/research/diloco.md`
+  (DiLoCo rounds as task groups exchanging weights through object storage, costs, robust
+  aggregation for untrusted nodes, a three-step plan to try it). Implementation is a later step.
 
 ## Stage 7: Rust and Go
 
