@@ -81,14 +81,18 @@ services:
       XGPU_CI_RUNNER_IMAGE: ${XGPU_CI_RUNNER_IMAGE:-ghcr.io/actions/actions-runner:latest}
       XGPU_COLMAP_IMAGE: ${XGPU_COLMAP_IMAGE:-colmap/colmap:latest}
       XGPU_SPLAT_IMAGE: ${XGPU_SPLAT_IMAGE:-ghcr.io/nerfstudio-project/nerfstudio:latest}
-      # result verification of work on other users' nodes (see README)
+      # credits, quotas and priorities (see README)
       XGPU_BILLING: ${XGPU_BILLING:-false}
       XGPU_CREDITS_PER_GPU_HOUR: ${XGPU_CREDITS_PER_GPU_HOUR:-1.0}
       XGPU_CREDITS_PER_CPU_HOUR: ${XGPU_CREDITS_PER_CPU_HOUR:-0.1}
       XGPU_PROVIDER_SHARE: ${XGPU_PROVIDER_SHARE:-0.8}
       XGPU_SIGNUP_CREDITS: ${XGPU_SIGNUP_CREDITS:-0}
+      XGPU_MAX_USER_PRIORITY: ${XGPU_MAX_USER_PRIORITY:-0}
+      XGPU_MAX_PRO_PRIORITY: ${XGPU_MAX_PRO_PRIORITY:-50}
+      XGPU_MAX_GUEST_TASKS: ${XGPU_MAX_GUEST_TASKS:-0}
       XGPU_ENDPOINT_REQUEST_TIMEOUT: ${XGPU_ENDPOINT_REQUEST_TIMEOUT:-300}
       XGPU_ENDPOINT_MAX_WAIT: ${XGPU_ENDPOINT_MAX_WAIT:-30}
+      # result verification of work on other users' nodes (see README)
       XGPU_VERIFY_RATE: ${XGPU_VERIFY_RATE:-0.1}
       XGPU_VERIFY_PROBATION: ${XGPU_VERIFY_PROBATION:-5}
       XGPU_MIN_REPUTATION: ${XGPU_MIN_REPUTATION:-0.3}

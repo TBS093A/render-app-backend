@@ -28,6 +28,7 @@ from xgpu.jobs.domain import (
     transition,
 )
 from xgpu.jobs.models import Attempt, Job, Task, TaskGroup
+from xgpu.quotas import check_priority
 from xgpu.storage.base import Storage
 from xgpu.verification.sampling import plan_check
 from xgpu.workloads.base import WorkloadError, get_workload
@@ -74,6 +75,7 @@ def submit_job(
     workload = get_workload(workload_type)
     if workload.internal and endpoint_id is None:
         raise WorkloadError(f"{workload_type} is started by the platform, not submitted as a job")
+    check_priority(user, priority)
     params = workload.validate(db, user, raw_params or {})
     resolved = workload.resolve(db, params, storage)
     groups = workload.plan(params, resolved)
