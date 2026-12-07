@@ -141,6 +141,8 @@ def create_app(
     from xgpu.observability import router as observability_router
     from xgpu.pipelines.api import router as pipelines_router
     from xgpu.sweeps.api import router as sweeps_router
+    from xgpu.endpoints.api import agent_router as endpoints_agent_router
+    from xgpu.endpoints.api import router as endpoints_router
 
     for router in (
         identity_router,
@@ -150,7 +152,9 @@ def create_app(
         jobs_router,
         pipelines_router,
         sweeps_router,
+        endpoints_router,
         agent_router,
+        endpoints_agent_router,
         observability_router,
     ):
         app.include_router(router)

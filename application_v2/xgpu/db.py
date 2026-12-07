@@ -67,6 +67,7 @@ def import_all_models() -> None:
     """Import every model module so Base.metadata is complete (Alembic, create_all, relationships)."""
     from xgpu.catalog import models as _catalog  # noqa: F401
     from xgpu.compute import models as _compute  # noqa: F401
+    from xgpu.endpoints import models as _endpoints  # noqa: F401
     from xgpu.events import outbox as _outbox  # noqa: F401
     from xgpu.groups import models as _groups  # noqa: F401
     from xgpu.identity import models as _identity  # noqa: F401

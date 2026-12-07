@@ -129,7 +129,10 @@ Single GPU:
 - [x] LLM fine-tuning (`lora-finetune`): LoRA/QLoRA with `peft` on a catalog model and a dataset
   of texts; the adapter or the merged model becomes an AI model, `eval_loss` the result (sweep
   objective). Next: chat templates, DPO, multi-GPU (stage 6).
-- On-demand inference endpoints (node as serverless GPU).
+- [x] On-demand inference endpoints (`/endpoints`): an AI model served by replica jobs that the
+  reconciler scales with the request backlog (scale to zero when idle); the agent relays
+  requests into the sandboxed container. Next: streaming tokens, vLLM for LLMs, per-endpoint
+  API keys.
 - [x] GPU CI runners (`ci-runner`): a GitHub Actions JIT runner for one workflow job on a node
   that allows internet access; the JIT config is kept out of the API.
 

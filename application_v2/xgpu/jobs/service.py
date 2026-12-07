@@ -30,7 +30,7 @@ from xgpu.jobs.domain import (
 from xgpu.jobs.models import Attempt, Job, Task, TaskGroup
 from xgpu.storage.base import Storage
 from xgpu.verification.sampling import plan_check
-from xgpu.workloads.base import get_workload
+from xgpu.workloads.base import WorkloadError, get_workload
 
 LOG_TAIL_LINES = 200
 
@@ -69,8 +69,11 @@ def submit_job(
     pipeline_step: int | None = None,
     sweep_id: str | None = None,
     sweep_trial: int | None = None,
+    endpoint_id: str | None = None,
 ) -> Job:
     workload = get_workload(workload_type)
+    if workload.internal and endpoint_id is None:
+        raise WorkloadError(f"{workload_type} is started by the platform, not submitted as a job")
     params = workload.validate(db, user, raw_params or {})
     resolved = workload.resolve(db, params, storage)
     groups = workload.plan(params, resolved)
@@ -86,6 +89,7 @@ def submit_job(
         pipeline_step=pipeline_step,
         sweep_id=sweep_id,
         sweep_trial=sweep_trial,
+        endpoint_id=endpoint_id,
     )
     db.add(job)
     db.flush()

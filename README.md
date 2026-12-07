@@ -177,6 +177,30 @@ job, linked by `sweep_id` and `sweep_trial`.
   answer (e.g. out of memory at that size), and a trial that could not start is recorded with
   its error. `POST /sweeps/{id}/cancel` stops the running trials and starts no more.
 
+### Inference endpoints
+
+`POST /endpoints` serves an AI model of the catalog on demand ("serverless GPU"). `params` are
+the replica's: `ai_model_id`, `task` (`text-generation`, `embeddings`, `caption`, `ocr`,
+`classification`), `device`, `min_gpu_memory_mb`. They are checked when the endpoint is created.
+- **Invoke:** `POST /endpoints/{id}/invoke {"input": ..., "wait_seconds": 20}` queues a request.
+  It answers 200 with the output when it is ready in time, else 202 with the request to poll at
+  `GET /endpoints/{id}/requests/{request_id}`. Inputs: `{"prompt", "max_new_tokens"}`,
+  `{"text"}` or `{"image_base64"}` (at most 4 MiB). A request not answered within
+  `XGPU_ENDPOINT_REQUEST_TIMEOUT` (300 s) fails.
+- **Replicas:** each replica is an ordinary job of the internal `inference-server` workload
+  (linked by `endpoint_id`, not submittable as a job). Its one long-running task loads the
+  model once and answers requests until it is cancelled. Nodes take it with the
+  `inference-server` capability.
+- **Relay:** the container keeps the sandbox without network. Its agent long-polls the
+  endpoint's requests (`/agent/v1/attempts/{id}/requests`), writes them into
+  `/work/in/requests` and sends the answers from `/work/out/responses` back. Requests of a
+  replica that stops go back to the queue for the others.
+- **Autoscaling** (each reconciler pass): one replica per `target_backlog` open requests,
+  between `min_replicas` and `max_replicas`. After `idle_seconds` without a request it scales
+  down to `min_replicas`; 0 scales to zero, and the next request then waits for a cold start.
+  After a replica fails, no new one starts for a minute.
+- `DELETE /endpoints/{id}` stops the replicas.
+
 ### Result verification
 
 Work done on your own nodes is trusted. A task that ran on another user's (shared) node may be

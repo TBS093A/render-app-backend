@@ -82,6 +82,8 @@ services:
       XGPU_COLMAP_IMAGE: ${XGPU_COLMAP_IMAGE:-colmap/colmap:latest}
       XGPU_SPLAT_IMAGE: ${XGPU_SPLAT_IMAGE:-ghcr.io/nerfstudio-project/nerfstudio:latest}
       # result verification of work on other users' nodes (see README)
+      XGPU_ENDPOINT_REQUEST_TIMEOUT: ${XGPU_ENDPOINT_REQUEST_TIMEOUT:-300}
+      XGPU_ENDPOINT_MAX_WAIT: ${XGPU_ENDPOINT_MAX_WAIT:-30}
       XGPU_VERIFY_RATE: ${XGPU_VERIFY_RATE:-0.1}
       XGPU_VERIFY_PROBATION: ${XGPU_VERIFY_PROBATION:-5}
       XGPU_MIN_REPUTATION: ${XGPU_MIN_REPUTATION:-0.3}

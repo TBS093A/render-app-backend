@@ -135,6 +135,7 @@ def list_workloads(current_user: User = Depends(get_current_active_user)):
             "chains_from": w.chains_from,
         }
         for w in all_workloads()
+        if not w.internal
     ]
 
 

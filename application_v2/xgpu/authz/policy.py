@@ -24,6 +24,7 @@ from sqlalchemy.orm import Query, Session
 
 from xgpu.catalog.models import AiModel, Dataset, ThreeDModel, ThreeDRender
 from xgpu.compute.models import Server
+from xgpu.endpoints.models import InferenceEndpoint
 from xgpu.groups.models import (
     Group,
     GroupAiModel,
@@ -63,6 +64,7 @@ SERVERS = SharedResource("Server", Server, GroupServer, "server_id")
 JOBS = SharedResource("Job", Job, GroupJob, "job_id")
 PIPELINES = SharedResource("Pipeline", Pipeline)  # owner (and admins) only
 SWEEPS = SharedResource("Sweep", Sweep)  # owner (and admins) only
+ENDPOINTS = SharedResource("Inference endpoint", InferenceEndpoint)  # owner (and admins) only
 
 
 # --- group rules (semantics of the previous monolith) -------------------------------------------
