@@ -13,5 +13,6 @@ from xgpu.workloads import (  # noqa: F401, I001 - registration order
     pytorch_ddp,
     container_batch,
     ci_runner,
+    photogrammetry,
 )
 from xgpu.workloads.base import all_workloads, get_workload, register  # noqa: F401
