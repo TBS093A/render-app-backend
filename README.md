@@ -231,6 +231,12 @@ GPU-hour credits pay for work on other users' nodes and reward the nodes' owners
   guest slots to free up.
 - **Per user:** admins override both with `PUT /admin/users/{id}`
   `{"max_priority", "max_guest_tasks"}` (`null` returns to the defaults).
+- **Preemption:** when a group cannot start, the scheduler may stop guests (work running on
+  someone else's node) to make room: for the node's owner always, for others only when their job
+  has a strictly higher priority. Work on one's own node is never stopped. The cheapest guests go
+  first (lowest priority, not a gang, started last). A preempted attempt ends as `PREEMPTED`; its
+  task goes back to the queue without using up a try, and workloads that keep checkpoints
+  (`pytorch-ddp`, `container-batch`) resume from them. `XGPU_PREEMPTION=false` turns it off.
 
 ### Result verification
 
