@@ -23,6 +23,15 @@ value in front of every Principled BSDF Base Color, on per-object copies), ``ran
 replaces the world with a random colour and strength, ``backgrounds`` (image index -> HDRI file,
 picked by the backend from a dataset) with that HDRI at a random rotation and strength.
 
+Object placement beyond yaw: ``object_scatter`` moves each labelled object up to that many scene
+units on x and y, ``physics_drop`` lifts it, tumbles it at random and lets it fall (rigid bodies,
+convex hulls) onto the scene's other meshes for ``DROP_FRAMES`` frames before the render. Every
+annotation records the object's final pose (``xgpu.object_to_world``).
+
+With ``keypoints`` the empties parented to a labelled object are its keypoints (named by their
+custom property ``keypoint`` or their name): each annotation gets COCO ``keypoints`` [x, y, v],
+occlusion (v=1) from the depth pass when there is one, and each category its ``keypoints`` names.
+
 Each image also carries ``xgpu``: camera pose (camera-to-world, Blender convention: -Z forward),
 pinhole intrinsics, the sun and whatever was randomised. Depth is the distance along the camera axis in scene units
 (background: 1e10).
@@ -37,7 +46,7 @@ import random
 import bpy
 import numpy
 from bpy_extras.object_utils import world_to_camera_view
-from mathutils import Matrix, Vector
+from mathutils import Euler, Matrix, Vector
 
 args = ARGS  # noqa: F821 - defined by the backend in front of this script
 scene = bpy.context.scene
@@ -63,13 +72,37 @@ if not objects:
 categories = sorted({category(o) for o in objects})
 category_ids = {name: number for number, name in enumerate(categories, start=1)}
 
+
+def keypoint_name(marker):
+    """An empty's custom property ``keypoint``, else its name without Blender's .001 suffix."""
+    return str(marker.get("keypoint") or marker.name.split(".")[0])
+
+
+# Keypoints: empties parented (at any depth) to a labelled object. A category's keypoints are the
+# names found on any of its objects, sorted; an object without one of them reports it as v=0.
+markers = {}
+if args.get("keypoints"):
+    for obj in objects:
+        markers[obj.name] = found = {}
+        for child in sorted(obj.children_recursive, key=lambda c: c.name):
+            if child.type == "EMPTY":
+                found.setdefault(keypoint_name(child), child)
+category_keypoints = {
+    name: sorted({k for o in objects if category(o) == name for k in markers.get(o.name, {})}) for name in categories
+}
+
 corners = [(o, o.matrix_world @ Vector(corner)) for o in objects for corner in o.bound_box]
 center = sum((corner for _, corner in corners), Vector()) / len(corners)
+origins = {o.name: o.matrix_world.translation.copy() for o in objects}
+sizes = {o.name: max((c - origins[o.name]).length for p, c in corners if p is o) for o in objects}
 YAW = math.radians(args.get("object_yaw_max") or 0.0)
-if YAW:
-    # an object turning around its origin keeps each corner within this distance of the center
-    origins = {o.name: o.matrix_world.translation for o in objects}
-    reach = [(origins[o.name] - center).length + (corner - origins[o.name]).length for o, corner in corners]
+SCATTER = float(args.get("object_scatter") or 0.0)
+PHYSICS = bool(args.get("physics_drop"))
+if YAW or SCATTER or PHYSICS:
+    # an object turning around its origin (and moved by at most the scatter on x and y) keeps
+    # each corner within this distance of the center
+    shift = SCATTER * math.sqrt(2)
+    reach = [(origins[o.name] - center).length + shift + (corner - origins[o.name]).length for o, corner in corners]
 else:
     reach = [(corner - center).length for _, corner in corners]
 radius = max(reach) or 1.0
@@ -122,6 +155,30 @@ if SEGMENTATION:
 
 poses = {o.name: o.matrix_world.copy() for o in objects}  # as modelled; yaw is applied on top
 
+DROP_FRAMES = 100  # simulated frames of a physics drop (about 4 s at 24 fps: the objects settle)
+if PHYSICS:
+    # Rigid bodies: the labelled objects fall (convex hulls) onto the scene's other visible meshes.
+    landing = [o for o in scene.objects if o.type == "MESH" and o not in objects and not o.hide_render]
+    if not landing:
+        raise SystemExit("physics_drop needs another mesh to land on (e.g. a ground plane)")
+    if scene.rigidbody_world is None:
+        with bpy.context.temp_override(scene=scene):
+            bpy.ops.rigidbody.world_add()
+    for obj, kind, shape in [(o, "ACTIVE", "CONVEX_HULL") for o in objects] + [(o, "PASSIVE", "MESH") for o in landing]:
+        if obj.rigid_body is None:
+            with bpy.context.temp_override(object=obj, active_object=obj, selected_objects=[obj]):
+                bpy.ops.rigidbody.object_add(type=kind)
+        obj.rigid_body.type, obj.rigid_body.collision_shape = kind, shape
+    scene.frame_start = 1
+
+
+def drop():
+    """Lets the placed objects fall: the simulation restarts from frame 1 and runs to DROP_FRAMES."""
+    cache = scene.rigidbody_world.point_cache
+    cache.frame_start, cache.frame_end = 1, DROP_FRAMES  # also marks the previous image's cache outdated
+    for frame in range(1, DROP_FRAMES + 1):
+        scene.frame_set(frame)
+
 VARIATION = float(args.get("material_variation") or 0.0)
 tints = {}  # object name -> Hue/Saturation/Value nodes in front of its Base Colors
 if VARIATION:
@@ -173,17 +230,32 @@ if args.get("random_background") or HDRIS:
 
 
 def randomise(rng, index):
-    """Object yaw, material tints and background for one image (each only when enabled)."""
+    """Object placement, material tints and background for one image (each only when enabled).
+
+    Per object: yaw, then the scatter shift, then the drop's tumble and lift - a setting that is
+    off draws nothing, so the images of datasets without it stay the same."""
     drawn = {}
-    if YAW:
-        drawn["object_yaw"] = {}
+    if YAW or SCATTER or PHYSICS:
         for obj in objects:
-            yaw = rng.uniform(-YAW, YAW)
+            placed = {}
+            turn = Matrix.Identity(4)
+            shift = Vector((0.0, 0.0, 0.0))
+            if YAW:
+                yaw = rng.uniform(-YAW, YAW)
+                turn = Matrix.Rotation(yaw, 4, "Z")
+                drawn.setdefault("object_yaw", {})[obj.name] = math.degrees(yaw)
+            if SCATTER:
+                shift.x, shift.y = rng.uniform(-SCATTER, SCATTER), rng.uniform(-SCATTER, SCATTER)
+                placed["shift"] = [shift.x, shift.y]
+            if PHYSICS:
+                tumble = Euler([rng.uniform(0.0, 2 * math.pi) for _ in range(3)])
+                shift.z = rng.uniform(0.5, 1.5) * sizes[obj.name] + sizes[obj.name]  # clear of the ground
+                turn = turn @ tumble.to_matrix().to_4x4()
+                placed.update(tumble=[math.degrees(a) for a in tumble], lift=shift.z)
             pivot = poses[obj.name].translation
-            obj.matrix_world = (
-                Matrix.Translation(pivot) @ Matrix.Rotation(yaw, 4, "Z") @ Matrix.Translation(-pivot) @ poses[obj.name]
-            )
-            drawn["object_yaw"][obj.name] = math.degrees(yaw)
+            obj.matrix_world = Matrix.Translation(pivot + shift) @ turn @ Matrix.Translation(-pivot) @ poses[obj.name]
+            if placed:
+                drawn.setdefault("object_placement", {})[obj.name] = placed
     if tints:
         drawn["material_tint"] = {}
         for obj in objects:
@@ -215,15 +287,40 @@ def randomise(rng, index):
     return drawn
 
 
-def object_ids(path):
-    """The R channel of a passes EXR as integer ids, rows top to bottom."""
+def read_passes(path):
+    """(object ids, depth) of a passes EXR: its R and G channels, rows top to bottom."""
     image = bpy.data.images.load(path)
     try:
         pixels = numpy.empty(width * height * 4, dtype=numpy.float32)
         image.pixels.foreach_get(pixels)
     finally:
         bpy.data.images.remove(image)
-    return numpy.rint(pixels.reshape(height, width, 4)[::-1, :, 0]).astype(numpy.int32)
+    pixels = pixels.reshape(height, width, 4)[::-1]
+    return numpy.rint(pixels[:, :, 0]).astype(numpy.int32), pixels[:, :, 1]
+
+
+def keypoints(obj, depsgraph, depth):
+    """COCO ``keypoints`` [x, y, v, ...] of the object's category and how many are labelled.
+
+    v=2 visible, v=1 in the frame but behind something (known only with the depth pass),
+    v=0 outside the frame, behind the camera or not on this object (x = y = 0)."""
+    values, labelled = [], 0
+    tolerance = 0.01 * radius  # markers sit on the surface; the depth pass is per pixel
+    for name in category_keypoints[category(obj)]:
+        marker = markers[obj.name].get(name)
+        point = None
+        if marker is not None:
+            point = world_to_camera_view(scene, camera, marker.evaluated_get(depsgraph).matrix_world.translation)
+        if point is None or point.z <= 0 or not (0.0 <= point.x < 1.0 and 0.0 <= point.y < 1.0):
+            values += [0, 0, 0]
+            continue
+        x, y = point.x * width, (1.0 - point.y) * height
+        visibility = 2
+        if depth is not None and point.z > depth[min(int(y), height - 1), min(int(x), width - 1)] + tolerance:
+            visibility = 1
+        values += [round(x, 2), round(y, 2), visibility]
+        labelled += 1
+    return values, labelled
 
 
 def rle(mask):
@@ -267,6 +364,8 @@ def place(rng, index):
     sun.rotation_euler = (math.radians(rng.uniform(0.0, 60.0)), 0.0, rng.uniform(0.0, 2 * math.pi))
     sun.data.energy = rng.uniform(*args["sun_strength"])
     randomised = randomise(rng, index)  # drawn after the camera and sun: datasets without it stay the same
+    if PHYSICS:
+        drop()
     bpy.context.view_layer.update()
     focal_px = camera.data.lens * max(width, height) / camera.data.sensor_width  # sensor fit AUTO
     return {
@@ -310,17 +409,26 @@ for index in range(start, end + 1):
         passes_slot.path = f"{name}_"  # the compositor appends the frame number
     bpy.ops.render.render(write_still=True)
     record = {"id": index, "file_name": f"images/{name}.png", "width": width, "height": height, "xgpu": pose}
-    ids = None
+    ids = depth = None
     if passes_slot is not None:
         passes = f"{PASSES}/{name}.exr"
         os.replace(f"{PASSES}/{name}_{scene.frame_current:04d}.exr", passes)
         record["xgpu"]["passes"] = f"passes/{name}.exr"
-        ids = object_ids(passes)
+        ids, depth = read_passes(passes)
     images.append(record)
     depsgraph = bpy.context.evaluated_depsgraph_get()
     for number, obj in enumerate(objects, start=1):
         projected = bbox(obj, depsgraph)
-        annotation = {"xgpu": {"object": obj.name, "projected_bbox": projected}}
+        placed = obj.evaluated_get(depsgraph).matrix_world  # after yaw, scatter and the drop
+        annotation = {
+            "xgpu": {
+                "object": obj.name,
+                "projected_bbox": projected,
+                "object_to_world": [list(row) for row in placed],
+            }
+        }
+        if markers:
+            annotation["keypoints"], annotation["num_keypoints"] = keypoints(obj, depsgraph, depth)
         if ids is not None:
             found = visible(ids, number)
             if found is None:
@@ -346,7 +454,10 @@ coco = {
     "info": {"description": "xgpu synthetic data", "seed": args["seed"], "images": [start, end]},
     "images": images,
     "annotations": annotations,
-    "categories": [{"id": number, "name": name} for name, number in category_ids.items()],
+    "categories": [
+        {"id": number, "name": name, **({"keypoints": category_keypoints[name], "skeleton": []} if markers else {})}
+        for name, number in category_ids.items()
+    ],
 }
 with open(f"{OUT}/labels/coco_{start:06d}_{end:06d}.json", "w") as handle:
     json.dump(coco, handle)

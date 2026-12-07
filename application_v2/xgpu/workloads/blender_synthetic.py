@@ -93,6 +93,16 @@ class BlenderSyntheticParams(BlenderSceneParams):
     material_variation: float = Field(
         default=0.0, ge=0, le=1, description="0: materials as modelled, 1: any hue, saturation and brightness shifts"
     )
+    object_scatter: float = Field(
+        default=0.0, ge=0, le=100, description="Scene units each labelled object moves on x and y (±)"
+    )
+    physics_drop: bool = Field(
+        default=False,
+        description="Lift, tumble and drop the labelled objects onto the scene's other meshes (rigid bodies)",
+    )
+    keypoints: bool = Field(
+        default=False, description="COCO keypoints from the empties parented to the labelled objects"
+    )
     random_background: bool = Field(default=False, description="A random world colour behind the objects")
     background_dataset_id: int | None = Field(
         default=None, description="Sealed dataset of HDRIs (.hdr, .exr): each image gets one at a random rotation"
@@ -121,8 +131,9 @@ class BlenderSynthetic(BlenderWorkload):
     params_model = BlenderSyntheticParams
     description = (
         "Synthetic training data: renders of a .blend scene from random cameras and lighting, "
-        "with COCO labels (masks, boxes, depth, camera pose); optionally random object poses, "
-        "materials and backgrounds."
+        "with COCO labels (masks, boxes, keypoints, depth, camera and object poses); optionally "
+        "scattered or physically dropped objects, random materials "
+        "and backgrounds."
     )
 
     def plan(self, params: BlenderSyntheticParams, resolved=None) -> list[GroupSpec]:
@@ -166,6 +177,9 @@ class BlenderSynthetic(BlenderWorkload):
             "segmentation": params.segmentation,
             "object_yaw_max": params.object_yaw_max,
             "material_variation": params.material_variation,
+            "object_scatter": params.object_scatter,
+            "physics_drop": params.physics_drop,
+            "keypoints": params.keypoints,
             "random_background": params.random_background,
             "backgrounds": {str(index): path for index, path in (backgrounds or {}).items()},
             **ranges,

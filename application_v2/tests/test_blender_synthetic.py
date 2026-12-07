@@ -66,6 +66,9 @@ def test_command_runs_the_script_with_its_arguments():
         "segmentation": True,
         "object_yaw_max": 0.0,
         "material_variation": 0.0,
+        "object_scatter": 0.0,
+        "physics_drop": False,
+        "keypoints": False,
         "random_background": False,
         "backgrounds": {},
         "camera_distance": [1.1, 2.5],
@@ -169,3 +172,9 @@ def test_check_compares_the_re_generated_image(api, storage):
     assert WORKLOAD.compare(storage, job, None, check) is None
     storage.put(again, png((0, 0, 0)))
     assert "img_000004.png" in WORKLOAD.compare(storage, job, None, check)
+
+
+def test_placement_and_keypoints_reach_the_script():
+    params = BlenderSyntheticParams(model_id=1, object_scatter=1.5, physics_drop=True, keypoints=True)
+    args = args_of(python_of(WORKLOAD.build_command(params, 0, 9)))
+    assert (args["object_scatter"], args["physics_drop"], args["keypoints"]) == (1.5, True, True)
