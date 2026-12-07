@@ -159,8 +159,10 @@ to the pipeline saga then.
 
 ## Stage 7: Rust and Go
 
-- Node agent rewritten in Go or Rust as a single static binary (protocol is isolated in one module).
-- `gltf-preview` workload in Rust (wgpu): thumbnails and product renders next to Blender.
+- [x] Node agent rewritten in Go as a single static binary (render-app-scripts `agent/`, stdlib only;
+  the protocol is one package, the Python agent stays as the reference).
+- [x] `gltf-preview` workload in Rust (wgpu): thumbnails and product renders next to Blender
+  (render-app-scripts `images/gltf-preview`; renders on GPU nodes or on the CPU via lavapipe).
 
 ## Stage 8: product
 

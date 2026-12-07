@@ -1,6 +1,7 @@
-"""Datasets as job inputs, shared by every workload that reads one.
+"""Catalog items as job inputs (datasets, 3D models), shared by every workload that reads one.
 
 - ``readable_dataset`` (validate): the dataset exists, the user may read it and it is sealed,
+- ``readable_model`` (validate): the same for a 3D model of the catalog, of the right file type,
 - ``dataset_files`` (resolve): its file keys, filtered by extension, frozen in the job params,
 - ``dataset_inputs`` (build_assignment): ``Assignment.inputs`` downloading some of those files,
 - ``folder_files`` / ``folder_inputs``: the same for a folder whose file names matter (an AI
@@ -15,8 +16,8 @@ import posixpath
 import random
 import re
 
-from xgpu.authz.policy import DATASETS, can_read
-from xgpu.catalog.models import Dataset
+from xgpu.authz.policy import DATASETS, THREE_D_MODELS, can_read
+from xgpu.catalog.models import Dataset, ThreeDModel
 from xgpu.workloads.base import WORK_IN, WorkloadError
 
 # Keys are stored in the job params: bounded so a job row stays small.
@@ -32,6 +33,19 @@ def readable_dataset(db, user, dataset_id: int) -> Dataset:
     if not dataset.sealed:
         raise WorkloadError("Seal the dataset before using it as a job input")
     return dataset
+
+
+def readable_model(db, user, model_id: int, extensions: frozenset[str], workload: str) -> ThreeDModel:
+    """A 3D model of the catalog the user may read, with one of ``extensions``."""
+    model = db.get(ThreeDModel, model_id)
+    if model is None:
+        raise WorkloadError("3D model not found", status_code=404)
+    if not can_read(db, user, model, THREE_D_MODELS):
+        raise WorkloadError("Not enough permissions for this 3D model", status_code=403)
+    if (model.extension or "").lower().lstrip(".") not in extensions:
+        wanted = " or ".join(f".{e}" for e in sorted(extensions))
+        raise WorkloadError(f"{workload} needs a {wanted} model")
+    return model
 
 
 def extension(key: str) -> str:

@@ -118,6 +118,7 @@ def test_metrics_and_openapi(api):
     workloads = api.client.get("/workloads", headers=api.user("alice")).json()
     assert [w["name"] for w in workloads] == [
         "blender-render",
+        "gltf-preview",
         "blender-synthetic",
         "video-encode",
         "batch-inference",
