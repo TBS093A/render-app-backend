@@ -68,6 +68,10 @@ class Assignment:
     # None: the sandbox without network. {"mode": "site", "ports": [...]}: the host network, so the
     # ranks of a gang reach each other (and the master listens on the ports) over the site overlay.
     # {"mode": "internet"}: outbound internet, writable root, the image's own user (ci-runner).
+    # {"requests": dir, "responses": dir}: a long-running server (inference endpoint replica). The agent
+    # writes each claimed request as <id>.json into requests and sends back the <id>.json files the
+    # container writes into responses.
+    relay: dict[str, str] | None = None
     network: dict[str, Any] | None = None
 
 
@@ -107,6 +111,8 @@ class Workload(ABC):
     # Pipelines: which workloads this one can follow, and which of its params come from the
     # previous job's result: {previous workload: {param: result key}}.
     chains_from: ClassVar[dict[str, dict[str, str]]] = {}
+    # Started by the platform itself (e.g. endpoint replicas), never submitted by users as jobs.
+    internal: ClassVar[bool] = False
 
     def bind(self, previous: Job) -> dict:
         """Params taken from the result of ``previous`` (the step before this one in a pipeline)."""

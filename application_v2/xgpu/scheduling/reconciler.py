@@ -25,6 +25,7 @@ from sqlalchemy.orm import Session
 from xgpu.authz.policy import usable_server_ids_via_groups
 from xgpu.compute.models import Server, ServerStatus
 from xgpu.config import get_settings
+from xgpu.endpoints.service import scale_endpoints
 from xgpu.events.outbox import emit, job_topic, server_topic
 from xgpu.jobs import service
 from xgpu.jobs.domain import (
@@ -59,6 +60,7 @@ class ReconcileReport:
     finished_pipelines: list[str] = field(default_factory=list)
     finished_sweeps: list[str] = field(default_factory=list)
     judged: int = 0  # checked tasks that got their verdict
+    busy_endpoints: int = 0  # inference endpoints with replicas or open requests
 
 
 def _try_lock(db: Session) -> bool:
@@ -253,6 +255,8 @@ def reconcile(db: Session, storage: Storage, now: datetime | None = None) -> Rec
     report.finished_pipelines = advance_pipelines(db, storage, now)
     db.flush()
     report.finished_sweeps = advance_sweeps(db, storage, now)
+    db.flush()
+    report.busy_endpoints = scale_endpoints(db, storage, now)
     return report
 
 
