@@ -12,7 +12,6 @@ import enum
 
 from pydantic import Field, model_validator
 
-from xgpu.catalog.models import ThreeDModel, ThreeDRender
 from xgpu.verification.images import compare_stored_frames
 from xgpu.workloads.base import (
     WORK_OUT,
@@ -26,6 +25,7 @@ from xgpu.workloads.base import (
     upload_outputs,
 )
 from xgpu.workloads.blender import BlenderSceneParams, BlenderWorkload, blender_command, scene_settings
+from xgpu.workloads.outputs import register_render, render_prefix
 
 
 class OutputFormat(str, enum.Enum):
@@ -75,7 +75,7 @@ class BlenderRender(BlenderWorkload):
 
     @staticmethod
     def output_prefix(job) -> str:
-        return f"{job.user_id}/renders/{job.id}/"
+        return render_prefix(job)
 
     def build_command(self, params: BlenderRenderParams, frame_start: int, frame_end: int) -> list[str]:
         settings = scene_settings(params)
@@ -116,17 +116,7 @@ class BlenderRender(BlenderWorkload):
 
     def finalize(self, db, storage, job) -> dict:
         params: BlenderRenderParams = self.parse(job.params)
-        model = db.query(ThreeDModel).filter(ThreeDModel.id == params.model_id).first()
-        render = ThreeDRender(
-            user_id=job.user_id,
-            model_id=model.id if model else None,  # the model may have been deleted while rendering
-            job_id=job.id,
-            name=params.name or f"{model.name if model else 'render'}-{job.id[:8]}",
-            path=self.output_prefix(job),
-        )
-        db.add(render)
-        db.flush()
+        render = register_render(db, job, params.model_id, params.name)
         return {"render_id": render.id, "path": render.path, "frames": params.frame_end - params.frame_start + 1}
-
 
 register(BlenderRender())

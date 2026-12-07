@@ -14,12 +14,13 @@ import enum
 
 from pydantic import BaseModel, Field
 
-from xgpu.authz.policy import THREE_D_MODELS, can_read
 from xgpu.catalog.models import ThreeDModel
 from xgpu.config import get_settings
-from xgpu.workloads.base import WORK_IN, Requirements, Workload, WorkloadError
+from xgpu.workloads.base import WORK_IN, Requirements, Workload
+from xgpu.workloads.inputs import readable_model
 
 SCENE_PATH = f"{WORK_IN}/scene.blend"
+BLEND = frozenset({"blend"})
 
 
 class RenderEngine(str, enum.Enum):
@@ -81,13 +82,7 @@ class BlenderWorkload(Workload):
 
     def validate(self, db, user, raw_params):
         params: BlenderSceneParams = super().validate(db, user, raw_params)
-        model = db.query(ThreeDModel).filter(ThreeDModel.id == params.model_id).first()
-        if not model:
-            raise WorkloadError("3D model not found", status_code=404)
-        if not can_read(db, user, model, THREE_D_MODELS):
-            raise WorkloadError("Not enough permissions for this 3D model", status_code=403)
-        if (model.extension or "").lower().lstrip(".") != "blend":
-            raise WorkloadError(f"{self.name} needs a .blend model")
+        readable_model(db, user, params.model_id, BLEND, self.name)
         return params
 
     def resolve(self, db, params: BlenderSceneParams, storage) -> dict:

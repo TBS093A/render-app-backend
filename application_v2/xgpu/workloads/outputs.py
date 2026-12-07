@@ -1,9 +1,11 @@
-"""Job outputs that become datasets, shared by every workload that produces one.
+"""Job outputs that become catalog items (datasets, renders), shared by the workloads producing them.
 
 - ``index_chunks``: items 0..count-1 split into tasks of ``size`` items,
 - ``dataset_prefix``: where such a job writes (``<user>/datasets/<job>/``),
 - ``register_dataset`` (finalize): the finished output as a sealed dataset of the job's owner,
   usable as the input of other jobs.
+- ``render_prefix`` / ``register_render`` (finalize): the same for rendered images, a render of
+  the 3D catalog (``<user>/renders/<job>/``).
 - ``stored_metrics`` (finalize): the numbers of the metrics.json a training script wrote.
 """
 
@@ -13,7 +15,7 @@ import json
 import logging
 import math
 
-from xgpu.catalog.models import Dataset
+from xgpu.catalog.models import Dataset, ThreeDModel, ThreeDRender
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +45,25 @@ def register_dataset(db, job, name: str, description: str, file_count: int) -> D
     db.add(dataset)
     db.flush()
     return dataset
+
+
+def render_prefix(job) -> str:
+    return f"{job.user_id}/renders/{job.id}/"
+
+
+def register_render(db, job, model_id: int, name: str | None) -> ThreeDRender:
+    """The finished output (images under ``render_prefix``) as a render of the 3D catalog."""
+    model = db.get(ThreeDModel, model_id)
+    render = ThreeDRender(
+        user_id=job.user_id,
+        model_id=model.id if model else None,  # the model may have been deleted while rendering
+        job_id=job.id,
+        name=name or f"{model.name if model else 'render'}-{job.id[:8]}",
+        path=render_prefix(job),
+    )
+    db.add(render)
+    db.flush()
+    return render
 
 
 def stored_metrics(storage, key: str) -> dict[str, float]:

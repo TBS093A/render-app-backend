@@ -5,6 +5,7 @@ Registration order is the order of GET /workloads (the first is the job form's d
 
 from xgpu.workloads import (  # noqa: F401, I001 - registration order
     blender_render,
+    gltf_preview,
     blender_synthetic,
     video_encode,
     batch_inference,

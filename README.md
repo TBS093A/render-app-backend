@@ -18,6 +18,15 @@ Code lives in `application_v2/` (`xgpu` package); the plan is in `ROADMAP.md`.
 
 - **`blender-render`:** a frame range of a .blend scene, in chunks. The result is a render in the
   3D catalog.
+- **`gltf-preview`:** turntable images of a `.glb` (or self-contained `.gltf`) model, rendered
+  with wgpu: catalog thumbnails and product shots without Blender. The result is a render in the
+  3D catalog (`view_0001.png` … faces the front, `result.thumbnail` is the first view).
+  - `views` (1–72), `resolution_x`/`resolution_y`, `background` (`#rrggbb` or `transparent`),
+    `elevation` and `fov` in degrees.
+  - Renders on the CPU too (Mesa lavapipe, about a second for a small model), so `gpu` defaults
+    to false; `gpu: true` keeps it on GPU nodes for heavy models and large images.
+  - Image: `XGPU_GLTF_PREVIEW_IMAGE` (render-app-scripts `images/gltf-preview`). Runs in the
+    sandbox without network; nodes need the `gltf-preview` capability.
 - **`blender-synthetic`:** synthetic training data from a .blend scene.
   - Each image gets a random camera (distance, elevation, lens) and sun, drawn from the job seed
     and the image index: the same seed and scene give the same dataset.
