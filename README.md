@@ -201,6 +201,26 @@ the replica's: `ai_model_id`, `task` (`text-generation`, `embeddings`, `caption`
   After a replica fails, no new one starts for a minute.
 - `DELETE /endpoints/{id}` stops the replicas.
 
+### Credits
+
+GPU-hour credits pay for work on other users' nodes and reward the nodes' owners.
+- **Metering:** each reconciler pass bills the new time of every started attempt
+  (`attempts.metered_until`). Running attempts are billed in slices of at least
+  `XGPU_METERING_INTERVAL` (60 s), and finished ones up to their end. Time on one's own node
+  is free.
+- **Prices:**
+  - A GPU task gets every GPU of its node, so it pays `XGPU_CREDITS_PER_GPU_HOUR` (1.0) per
+    GPU of the node.
+  - A CPU task pays `XGPU_CREDITS_PER_CPU_HOUR` (0.1).
+  - The node's owner earns `XGPU_PROVIDER_SHARE` (0.8) of it; the rest is the platform's.
+  - `GET /credits/prices` shows the price list.
+- **Ledger:** `GET /credits` returns the balance, `GET /credits/entries` the lines (`GRANT`,
+  `USAGE`, `EARNING`, `ADJUSTMENT`). Lines are only ever added. Admins grant with
+  `POST /admin/users/{id}/credits {"amount", "note"}`. New users get `XGPU_SIGNUP_CREDITS` (0).
+- **Enforcement:** with `XGPU_BILLING=true`, a user whose balance is not positive gets no new
+  work placed on other users' nodes. Their own nodes keep working for them, and running attempts
+  are not stopped. With billing off (the default), usage is still metered but nothing is refused.
+
 ### Result verification
 
 Work done on your own nodes is trusted. A task that ran on another user's (shared) node may be

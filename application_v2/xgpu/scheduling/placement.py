@@ -34,6 +34,7 @@ class Constraints:
     exclude_servers: frozenset[int] = frozenset()
     exclude_owners: frozenset[int] = frozenset()
     min_reputation: float = 0.0
+    own_nodes_only: bool = False  # the user is out of credits: only their own nodes take it
 
 
 NO_CONSTRAINTS = Constraints()
@@ -47,6 +48,8 @@ def eligible(
     if workload not in candidate.capabilities:
         return False
     if not (candidate.owner_id == user_id or candidate.is_shared or candidate.in_user_groups):
+        return False
+    if limits.own_nodes_only and candidate.owner_id != user_id:
         return False
     if candidate.server_id in limits.exclude_servers or candidate.owner_id in limits.exclude_owners:
         return False

@@ -122,6 +122,8 @@ class Attempt(Base):
     progress = Column(Float, nullable=False, default=0.0)
     error = Column(Text, nullable=True)
     log_tail = Column(Text, nullable=True)
+    # how far its time on the node has been billed (xgpu.billing.service.meter_usage)
+    metered_until = Column(DateTime, nullable=True)
 
     task = relationship("Task", back_populates="attempt_list")
     server = relationship("Server")

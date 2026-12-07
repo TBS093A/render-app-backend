@@ -16,13 +16,14 @@ FOR UPDATE SKIP LOCKED so agent requests are never blocked for long.
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 
 from sqlalchemy import func, text
 from sqlalchemy.orm import Session
 
 from xgpu.authz.policy import usable_server_ids_via_groups
+from xgpu.billing import service as billing
 from xgpu.compute.models import Server, ServerStatus
 from xgpu.config import get_settings
 from xgpu.endpoints.service import scale_endpoints
@@ -38,7 +39,7 @@ from xgpu.jobs.domain import (
 )
 from xgpu.jobs.models import Attempt, Job, Task, TaskGroup
 from xgpu.pipelines.service import advance_pipelines
-from xgpu.scheduling.placement import Candidate, place_group
+from xgpu.scheduling.placement import Candidate, Constraints, place_group
 from xgpu.storage.base import Storage
 from xgpu.sweeps.service import advance_sweeps
 from xgpu.verification.limits import group_limits
@@ -60,6 +61,7 @@ class ReconcileReport:
     finished_pipelines: list[str] = field(default_factory=list)
     finished_sweeps: list[str] = field(default_factory=list)
     judged: int = 0  # checked tasks that got their verdict
+    metered: int = 0  # credit ledger lines written for usage
     busy_endpoints: int = 0  # inference endpoints with replicas or open requests
 
 
@@ -137,6 +139,11 @@ def _candidates(db: Session, now: datetime, timeout_seconds: int) -> dict[int, t
     return result
 
 
+def _limits(group: TaskGroup, min_reputation: float, other_nodes: bool) -> Constraints:
+    limits = group_limits(group, min_reputation)
+    return limits if other_nodes else replace(limits, own_nodes_only=True)
+
+
 def assign_pending(
     db: Session,
     storage: Storage,
@@ -161,6 +168,7 @@ def assign_pending(
         .limit(500)
         .all()
     )
+    credit = billing.balances(db, {group.job.user_id for group in groups}) if get_settings().billing else {}
     group_access_cache: dict[int, set[int]] = {}
     assigned = 0
     for group in groups:
@@ -186,7 +194,7 @@ def assign_pending(
             user_id=job.user_id,
             workload=workload.name,
             req=requirements,
-            limits=group_limits(group, min_reputation),
+            limits=_limits(group, min_reputation, billing.may_use_other_nodes(credit, job.user_id)),
         )
         if not chosen:
             continue  # all-or-nothing: wait until enough nodes are free
@@ -243,6 +251,7 @@ def reconcile(db: Session, storage: Storage, now: datetime | None = None) -> Rec
     if not _try_lock(db):
         return report
     report.ran = True
+    report.metered = billing.meter_usage(db, now)
     report.lost = expire_leases(db, storage, now)
     report.offline = mark_offline(db, now, settings.heartbeat_timeout_seconds)
     report.assigned = assign_pending(
