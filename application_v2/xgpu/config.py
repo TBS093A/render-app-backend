@@ -91,6 +91,15 @@ class Settings:
     verify_rate: float = field(default_factory=lambda: _float("XGPU_VERIFY_RATE", 0.1))
     verify_probation: int = field(default_factory=lambda: _int("XGPU_VERIFY_PROBATION", 5))
     min_reputation: float = field(default_factory=lambda: _float("XGPU_MIN_REPUTATION", 0.3))
+
+    # GPU-hour credits (xgpu.billing). Off: usage is still metered, nothing is refused.
+    billing: bool = field(default_factory=lambda: bool(_bool("XGPU_BILLING", False)))
+    credits_per_gpu_hour: float = field(default_factory=lambda: _float("XGPU_CREDITS_PER_GPU_HOUR", 1.0))
+    credits_per_cpu_hour: float = field(default_factory=lambda: _float("XGPU_CREDITS_PER_CPU_HOUR", 0.1))
+    provider_share: float = field(default_factory=lambda: _float("XGPU_PROVIDER_SHARE", 0.8))
+    signup_credits: float = field(default_factory=lambda: _float("XGPU_SIGNUP_CREDITS", 0.0))
+    # running attempts are billed in slices of at least this long (and when they end)
+    metering_interval_seconds: int = field(default_factory=lambda: _int("XGPU_METERING_INTERVAL", 60))
     token_cleanup_interval_seconds: int = field(default_factory=lambda: _int("XGPU_TOKEN_CLEANUP_INTERVAL", 3 * 3600))
 
     blender_image: str = field(default_factory=lambda: os.getenv("XGPU_BLENDER_IMAGE", "linuxserver/blender:4.2.3"))

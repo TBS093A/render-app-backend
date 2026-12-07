@@ -164,4 +164,9 @@ to the pipeline saga then.
 
 ## Stage 8: product
 
-- GPU-hour credits and billing, quotas, priorities and preemption.
+- [x] GPU-hour credits (`/credits`): usage metered per attempt into a ledger, node owners earn a
+  share of what others pay, admin grants, placement on other users' nodes needs a positive
+  balance when `XGPU_BILLING` is on. Payments (top-ups) are not part of it.
+- Quotas and priorities: per-user limits on shared nodes, who may raise priority.
+- Preemption: a node owner's jobs and higher priorities evict guests (checkpointed work resumes).
+- Credits page in the UI.

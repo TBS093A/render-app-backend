@@ -133,6 +133,7 @@ def create_app(
     )
 
     from xgpu.agent.api import router as agent_router
+    from xgpu.billing.api import router as billing_router
     from xgpu.catalog.api import router as catalog_router
     from xgpu.compute.api import router as compute_router
     from xgpu.groups.api import router as groups_router
@@ -152,6 +153,7 @@ def create_app(
         jobs_router,
         pipelines_router,
         sweeps_router,
+        billing_router,
         endpoints_router,
         agent_router,
         endpoints_agent_router,
