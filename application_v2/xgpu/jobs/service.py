@@ -116,12 +116,18 @@ def _finish_attempt(attempt: Attempt, status: AttemptStatus, now: datetime, erro
     return changed
 
 
-def _cancel_active_attempts(db: Session, tasks: list[Task], now: datetime, exclude_id: int | None = None) -> None:
+def _cancel_active_attempts(
+    db: Session, tasks: list[Task], now: datetime, exclude_id: int | None = None
+) -> list[Task]:
+    """Cancel the running attempts of the tasks; returns the tasks that had one."""
+    stopped = []
     for task in tasks:
         for attempt in task.attempt_list:
             if attempt.id != exclude_id and attempt.status in ATTEMPT_ACTIVE:
                 # The agent learns about it from the next heartbeat (attempt no longer active -> stop).
                 _finish_attempt(attempt, AttemptStatus.CANCELLED, now)
+                stopped.append(task)
+    return stopped
 
 
 def start_attempt(db: Session, attempt: Attempt, now: datetime, lease_seconds: int) -> None:
@@ -199,9 +205,29 @@ def fail_attempt(
         aggregate_job(db, storage, job, now)
         return
 
-    # Retry. A gang restarts as a whole: the other members are stopped and re-queued together.
+    _requeue(db, task, attempt, now)
+
+
+def preempt_attempt(db: Session, attempt: Attempt, now: datetime, reason: str) -> None:
+    """Stop the attempt to make room for other work. The task goes back to the queue and the try
+    is not counted; work that keeps checkpoints resumes from them (xgpu.workloads.inputs)."""
+    if not _finish_attempt(attempt, AttemptStatus.PREEMPTED, now, reason):
+        return
+    task = attempt.task
+    emit(db, job_topic(task.job_id), "attempt.preempted", task_id=task.id, attempt_id=attempt.id, error=reason)
+    if task.status in TASK_TERMINAL:
+        return
+    for member in [task, *_requeue(db, task, attempt, now)]:
+        member.attempts = max(0, member.attempts - 1)
+
+
+def _requeue(db: Session, task: Task, attempt: Attempt, now: datetime) -> list[Task]:
+    """Put the task back to PENDING. A gang restarts as a whole: the other members are stopped and
+    re-queued together. Returns the other members whose running attempt was stopped."""
+    group = task.group
+    stopped: list[Task] = []
     if group.size > 1:
-        _cancel_active_attempts(db, group.tasks, now, exclude_id=attempt.id)
+        stopped = _cancel_active_attempts(db, group.tasks, now, exclude_id=attempt.id)
         for member in group.tasks:
             if member.status not in TASK_TERMINAL:
                 transition(member, TaskStatus.PENDING)
@@ -213,7 +239,8 @@ def fail_attempt(
         transition(task, TaskStatus.PENDING)
         task.progress = 0.0
         transition(group, TaskStatus.PENDING)
-    emit(db, job_topic(job.id), "task.requeued", task_id=task.id, attempts=task.attempts)
+    emit(db, job_topic(task.job_id), "task.requeued", task_id=task.id, attempts=task.attempts)
+    return stopped
 
 
 def cancel_job(db: Session, job: Job, now: datetime) -> None:

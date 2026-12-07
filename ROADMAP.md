@@ -169,5 +169,5 @@ to the pipeline saga then.
   balance when `XGPU_BILLING` is on. Payments (top-ups) are not part of it.
 - [x] Quotas and priorities: priority caps per role (admin override per user), a cap on a user's
   active tasks on other users' nodes.
-- Preemption: a node owner's jobs and higher priorities evict guests (checkpointed work resumes).
+- [x] Preemption: a node owner's jobs and higher priorities evict guests (checkpointed work resumes).
 - Credits page in the UI.

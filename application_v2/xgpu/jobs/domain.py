@@ -36,6 +36,7 @@ class AttemptStatus(str, enum.Enum):
     LOST = "LOST"  # lease expired: the node stopped reporting
     CANCELLED = "CANCELLED"
     REJECTED = "REJECTED"  # reported success, but a check of its output disagreed
+    PREEMPTED = "PREEMPTED"  # stopped to make room for other work; the try is not counted
 
 
 class Verification(str, enum.Enum):
@@ -81,16 +82,24 @@ ATTEMPT_TRANSITIONS: dict[AttemptStatus, frozenset[AttemptStatus]] = {
             AttemptStatus.FAILED,
             AttemptStatus.LOST,
             AttemptStatus.CANCELLED,
+            AttemptStatus.PREEMPTED,
         }
     ),
     AttemptStatus.RUNNING: frozenset(
-        {AttemptStatus.SUCCEEDED, AttemptStatus.FAILED, AttemptStatus.LOST, AttemptStatus.CANCELLED}
+        {
+            AttemptStatus.SUCCEEDED,
+            AttemptStatus.FAILED,
+            AttemptStatus.LOST,
+            AttemptStatus.CANCELLED,
+            AttemptStatus.PREEMPTED,
+        }
     ),
     AttemptStatus.SUCCEEDED: frozenset({AttemptStatus.REJECTED}),
     AttemptStatus.FAILED: frozenset(),
     AttemptStatus.LOST: frozenset(),
     AttemptStatus.CANCELLED: frozenset(),
     AttemptStatus.REJECTED: frozenset(),
+    AttemptStatus.PREEMPTED: frozenset(),
 }
 
 _MACHINES: dict[type[enum.Enum], dict] = {

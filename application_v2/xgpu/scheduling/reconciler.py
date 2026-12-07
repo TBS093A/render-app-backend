@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field, replace
+from functools import partial
 from datetime import datetime, timedelta
 
 from sqlalchemy import func, text
@@ -41,6 +42,7 @@ from xgpu.jobs.models import Attempt, Job, Task, TaskGroup
 from xgpu.pipelines.service import advance_pipelines
 from xgpu.quotas import GuestQuota
 from xgpu.scheduling.placement import Candidate, Constraints, place_group
+from xgpu.scheduling.preemption import Evictions
 from xgpu.storage.base import Storage
 from xgpu.sweeps.service import advance_sweeps
 from xgpu.verification.limits import group_limits
@@ -63,6 +65,7 @@ class ReconcileReport:
     finished_sweeps: list[str] = field(default_factory=list)
     judged: int = 0  # checked tasks that got their verdict
     metered: int = 0  # credit ledger lines written for usage
+    preempted: int = 0  # guest attempts stopped to make room (xgpu.scheduling.preemption)
     busy_endpoints: int = 0  # inference endpoints with replicas or open requests
 
 
@@ -152,10 +155,12 @@ def assign_pending(
     lease_seconds: int,
     timeout_seconds: int,
     min_reputation: float = 0.0,
-) -> int:
+    preemption: bool = False,
+) -> tuple[int, int]:
+    """Place pending groups; returns (tasks assigned, guest attempts preempted for them)."""
     servers = _candidates(db, now, timeout_seconds)
     if not servers:
-        return 0
+        return 0, 0
     groups = (
         db.query(TaskGroup)
         .join(Job, Job.id == TaskGroup.job_id)
@@ -172,10 +177,11 @@ def assign_pending(
     owners = {group.job.user_id for group in groups}
     credit = billing.balances(db, owners) if get_settings().billing else {}
     guests = GuestQuota(db, owners)
+    evictions = Evictions(db, list(servers) if preemption and groups else [])
     group_access_cache: dict[int, set[int]] = {}
-    assigned = 0
+    assigned = preempted = 0
     for group in groups:
-        if not any(candidate.free_slots > 0 for _, candidate in servers.values()):
+        if not evictions and not any(candidate.free_slots > 0 for _, candidate in servers.values()):
             break
         job = group.job
         try:
@@ -191,18 +197,20 @@ def assign_pending(
         for _server, candidate in servers.values():
             candidate.in_user_groups = candidate.server_id in group_ids
             candidates.append(candidate)
-        chosen = place_group(
-            candidates,
-            size=group.size,
-            user_id=job.user_id,
-            workload=workload.name,
-            req=requirements,
-            limits=_limits(
-                group,
-                min_reputation,
-                billing.may_use_other_nodes(credit, job.user_id) and guests.allows(job.user_id, group.size),
-            ),
+        limits = _limits(
+            group,
+            min_reputation,
+            billing.may_use_other_nodes(credit, job.user_id) and guests.allows(job.user_id, group.size),
         )
+        place = partial(place_group, size=group.size, user_id=job.user_id, workload=workload.name, req=requirements, limits=limits)
+        chosen = place(candidates)
+        if not chosen and evictions:
+            # Room only by stopping guests: place as if they had stopped, then stop just enough.
+            urgency = {"user_id": job.user_id, "priority": job.priority or 0}
+            chosen = place(evictions.with_room(candidates, **urgency))
+            if chosen:
+                chosen = [servers[c.server_id][1] for c in chosen]
+                preempted += evictions.make_room(chosen, now=now, reason=f"preempted by job {job.id}", **urgency)
         if not chosen:
             continue  # all-or-nothing: wait until enough nodes are free
 
@@ -229,7 +237,7 @@ def assign_pending(
         transition(group, TaskStatus.ASSIGNED)
         group.site = chosen[0].site
         service.aggregate_job(db, storage, job, now)
-    return assigned
+    return assigned, preempted
 
 
 def aggregate_active_jobs(db: Session, storage: Storage, now: datetime) -> list[str]:
@@ -262,8 +270,14 @@ def reconcile(db: Session, storage: Storage, now: datetime | None = None) -> Rec
     report.metered = billing.meter_usage(db, now)
     report.lost = expire_leases(db, storage, now)
     report.offline = mark_offline(db, now, settings.heartbeat_timeout_seconds)
-    report.assigned = assign_pending(
-        db, storage, now, settings.lease_seconds, settings.heartbeat_timeout_seconds, settings.min_reputation
+    report.assigned, report.preempted = assign_pending(
+        db,
+        storage,
+        now,
+        settings.lease_seconds,
+        settings.heartbeat_timeout_seconds,
+        settings.min_reputation,
+        settings.preemption,
     )
     report.finished_jobs = aggregate_active_jobs(db, storage, now)
     db.flush()
