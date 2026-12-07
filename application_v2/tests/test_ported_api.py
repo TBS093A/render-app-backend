@@ -126,4 +126,5 @@ def test_metrics_and_openapi(api):
         "pytorch-ddp",
         "container-batch",
         "ci-runner",
+        "photogrammetry",
     ]

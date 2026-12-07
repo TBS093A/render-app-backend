@@ -33,6 +33,10 @@ class ThreeDModel(Base):
 
     @property
     def storage_prefix(self) -> str:
+        """The folder of ``path``: ``<user>/3d_models/<id>/`` for uploads, the job's folder for
+        models made by a job (photogrammetry)."""
+        if self.path:
+            return self.path.rsplit("/", 1)[0] + "/"
         return f"{self.user_id}/3d_models/{self.id}/"
 
     def assign_path(self) -> None:

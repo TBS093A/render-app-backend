@@ -103,6 +103,11 @@ class Settings:
     ci_runner_image: str = field(
         default_factory=lambda: os.getenv("XGPU_CI_RUNNER_IMAGE", "ghcr.io/actions/actions-runner:latest")
     )
+    # photogrammetry: COLMAP (points, mesh) and nerfstudio (Gaussian splats)
+    colmap_image: str = field(default_factory=lambda: os.getenv("XGPU_COLMAP_IMAGE", "colmap/colmap:latest"))
+    splat_image: str = field(
+        default_factory=lambda: os.getenv("XGPU_SPLAT_IMAGE", "ghcr.io/nerfstudio-project/nerfstudio:latest")
+    )
 
 
 @lru_cache

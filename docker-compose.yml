@@ -79,6 +79,8 @@ services:
       XGPU_INFERENCE_IMAGE: ${XGPU_INFERENCE_IMAGE:-xgpu-inference:3}
       XGPU_CONTAINER_IMAGES: ${XGPU_CONTAINER_IMAGES:-}
       XGPU_CI_RUNNER_IMAGE: ${XGPU_CI_RUNNER_IMAGE:-ghcr.io/actions/actions-runner:latest}
+      XGPU_COLMAP_IMAGE: ${XGPU_COLMAP_IMAGE:-colmap/colmap:latest}
+      XGPU_SPLAT_IMAGE: ${XGPU_SPLAT_IMAGE:-ghcr.io/nerfstudio-project/nerfstudio:latest}
       # result verification of work on other users' nodes (see README)
       XGPU_VERIFY_RATE: ${XGPU_VERIFY_RATE:-0.1}
       XGPU_VERIFY_PROBATION: ${XGPU_VERIFY_PROBATION:-5}

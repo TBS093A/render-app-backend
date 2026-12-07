@@ -120,6 +120,15 @@ Code lives in `application_v2/` (`xgpu` package); the plan is in `ROADMAP.md`.
     back in `XGPU_RESUME_DIR` (e.g. `gmx mdrun -cpi`).
   - The job result holds the replicas' `metrics.json` averaged (`metrics.*`, `metrics.replicas`).
   - Runs in the sandbox without network; only nodes with the `container-batch` capability take it.
+- **`photogrammetry`:** a sealed dataset of photos (`.jpg`, `.png`, `.tif`, at least 3) becomes a
+  `.ply` model of the 3D catalog (`result.three_d_model_id`).
+  - `method`: `points` (COLMAP sparse point cloud, CPU too), `mesh` (COLMAP dense reconstruction
+    and Poisson mesh, CUDA) or `splat` (nerfstudio splatfacto Gaussian Splatting, CUDA,
+    `splat_iterations`). `quality` is COLMAP's preset (low … extreme).
+  - The COLMAP methods also write the recovered cameras (`cameras/*.txt`) next to `model.ply`.
+  - Images: `XGPU_COLMAP_IMAGE` (`colmap/colmap`) and `XGPU_SPLAT_IMAGE`
+    (`ghcr.io/nerfstudio-project/nerfstudio`). Runs in the sandbox; nodes need the
+    `photogrammetry` capability. Blender workloads do not take `.ply` models.
 - **`ci-runner`:** a GitHub Actions just-in-time runner on a GPU node, for one workflow job
   (`runs-on: [self-hosted, gpu]`, e.g. GPU tests).
   - `jit_config`: the `encoded_jit_config` of
