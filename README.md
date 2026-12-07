@@ -35,12 +35,24 @@ Code lives in `application_v2/` (`xgpu` package); the plan is in `ROADMAP.md`.
     - `material_variation` (0–1): each labelled object's materials get their own hue, saturation and
       brightness shift. Objects sharing a material are tinted independently. Grey materials
       only change brightness.
+    - `object_scatter`: each labelled object moves up to that many scene units on x and y.
+    - `physics_drop`: each labelled object is lifted, tumbled at random and dropped (Blender
+      rigid bodies, convex hulls) onto the scene's other visible meshes, e.g. a ground plane,
+      for 100 frames before the render. The simulation restarts per image, so a re-rendered image
+      (result verification) lands the same way.
     - `random_background`: the world becomes a random colour (`background_strength_min/max`); it
       replaces the scene's world, HDRI included.
     - `background_dataset_id`: a sealed dataset of HDRIs (`.hdr`, `.exr`). Each image gets one of
       them, at a random rotation and strength. The backend picks the file per image, so a task
       downloads only the HDRIs of its own images.
-    What was drawn is recorded per image in `xgpu` (`object_yaw`, `material_tint`, `background`).
+    What was drawn is recorded per image in `xgpu` (`object_yaw`, `object_placement`,
+    `material_tint`, `background`), and each annotation has the object's final pose
+    (`xgpu.object_to_world`).
+  - `keypoints`: empties parented to a labelled object are its keypoints, named by their
+    `keypoint` property or their name without `.001`. Each annotation gets COCO `keypoints`
+    (`[x, y, v, ...]`) and `num_keypoints`, and each category its `keypoints` names. v=2 means
+    visible, v=1 hidden behind something (known only with `segmentation`'s depth pass), v=0
+    outside the frame or missing on that object.
   - The category is the object's `category` property, else its name without `.001`.
   - `collection` limits labelling and framing to one collection. Each image also records the
     camera pose (camera-to-world), its intrinsics and the sun.

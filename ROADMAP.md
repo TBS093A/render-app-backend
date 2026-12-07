@@ -102,7 +102,8 @@ Embarrassingly parallel first:
   only ones jobs accept. They are shared like AI models, and synthetic job results become
   datasets. Workloads read them through `workloads/inputs.py`: keys are frozen at submission
   and each task downloads only the files it needs.
-- Synthetic data, more: keypoints; object placement beyond yaw (scatter, physics drop).
+- [x] Synthetic data: keypoints and object placement beyond yaw (`keypoints`, `object_scatter`,
+  `physics_drop`), verified in Blender 4.2 (a re-rendered dropped image is pixel-identical).
   Done:
   - segmentation masks (COCO RLE), depth and occlusion-aware boxes (`segmentation`);
   - object yaw, material tints and random backgrounds (`object_yaw_max`, `material_variation`,
