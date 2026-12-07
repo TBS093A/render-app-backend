@@ -118,7 +118,9 @@ Embarrassingly parallel first:
   Diffusion, SDXL, Flux) over a list of prompts, a seed per image (CPU noise, same latents on
   every node), the images and their prompts and seeds as a dataset; verified by regenerating one
   image per chunk. Next: video generation, image-to-image and ControlNet from a dataset of inputs.
-- Photogrammetry, NeRF, Gaussian Splatting → models straight into the 3D catalog.
+- [x] Photogrammetry and Gaussian Splatting (`photogrammetry`): COLMAP point cloud or Poisson
+  mesh, or a nerfstudio splat, as a `.ply` model of the 3D catalog. Next: textured meshes (OpenMVS),
+  NeRF export, a 3D viewer in the UI.
 - [x] Sweeps (`/sweeps`): one workload over a grid or a list of params, `max_parallel` trials at
   a time, the best trial by a result metric or `duration_seconds` (benchmarks). Next: random and
   Bayesian search, early stopping from live metrics.
