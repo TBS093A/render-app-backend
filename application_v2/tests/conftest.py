@@ -156,6 +156,10 @@ class Api:
         tasks_limit: int = 1,
         capabilities=("blender-render",),
         gpu_memory_mb: int = 24_000,
+        gpu_count: int | None = None,
+        gpus: list[dict] | None = None,
+        cpu_cores: int = 8,
+        ram: str = "32GB",
         site: str = "default",
         address: str | None = None,
     ) -> dict:
@@ -173,13 +177,21 @@ class Api:
         assert response.status_code == 200, response.text
         server = response.json()
         agent = {"Authorization": f"Bearer {server['token']}"}
-        gpus = [{"name": "RTX", "memory": gpu_memory_mb}] if gpu_memory_mb else []
+        if gpus is None:
+            if gpu_memory_mb:
+                count = gpu_count if gpu_count is not None else max(1, tasks_limit)
+                gpus = [
+                    {"index": idx, "uuid": f"GPU-{server['id']}-{idx}", "name": "RTX", "memory": gpu_memory_mb}
+                    for idx in range(count)
+                ]
+            else:
+                gpus = []
         response = self.client.put(
             "/agent/v1/self",
             json={
                 "gpu": gpus,
-                "cpu": {"cores": 8},
-                "ram": "32GB",
+                "cpu": {"cores": cpu_cores},
+                "ram": ram,
                 "capabilities": list(capabilities),
                 "site": site,
                 "address": address,

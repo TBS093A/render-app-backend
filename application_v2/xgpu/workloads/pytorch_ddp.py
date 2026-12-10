@@ -86,6 +86,11 @@ class PytorchDdpParams(BaseModel):
         description="Restarts of all ranks within an attempt after one crashed, before the gang fails",
     )
     min_gpu_memory_mb: int = Field(default=0, ge=0)
+    cpu_cores: float = Field(default=0.0, ge=0.0, le=512.0, description="Required CPU cores per node (0 = slot default)")
+    ram_mb: int = Field(default=0, ge=0, le=2_097_152, description="Required RAM in MiB per node (0 = slot default)")
+    accelerator_vendor: str | None = Field(default=None, max_length=32)
+    accelerator_models: list[str] = Field(default_factory=list, max_length=16)
+    preferred_accelerator_models: list[str] = Field(default_factory=list, max_length=16)
     name: str | None = Field(default=None, max_length=200, description="Name of the result dataset")
 
     @field_validator("entrypoint")
@@ -135,7 +140,16 @@ class PytorchDdp(Workload):
         return resolved
 
     def requirements(self, params: PytorchDdpParams) -> Requirements:
-        return Requirements(gpu=True, min_gpu_memory_mb=params.min_gpu_memory_mb)
+        return Requirements(
+            gpu=True,
+            gpu_count=params.gpus_per_node,
+            min_gpu_memory_mb=params.min_gpu_memory_mb,
+            cpu_cores=params.cpu_cores,
+            ram_mb=params.ram_mb,
+            accelerator_vendor=params.accelerator_vendor,
+            accelerator_models=tuple(params.accelerator_models),
+            preferred_accelerator_models=tuple(params.preferred_accelerator_models),
+        )
 
     def plan(self, params: PytorchDdpParams, resolved=None) -> list[GroupSpec]:
         return [GroupSpec(tasks=[TaskSpec(spec={"node": rank}) for rank in range(params.nodes)])]

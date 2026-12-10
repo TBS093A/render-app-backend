@@ -87,3 +87,20 @@ class Server(Base):
             except (TypeError, ValueError, AttributeError):
                 continue
         return best
+
+    def gpu_devices(self):
+        from xgpu.scheduling.resources import parse_gpu_devices
+
+        return parse_gpu_devices(self.id or 0, self.gpu)
+
+    @property
+    def cpu_cores_total(self) -> float:
+        from xgpu.scheduling.resources import parse_cpu_cores
+
+        return parse_cpu_cores(self.cpu)
+
+    @property
+    def ram_mb_total(self) -> int:
+        from xgpu.scheduling.resources import parse_ram_mb
+
+        return parse_ram_mb(self.ram)

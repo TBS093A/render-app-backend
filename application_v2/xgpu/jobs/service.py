@@ -27,7 +27,7 @@ from xgpu.jobs.domain import (
     Verification,
     transition,
 )
-from xgpu.jobs.models import Attempt, Job, Task, TaskGroup
+from xgpu.jobs.models import Attempt, DeviceLease, Job, Task, TaskGroup
 from xgpu.quotas import check_priority
 from xgpu.storage.base import Storage
 from xgpu.verification.sampling import plan_check
@@ -77,6 +77,10 @@ def submit_job(
         raise WorkloadError(f"{workload_type} is started by the platform, not submitted as a job")
     check_priority(user, priority)
     params = workload.validate(db, user, raw_params or {})
+    try:
+        workload.requirements(params)
+    except ValueError as exc:
+        raise WorkloadError(f"Invalid resource requirements: {exc}") from exc
     resolved = workload.resolve(db, params, storage)
     groups = workload.plan(params, resolved)
     stored = {**params.model_dump(mode="json"), **resolved}
@@ -107,12 +111,24 @@ def submit_job(
     return job
 
 
-def _finish_attempt(attempt: Attempt, status: AttemptStatus, now: datetime, error: str | None = None) -> bool:
+def release_attempt_leases(db: Session, attempt_id: int, now: datetime) -> int:
+    """Release ONLY this attempt's active device leases (fenced by attempt_id, R02)."""
+    return int(
+        db.query(DeviceLease)
+        .filter(DeviceLease.attempt_id == attempt_id, DeviceLease.active.is_(True))
+        .update({"active": False, "released_at": now}, synchronize_session=False)
+    )
+
+
+def _finish_attempt(
+    db: Session, attempt: Attempt, status: AttemptStatus, now: datetime, error: str | None = None
+) -> bool:
     changed = transition(attempt, status)
     if changed:
         attempt.finished_at = now
         if error:
             attempt.error = error
+        release_attempt_leases(db, attempt.id, now)
     return changed
 
 
@@ -125,7 +141,7 @@ def _cancel_active_attempts(
         for attempt in task.attempt_list:
             if attempt.id != exclude_id and attempt.status in ATTEMPT_ACTIVE:
                 # The agent learns about it from the next heartbeat (attempt no longer active -> stop).
-                _finish_attempt(attempt, AttemptStatus.CANCELLED, now)
+                _finish_attempt(db, attempt, AttemptStatus.CANCELLED, now)
                 stopped.append(task)
     return stopped
 
@@ -166,7 +182,7 @@ def report_progress(db: Session, attempt: Attempt, progress: float | None, log_l
 
 
 def complete_attempt(db: Session, storage: Storage, attempt: Attempt, now: datetime) -> None:
-    _finish_attempt(attempt, AttemptStatus.SUCCEEDED, now)
+    _finish_attempt(db, attempt, AttemptStatus.SUCCEEDED, now)
     attempt.progress = 1.0
     task = attempt.task
     transition(task, TaskStatus.SUCCEEDED)
@@ -188,7 +204,7 @@ def fail_attempt(
     status: AttemptStatus = AttemptStatus.FAILED,
 ) -> None:
     """The attempt failed or was lost: retry the task (or the whole gang) or fail it for good."""
-    if not _finish_attempt(attempt, status, now, error):
+    if not _finish_attempt(db, attempt, status, now, error):
         return
     task = attempt.task
     group = task.group
@@ -211,7 +227,7 @@ def fail_attempt(
 def preempt_attempt(db: Session, attempt: Attempt, now: datetime, reason: str) -> None:
     """Stop the attempt to make room for other work. The task goes back to the queue and the try
     is not counted; work that keeps checkpoints resumes from them (xgpu.workloads.inputs)."""
-    if not _finish_attempt(attempt, AttemptStatus.PREEMPTED, now, reason):
+    if not _finish_attempt(db, attempt, AttemptStatus.PREEMPTED, now, reason):
         return
     task = attempt.task
     emit(db, job_topic(task.job_id), "attempt.preempted", task_id=task.id, attempt_id=attempt.id, error=reason)

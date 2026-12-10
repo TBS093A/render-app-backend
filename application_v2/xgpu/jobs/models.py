@@ -124,8 +124,36 @@ class Attempt(Base):
     log_tail = Column(Text, nullable=True)
     # how far its time on the node has been billed (xgpu.billing.service.meter_usage)
     metered_until = Column(DateTime, nullable=True)
+    # exact resources reserved by the scheduler for this attempt (R01 + R02)
+    allocated_cpu_cores = Column(Float, nullable=False, default=0.0, server_default="0")
+    allocated_ram_mb = Column(Integer, nullable=False, default=0, server_default="0")
+    allocated_gpu_uuids = Column(JSON, nullable=True)
 
     task = relationship("Task", back_populates="attempt_list")
     server = relationship("Server")
+    device_leases = relationship("DeviceLease", back_populates="attempt", cascade="all, delete-orphan")
 
     __table_args__ = (Index("ix_attempts_status_lease", "status", "lease_expires_at"),)
+
+
+class DeviceLease(Base):
+    """Atomic, fenced reservation of one specific GPU device (by UUID) for an Attempt (R02)."""
+
+    __tablename__ = "device_leases"
+    id = Column(Integer, primary_key=True)
+    attempt_id = Column(Integer, ForeignKey("attempts.id", ondelete="CASCADE"), nullable=False, index=True)
+    server_id = Column(Integer, ForeignKey("servers.id", ondelete="CASCADE"), nullable=False)
+    device_uuid = Column(String(128), nullable=False)
+    device_index = Column(Integer, nullable=True)
+    device_name = Column(String(255), nullable=True)
+    memory_mb = Column(Integer, nullable=True)
+    active = Column(Boolean, nullable=False, default=True)
+    leased_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    released_at = Column(DateTime, nullable=True)
+
+    attempt = relationship("Attempt", back_populates="device_leases")
+    server = relationship("Server")
+
+    __table_args__ = (
+        Index("ix_device_leases_server_active", "server_id", "active"),
+    )

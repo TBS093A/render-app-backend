@@ -105,7 +105,9 @@ def _assignment_payload(db: Session, attempt: Attempt, storage: Storage) -> dict
     assignment = workload.build_assignment(
         AssignmentContext(job=job, task=task, attempt=attempt, peers=peers, storage=storage)
     )
+    req = workload.requirements(workload.parse(job.params))
     return {
+        "protocol_version": 2,
         "attempt_id": attempt.id,
         "job_id": job.id,
         "task_id": task.id,
@@ -113,8 +115,14 @@ def _assignment_payload(db: Session, attempt: Attempt, storage: Storage) -> dict
         "rank": task.rank,
         "group_size": task.group.size,
         "lease_seconds": get_settings().lease_seconds,
-        # e.g. {"gpu": false} lets the agent start a CPU task without GPU access
-        "requirements": asdict(workload.requirements(workload.parse(job.params))),
+        # Full declarative requirements (backward-compatible with v1 agents reading gpu / min_gpu_memory_mb)
+        "requirements": req.to_wire(),
+        # Exact reserved hardware devices and CPU/RAM limits assigned by the scheduler (R02)
+        "allocation": {
+            "gpu_uuids": list(attempt.allocated_gpu_uuids or []),
+            "cpu_cores": float(attempt.allocated_cpu_cores or 0.0),
+            "ram_mb": int(attempt.allocated_ram_mb or 0),
+        },
         # the whole container output, uploaded by the agent before it reports the final status
         "log": {"upload": storage.presign_put(service.attempt_log_key(job, attempt.id))},
         **asdict(assignment),
