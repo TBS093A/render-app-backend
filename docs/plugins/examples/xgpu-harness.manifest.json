@@ -1,0 +1,96 @@
+{
+  "schema_version": "1",
+  "id": "xgpu-harness",
+  "name": "XGPU Agent Harness Plugin",
+  "version": "0.1.0",
+  "kind": "integration",
+  "repository": "TBS093A/xgpu-harness",
+  "core_api_range": ">=2.0.0,<3.0.0",
+  "tool_namespace": "harness",
+  "requires": [
+    {
+      "plugin_id": "xgpu-infra",
+      "version_range": ">=0.1.0,<1.0.0",
+      "required_capabilities": [
+        "infra.inventory.read",
+        "infra.environment.provision"
+      ],
+      "inherit_permissions": false
+    }
+  ],
+  "scopes": [
+    "harness:read",
+    "harness:deploy",
+    "harness:session:write"
+  ],
+  "capabilities": [
+    {
+      "name": "harness.bot.lifecycle",
+      "version": "1.0.0",
+      "description": "Deploy, inspect and stop governed agent harness instances on approved targets.",
+      "required_scopes": ["harness:deploy"]
+    }
+  ],
+  "operations": [
+    {
+      "name": "harness.list_bots",
+      "summary": "List bot definitions and active deployments in the caller project",
+      "description": "Returns bot metadata, pinned engine revision and runtime health.",
+      "mode": "sync",
+      "mutating": false,
+      "idempotent": true,
+      "default_deadline_seconds": 30,
+      "required_scopes": ["harness:read"],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "status": { "type": "string", "enum": ["RUNNING", "STOPPED", "DEGRADED"] }
+        },
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "bots": { "type": "array", "items": { "type": "object" } }
+        },
+        "required": ["bots"]
+      }
+    },
+    {
+      "name": "harness.deploy_bot",
+      "summary": "Deploy a governed bot revision onto an authorized target",
+      "description": "Invokes xgpu-infra capabilities through core with explicit delegated scopes; never acquires infra:destroy.",
+      "mode": "async",
+      "mutating": true,
+      "idempotent": true,
+      "default_deadline_seconds": 300,
+      "required_scopes": ["harness:deploy"],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "bot_id": { "type": "string" },
+          "target_id": { "type": "string" },
+          "engine_digest": { "type": "string" }
+        },
+        "required": ["bot_id", "target_id", "engine_digest"],
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "deployment_id": { "type": "string" },
+          "status": { "type": "string" }
+        },
+        "required": ["deployment_id", "status"]
+      }
+    }
+  ],
+  "data_ownership": [
+    {
+      "resource": "harness_sessions",
+      "owner": "plugin_db",
+      "sync_via": "core_api",
+      "notes": "Harness owns bot definitions, policy versions and session state; core owns identity and audit."
+    }
+  ]
+}

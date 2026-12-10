@@ -24,6 +24,7 @@ from xgpu.observability import (
     scheduler_lost,
     scheduler_passes,
 )
+from xgpu.plugins.contract import CORE_API_VERSION
 from xgpu.storage.base import FakeStorage, Storage, build_storage
 
 logger = logging.getLogger("xgpu")
@@ -119,7 +120,7 @@ def create_app(
             for task in tasks:
                 task.cancel()
 
-    app = FastAPI(title="xgpu", version="2.0.0", lifespan=lifespan)
+    app = FastAPI(title="xgpu", version=CORE_API_VERSION, lifespan=lifespan)
     app.state.settings = settings
     app.state.bus = bus or build_bus(settings.event_bus_backend, settings.redis_url)
     app.state.storage = storage or build_storage(settings)
