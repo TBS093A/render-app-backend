@@ -13,7 +13,7 @@ from dataclasses import asdict
 from datetime import datetime, timedelta
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -197,6 +197,18 @@ def heartbeat(
     }
 
 
+def _lock_leased_attempt(db: Session, server: Server, attempt_id: int, now: datetime) -> Attempt:
+    """Lock an attempt and verify it belongs to ``server``, is active, and holds a valid lease."""
+    attempt = service.lock_attempt(db, attempt_id)
+    if attempt is None or attempt.server_id != server.id:
+        raise HTTPException(status_code=404, detail="Attempt not found")
+    if attempt.status not in ATTEMPT_ACTIVE:
+        raise HTTPException(status_code=409, detail=f"Attempt is no longer active ({attempt.status.value})")
+    if attempt.lease_expires_at is None or attempt.lease_expires_at <= now:
+        raise HTTPException(status_code=409, detail="Attempt lease has expired")
+    return attempt
+
+
 @router.post("/attempts/{attempt_id}/transfer-refresh")
 def refresh_transfer_credentials(
     attempt_id: int,
@@ -209,16 +221,8 @@ def refresh_transfer_credentials(
     Refuses attempts owned by another node (404), non-active attempts (409), or attempts whose
     lease has already expired (409).
     """
-    attempt = service.lock_attempt(db, attempt_id)
-    if attempt is None or attempt.server_id != server.id:
-        raise HTTPException(status_code=404, detail="Attempt not found")
-
     now = datetime.utcnow()
-    if attempt.status not in ATTEMPT_ACTIVE:
-        raise HTTPException(status_code=409, detail=f"Attempt is no longer active ({attempt.status.value})")
-    if attempt.lease_expires_at is None or attempt.lease_expires_at <= now:
-        raise HTTPException(status_code=409, detail="Attempt lease has expired")
-
+    attempt = _lock_leased_attempt(db, server, attempt_id, now)
     job, _task, _workload, assignment = _build_assignment(db, attempt, storage)
     settings = get_settings()
     _mark_alive(server, now)
@@ -230,6 +234,59 @@ def refresh_transfer_credentials(
         "outputs": assignment.outputs,
         "log": {"upload": storage.presign_put(service.attempt_log_key(job, attempt.id))},
     }
+
+
+@router.post("/attempts/{attempt_id}/secrets")
+def resolve_attempt_secrets(
+    attempt_id: int,
+    request: Request,
+    server: Server = Depends(get_current_server),
+    db: Session = Depends(get_db),
+):
+    """Resolve ONLY the project-scoped secret_refs declared on this active, leased attempt's job (G04).
+
+    Always returns the latest rotated version for each authorized secret and writes an immutable,
+    value-free audit event.
+    """
+    from xgpu.audit.service import record_audit
+
+    now = datetime.utcnow()
+    attempt = _lock_leased_attempt(db, server, attempt_id, now)
+    job = attempt.task.job
+    secret_names = list(job.secret_refs or [])
+    if not secret_names or job.project_id is None:
+        return {"attempt_id": attempt.id, "secrets": {}}
+
+    store = request.app.state.secret_store
+    resolved_payload: dict[str, dict[str, Any]] = {}
+    versions_read: dict[str, int] = {}
+    secret_values: list[str] = []
+    for name in secret_names:
+        resolved = store.resolve_latest(db, project_id=job.project_id, name=name)
+        if resolved is None:
+            raise HTTPException(status_code=404, detail=f"Authorized secret '{name}' is no longer available")
+        resolved_payload[name] = {
+            "version": resolved.version,
+            "kind": resolved.kind.value,
+            "value": resolved.value,
+        }
+        versions_read[name] = resolved.version
+        secret_values.append(resolved.value)
+
+    record_audit(
+        db,
+        actor=("agent", f"server:{server.id}"),
+        action="secret.accessed_by_attempt",
+        resource_type="attempt",
+        resource_id=attempt.id,
+        project_id=job.project_id,
+        after={"job_id": job.id, "secret_versions": versions_read},
+        secret_values=secret_values,
+        now=now,
+    )
+    _mark_alive(server, now)
+    db.commit()
+    return {"attempt_id": attempt.id, "secrets": resolved_payload}
 
 
 @router.post("/attempts/{attempt_id}/events")

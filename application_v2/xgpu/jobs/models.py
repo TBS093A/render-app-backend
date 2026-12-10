@@ -55,6 +55,8 @@ class Job(Base):
     endpoint_id = Column(String(36), ForeignKey("inference_endpoints.id", ondelete="SET NULL"), nullable=True, index=True)
     # Declarative compute pool / selector / toleration constraints (S03)
     placement = Column(JSON, nullable=True)
+    # Authorized project-scoped secret names (never values, G04)
+    secret_refs = Column(JSON, nullable=True)
 
     __table_args__ = (UniqueConstraint("user_id", "idempotency_key", name="uq_jobs_user_idempotency_key"),)
 

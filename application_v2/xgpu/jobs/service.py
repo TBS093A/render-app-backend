@@ -68,6 +68,7 @@ def submit_job(
     *,
     placement: dict | None = None,
     project_id: int | None = None,
+    secret_refs: list[str] | None = None,
     actor=None,
     pipeline_id: str | None = None,
     pipeline_step: int | None = None,
@@ -76,6 +77,7 @@ def submit_job(
     endpoint_id: str | None = None,
 ) -> Job:
     from xgpu.scheduling.selectors import PlacementConstraints
+    from xgpu.secrets.models import SecretRef
     from xgpu.tenancy.models import Project
 
     workload = get_workload(workload_type)
@@ -88,6 +90,23 @@ def submit_job(
                 f"Priority {priority} exceeds project limit ({proj.max_priority})", status_code=403
             )
     check_priority(user, priority)
+    normalized_secrets = list(dict.fromkeys(str(s).strip() for s in (secret_refs or []) if str(s).strip()))
+    if normalized_secrets:
+        if project_id is None:
+            raise WorkloadError("secret_refs require a project_id", status_code=422)
+        existing = {
+            row[0]
+            for row in db.query(SecretRef.name)
+            .filter(
+                SecretRef.project_id == project_id,
+                SecretRef.name.in_(normalized_secrets),
+                SecretRef.revoked_at.is_(None),
+            )
+            .all()
+        }
+        missing = [name for name in normalized_secrets if name not in existing]
+        if missing:
+            raise WorkloadError(f"Unknown or revoked project secrets: {', '.join(missing)}", status_code=404)
     try:
         parsed_placement = PlacementConstraints.from_dict(placement)
     except ValueError as exc:
@@ -109,6 +128,7 @@ def submit_job(
         status=JobStatus.PENDING,
         idempotency_key=idempotency_key,
         placement=parsed_placement.to_dict() if not parsed_placement.is_empty else None,
+        secret_refs=normalized_secrets or None,
         pipeline_id=pipeline_id,
         pipeline_step=pipeline_step,
         sweep_id=sweep_id,
@@ -127,6 +147,21 @@ def submit_job(
             index += 1
     emit(db, job_topic(job.id), "job.created", job_id=job.id, tasks=index)
     return job
+
+
+def _job_secret_values(db: Session, job: Job) -> tuple[str, ...]:
+    """Resolve current values of ``job.secret_refs`` purely to mask accidental log/error leaks (G04)."""
+    if not job.secret_refs or job.project_id is None:
+        return ()
+    from xgpu.secrets.store import build_secret_store
+
+    store = build_secret_store()
+    values: list[str] = []
+    for name in job.secret_refs:
+        resolved = store.resolve_latest(db, project_id=job.project_id, name=name)
+        if resolved is not None:
+            values.append(resolved.value)
+    return tuple(values)
 
 
 def release_attempt_leases(db: Session, attempt_id: int, now: datetime) -> int:
@@ -179,15 +214,20 @@ def start_attempt(db: Session, attempt: Attempt, now: datetime, lease_seconds: i
 
 
 def report_progress(db: Session, attempt: Attempt, progress: float | None, log_lines: list[str] | None) -> None:
+    from xgpu.secrets.masking import mask_text
+
     task = attempt.task
     if progress is not None:
         progress = max(0.0, min(1.0, float(progress)))
         attempt.progress = progress
         task.progress = progress
+    masked_lines: list[str] | None = None
     if log_lines:
-        lines = (attempt.log_tail.splitlines() if attempt.log_tail else []) + [str(line) for line in log_lines]
+        secrets = _job_secret_values(db, task.job)
+        masked_lines = [mask_text(str(line), secrets) or "" for line in log_lines] if secrets else [str(line) for line in log_lines]
+        lines = (attempt.log_tail.splitlines() if attempt.log_tail else []) + masked_lines
         attempt.log_tail = "\n".join(lines[-LOG_TAIL_LINES:])
-    if progress is not None or log_lines:
+    if progress is not None or masked_lines:
         emit(
             db,
             job_topic(task.job_id),
@@ -195,7 +235,7 @@ def report_progress(db: Session, attempt: Attempt, progress: float | None, log_l
             task_id=task.id,
             attempt_id=attempt.id,
             progress=task.progress,
-            log_lines=list(log_lines or [])[-50:],
+            log_lines=list(masked_lines or [])[-50:],
         )
 
 
@@ -222,11 +262,17 @@ def fail_attempt(
     status: AttemptStatus = AttemptStatus.FAILED,
 ) -> None:
     """The attempt failed or was lost: retry the task (or the whole gang) or fail it for good."""
-    if not _finish_attempt(db, attempt, status, now, error):
-        return
+    from xgpu.secrets.masking import mask_text
+
     task = attempt.task
     group = task.group
     job = task.job
+    if error:
+        secrets = _job_secret_values(db, job)
+        if secrets:
+            error = mask_text(error, secrets)
+    if not _finish_attempt(db, attempt, status, now, error):
+        return
     emit(db, job_topic(job.id), f"attempt.{status.value.lower()}", task_id=task.id, attempt_id=attempt.id, error=error)
     if task.status in TASK_TERMINAL:
         return

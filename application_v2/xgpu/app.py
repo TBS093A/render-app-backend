@@ -148,6 +148,9 @@ def create_app(
     app.state.settings = settings
     app.state.bus = bus or build_bus(settings.event_bus_backend, settings.redis_url)
     app.state.storage = storage or build_storage(settings)
+    from xgpu.secrets.store import build_secret_store
+
+    app.state.secret_store = build_secret_store()
     app.state.loop_tracker = loop_tracker
     app.state.health = health or HealthService(
         checks=[
@@ -160,6 +163,21 @@ def create_app(
         startup_ready=lambda: startup_done,
     )
 
+    import uuid as _uuid
+
+    from xgpu.audit.context import reset_request_id, set_request_id
+
+    @app.middleware("http")
+    async def request_id_middleware(request, call_next):
+        req_id = (request.headers.get("X-Request-Id") or str(_uuid.uuid4()))[:64]
+        token = set_request_id(req_id)
+        try:
+            response = await call_next(request)
+            response.headers["X-Request-Id"] = req_id
+            return response
+        finally:
+            reset_request_id(token)
+
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["*"],
@@ -169,6 +187,7 @@ def create_app(
     )
 
     from xgpu.agent.api import router as agent_router
+    from xgpu.audit.api import router as audit_router
     from xgpu.billing.api import router as billing_router
     from xgpu.catalog.api import router as catalog_router
     from xgpu.compute.api import router as compute_router
@@ -178,6 +197,7 @@ def create_app(
     from xgpu.jobs.api import router as jobs_router
     from xgpu.observability import router as observability_router
     from xgpu.pipelines.api import router as pipelines_router
+    from xgpu.secrets.api import router as secrets_router
     from xgpu.sweeps.api import router as sweeps_router
     from xgpu.tenancy.api import router as tenancy_router
     from xgpu.endpoints.api import agent_router as endpoints_agent_router
@@ -186,6 +206,8 @@ def create_app(
     for router in (
         identity_router,
         tenancy_router,
+        secrets_router,
+        audit_router,
         catalog_router,
         compute_router,
         pools_router,

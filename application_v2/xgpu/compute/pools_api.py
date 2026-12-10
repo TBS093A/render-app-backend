@@ -94,12 +94,29 @@ def update_pool(
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
+    from xgpu.audit.service import record_audit
+
     pool = _load_managed_pool(db, current_user, pool_id)
     changes = data.model_dump(exclude_unset=True, mode="json")
     if not changes:
         raise HTTPException(status_code=400, detail="No fields to update")
+    before = {
+        "access_policy": pool.access_policy.value if hasattr(pool.access_policy, "value") else pool.access_policy,
+        "region": pool.region,
+        "labels": pool.labels,
+        "taints": pool.taints,
+    }
     for field, value in changes.items():
         setattr(pool, field, value)
+    record_audit(
+        db,
+        actor=current_user,
+        action="pool.policy.updated",
+        resource_type="compute_pool",
+        resource_id=pool.id,
+        before=before,
+        after=changes,
+    )
     db.commit()
     db.refresh(pool)
     return ComputePoolResponseSchema.model_validate(pool)
@@ -111,7 +128,17 @@ def delete_pool(
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
+    from xgpu.audit.service import record_audit
+
     pool = _load_managed_pool(db, current_user, pool_id)
+    record_audit(
+        db,
+        actor=current_user,
+        action="pool.deleted",
+        resource_type="compute_pool",
+        resource_id=pool.id,
+        before={"name": pool.name},
+    )
     db.delete(pool)
     db.commit()
     return {"message": "Compute pool deleted successfully"}
@@ -134,6 +161,8 @@ def grant_pool_access(
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
+    from xgpu.audit.service import record_audit
+
     pool = _load_managed_pool(db, current_user, pool_id)
     if (data.user_id is None) == (data.role is None):
         raise HTTPException(status_code=422, detail="Specify exactly one of user_id or role")
@@ -147,10 +176,19 @@ def grant_pool_access(
     )
     db.add(rule)
     try:
-        db.commit()
+        db.flush()
     except IntegrityError:
         db.rollback()
         raise HTTPException(status_code=409, detail="Access rule already exists for this principal")
+    record_audit(
+        db,
+        actor=current_user,
+        action="pool.access.granted",
+        resource_type="compute_pool",
+        resource_id=pool.id,
+        after={"user_id": data.user_id, "role": data.role.value if data.role else None, "allow_submit": data.allow_submit},
+    )
+    db.commit()
     db.refresh(rule)
     return ComputePoolAccessSchema.model_validate(rule)
 
@@ -162,6 +200,8 @@ def revoke_pool_access(
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
+    from xgpu.audit.service import record_audit
+
     _load_managed_pool(db, current_user, pool_id)
     rule = (
         db.query(ComputePoolAccess)
@@ -170,6 +210,14 @@ def revoke_pool_access(
     )
     if rule is None:
         raise HTTPException(status_code=404, detail="Pool access rule not found")
+    record_audit(
+        db,
+        actor=current_user,
+        action="pool.access.revoked",
+        resource_type="compute_pool",
+        resource_id=pool_id,
+        before={"access_id": access_id, "user_id": rule.user_id, "role": rule.role.value if rule.role else None},
+    )
     db.delete(rule)
     db.commit()
     return {"message": "Pool access rule removed"}

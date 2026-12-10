@@ -92,9 +92,20 @@ def grant(
         raise HTTPException(status_code=422, detail="amount must not be 0")
     if db.get(User, user_id) is None:
         raise HTTPException(status_code=404, detail="User not found")
+    from xgpu.audit.service import record_audit
+
     kind = EntryKind.GRANT if data.amount > 0 else EntryKind.ADJUSTMENT
     note = data.note or f"by {current_user.login}"
     entry = service.add_entry(db, user_id, kind, data.amount, datetime.utcnow(), note=note)
+    db.flush()
+    record_audit(
+        db,
+        actor=current_user,
+        action="credits.adjusted",
+        resource_type="credit_entry",
+        resource_id=entry.id,
+        after={"user_id": user_id, "kind": kind.value, "amount": str(data.amount), "note": note},
+    )
     db.commit()
     db.refresh(entry)
     return EntrySchema.model_validate(entry)

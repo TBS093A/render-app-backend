@@ -46,6 +46,7 @@ def _database_url() -> str:
 @dataclass(frozen=True)
 class Settings:
     secret_key: str = field(default_factory=lambda: os.getenv("SECRET_KEY") or "")
+    secret_encryption_key: str | None = field(default_factory=lambda: os.getenv("XGPU_SECRET_ENCRYPTION_KEY"))
     secret_key_algorithm: str = field(default_factory=lambda: os.getenv("SECRET_KEY_ALGORITHM", "HS256"))
     user_token_hours: int = field(default_factory=lambda: _int("XGPU_USER_TOKEN_HOURS", 3))
 

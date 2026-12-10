@@ -46,6 +46,7 @@ class JobCreateSchema(BaseModel):
     priority: int = Field(default=0, ge=-100, le=100)
     placement: PlacementConstraintsSchema | None = None
     project_id: int | None = None
+    secret_refs: list[str] = Field(default_factory=list, max_length=32)
 
 
 class PlacementPlanRequestSchema(BaseModel):
@@ -92,6 +93,7 @@ class JobSchema(BaseModel):
     workload_type: str
     params: dict
     placement: dict | None = None
+    secret_refs: list[str] | None = None
     status: str
     priority: int
     error: str | None
@@ -140,6 +142,7 @@ def _job_payload(job: Job) -> dict:
         "workload_type": job.workload_type,
         "params": _public_params(job.params),
         "placement": job.placement,
+        "secret_refs": job.secret_refs,
         "status": job.status.value if hasattr(job.status, "value") else job.status,
         "priority": job.priority,
         "error": job.error,
@@ -245,6 +248,7 @@ def create_job(
             idempotency_key,
             placement=placement_dict,
             project_id=target_project_id,
+            secret_refs=data.secret_refs,
             actor=principal,
         ),
     )
