@@ -13,7 +13,7 @@ object never has to move files:
 
 from datetime import datetime, timezone
 
-from sqlalchemy import BigInteger, Boolean, Column, DateTime, ForeignKey, Integer, String
+from sqlalchemy import JSON, BigInteger, Boolean, Column, DateTime, ForeignKey, Integer, String, UniqueConstraint
 from sqlalchemy.orm import relationship
 
 from xgpu.db import Base
@@ -84,9 +84,9 @@ class ThreeDRender(Base):
 class Dataset(Base):
     """A directory of files used as job input (and produced by jobs such as blender-synthetic).
 
-    Files are uploaded while the dataset is open; sealing counts them and makes the dataset
-    immutable (no more upload policies), and only sealed datasets can be job inputs - every
-    attempt of a job, check tasks included, then sees the same files.
+    Files are uploaded to the staging prefix while open; sealing publishes them into an immutable
+    versioned namespace ``{user_id}/datasets/{id}/v/{version}/`` with an ``ArtifactManifest`` of
+    SHA-256 digests so policies issued before seal can never mutate published versions (D01).
     """
 
     __tablename__ = "datasets"
@@ -95,7 +95,10 @@ class Dataset(Base):
     project_id = Column(Integer, ForeignKey("projects.id", ondelete="SET NULL"), nullable=True, index=True)
     name = Column(String, index=True)
     description = Column(String, nullable=True)
-    path = Column(String)
+    path = Column(String)  # staging upload prefix
+    published_prefix = Column(String, nullable=True)  # immutable version namespace once published (D01)
+    active_version = Column(Integer, nullable=False, default=0, server_default="0")
+    manifest_sha256 = Column(String(64), nullable=True)
     is_public = Column(Boolean, default=False, nullable=False)
     # set by sealing; a dataset written by a job is sealed when the job finishes
     sealed_at = Column(DateTime(timezone=True), nullable=True)
@@ -104,9 +107,20 @@ class Dataset(Base):
     job_id = Column(String(36), ForeignKey("jobs.id", ondelete="SET NULL"), nullable=True, index=True)
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
     user = relationship("User", back_populates="datasets")
+    versions = relationship(
+        "DatasetVersion",
+        back_populates="dataset",
+        cascade="all, delete-orphan",
+        order_by="DatasetVersion.version",
+    )
 
     @property
     def storage_prefix(self) -> str:
+        """Published immutable namespace once sealed, otherwise the open staging prefix."""
+        return self.published_prefix or self.path
+
+    @property
+    def staging_prefix(self) -> str:
         return self.path
 
     @property
@@ -116,8 +130,43 @@ class Dataset(Base):
     def assign_path(self) -> None:
         self.path = f"{self.user_id}/datasets/{self.id}/"
 
-    def seal(self, file_count: int, size_bytes: int | None = None) -> None:
-        """Freeze the dataset with the files now under its prefix."""
+    def seal(
+        self,
+        file_count: int,
+        size_bytes: int | None = None,
+        *,
+        published_prefix: str | None = None,
+        version: int | None = None,
+        manifest_sha256: str | None = None,
+    ) -> None:
+        """Freeze the dataset with the published files and optional immutable manifest metadata."""
         self.file_count = file_count
         self.size_bytes = size_bytes
+        if published_prefix is not None:
+            self.published_prefix = published_prefix
+        if version is not None:
+            self.active_version = version
+        if manifest_sha256 is not None:
+            self.manifest_sha256 = manifest_sha256
         self.sealed_at = datetime.now(timezone.utc)
+
+
+class DatasetVersion(Base):
+    """Immutable published snapshot of a Dataset with SHA-256 ArtifactManifest and parent lineage (D01)."""
+
+    __tablename__ = "dataset_versions"
+    id = Column(Integer, primary_key=True, index=True)
+    dataset_id = Column(Integer, ForeignKey("datasets.id", ondelete="CASCADE"), nullable=False, index=True)
+    version = Column(Integer, nullable=False)
+    parent_version_id = Column(Integer, ForeignKey("dataset_versions.id", ondelete="SET NULL"), nullable=True)
+    published_prefix = Column(String, nullable=False, unique=True)
+    manifest = Column(JSON, nullable=False)
+    manifest_sha256 = Column(String(64), nullable=False, index=True)
+    file_count = Column(Integer, nullable=False, default=0)
+    size_bytes = Column(BigInteger, nullable=False, default=0)
+    diff_summary = Column(JSON, nullable=True)
+    published_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
+
+    dataset = relationship("Dataset", back_populates="versions")
+
+    __table_args__ = (UniqueConstraint("dataset_id", "version", name="uq_dataset_versions_dataset_version"),)

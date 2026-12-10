@@ -97,6 +97,10 @@ class AiModelWorkload(Workload):
         """Downloads besides the model (e.g. the dataset files of the items)."""
         return []
 
+    def output_sync_dirs(self, params) -> list[str]:
+        """Subdirectories under /work/out synced periodically while an attempt runs (e.g. checkpoints)."""
+        return []
+
     def progress(self, start: int, end: int) -> dict:
         """``Assignment.progress``: by default the item being worked on, out of start..end."""
         return frame_progress(self.progress_pattern, start, end)
@@ -107,13 +111,17 @@ class AiModelWorkload(Workload):
         start, end = ctx.task.spec["start"], ctx.task.spec["end"]
         prefix = check_prefix(ctx.job, ctx.task) if ctx.task.is_check else self.output_prefix(ctx.job)
         args = {"model": MODEL_DIR, "device": params.device.value, **self.script_args(params, stored, start, end)}
+        outputs = upload_outputs(ctx.storage, prefix)
+        sync_dirs = self.output_sync_dirs(params)
+        if sync_dirs and not ctx.task.is_check:
+            outputs["sync_dirs"] = list(sync_dirs)
         return Assignment(
             image=get_settings().inference_image,
             command=python_command(self.script, args),
             env=dict(OFFLINE_ENV),
             inputs=folder_inputs(ctx.storage, stored["_model_prefix"], stored["_model_files"], MODEL_DIR)
             + self.item_inputs(ctx, start, end),
-            outputs=upload_outputs(ctx.storage, prefix),
+            outputs=outputs,
             progress=self.progress(start, end),
         )
 

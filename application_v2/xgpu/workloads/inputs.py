@@ -55,7 +55,36 @@ def extension(key: str) -> str:
 
 
 def dataset_files(storage, dataset: Dataset, extensions: frozenset[str] | None = None) -> list[str]:
-    """Keys of the dataset's files (with one of ``extensions``), sorted; at least one."""
+    """Keys of the dataset's files (with one of ``extensions``), sorted; at least one.
+
+    When the dataset has a published immutable ``DatasetVersion`` manifest (D01), verifies every
+    file's SHA-256 digest before freezing the input keys so tampering is caught immediately.
+    """
+    if dataset.active_version and dataset.versions:
+        from xgpu.catalog.versioning import ArtifactManifest
+
+        active_ver = next((v for v in dataset.versions if v.version == dataset.active_version), None)
+        if active_ver is not None:
+            manifest = ArtifactManifest.from_dict(active_ver.manifest)
+            mismatches = manifest.verify(storage)
+            if mismatches:
+                raise WorkloadError(
+                    f"Dataset {dataset.name!r} v{active_ver.version} failed integrity check: {', '.join(mismatches[:5])}"
+                )
+            keys = [
+                entry.key
+                for entry in manifest.entries
+                if extensions is None or extension(entry.key) in extensions
+            ]
+            if not keys:
+                wanted = f" ({', '.join(sorted(extensions))})" if extensions else ""
+                raise WorkloadError(f"Dataset {dataset.name!r} has no input files{wanted}")
+            if len(keys) > MAX_INPUT_FILES:
+                raise WorkloadError(
+                    f"Dataset {dataset.name!r} has {len(keys)} files; a job takes at most {MAX_INPUT_FILES}"
+                )
+            return keys
+
     keys = [key for key in storage.list(dataset.storage_prefix) if extensions is None or extension(key) in extensions]
     if not keys:
         wanted = f" ({', '.join(sorted(extensions))})" if extensions else ""
@@ -124,8 +153,27 @@ RESUME_DIR = f"{WORK_IN}/checkpoints"
 
 def resume_inputs(storage, output_prefix: str) -> list[dict[str, str]]:
     """``Assignment.inputs`` of the checkpoints an earlier attempt uploaded under
-    ``<output_prefix>checkpoints/``, into RESUME_DIR. None on a first attempt. Written by a node:
-    a folder with odd names is ignored (the run starts over) rather than failing the task."""
+    ``<output_prefix>checkpoints/``, into RESUME_DIR.
+
+    When versioned generations (``gen-<NNNNNN>/``) exist (T03), strictly selects ONLY the latest
+    complete, SHA-256-verified ``COMMITTED`` generation and ignores any partial/interrupted upload.
+    Falls back to legacy unversioned checkpoint folders only when no ``gen-*`` prefix is present.
+    """
+    from xgpu.workloads.checkpoints import (
+        MANIFEST_FILENAME,
+        latest_committed_generation,
+        list_generation_numbers,
+    )
+
+    gens = list_generation_numbers(storage, output_prefix)
+    if gens:
+        selected = latest_committed_generation(storage, output_prefix, verify_hashes=True)
+        if selected is None:
+            return []  # only partial/uncommitted generations exist: never resume from corrupt state
+        _manifest, gen_prefix, shard_rel_paths = selected
+        names = sorted([*shard_rel_paths, MANIFEST_FILENAME])
+        return folder_inputs(storage, gen_prefix, names, RESUME_DIR)
+
     prefix = f"{output_prefix}{CHECKPOINTS}/"
     if not storage.list(prefix):
         return []
