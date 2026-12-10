@@ -95,6 +95,7 @@ class LoraFinetuneParams(AiModelParams):
 class LoraFinetune(AiModelWorkload):
     name = "lora-finetune"
     params_model = LoraFinetuneParams
+    checkpoint_grace_seconds = 60
     description = (
         "Fine-tune a language model of the AI catalog with LoRA on a dataset of texts. The adapter "
         "(or the merged model) becomes a new AI model; its eval loss is the job result."

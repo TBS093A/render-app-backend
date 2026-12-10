@@ -5,6 +5,7 @@ from sqlalchemy import JSON, Boolean, Column, DateTime, Enum, ForeignKey, Intege
 from sqlalchemy.orm import relationship
 
 from xgpu.auth.tokens import hash_token, new_secret
+from xgpu.compute.lifecycle import NodeLifecycleState
 from xgpu.db import Base
 from xgpu.identity.models import UserRole
 from xgpu.scheduling.selectors import PoolAccessPolicy, PoolWorkloadKind, Taint, parse_taints
@@ -101,6 +102,16 @@ class Server(Base):
     worker_type = Column(Enum(WorkerType), nullable=True)
     description = Column(String)
     status = Column(Enum(ServerStatus), default=ServerStatus.OFFLINE)
+    lifecycle_state = Column(
+        Enum(NodeLifecycleState, name="node_lifecycle_state"),
+        nullable=False,
+        default=NodeLifecycleState.SCHEDULABLE,
+        server_default=NodeLifecycleState.SCHEDULABLE.name,
+        index=True,
+    )
+    lifecycle_reason = Column(String(500), nullable=True)
+    lifecycle_updated_at = Column(DateTime, nullable=True)
+    drain_deadline_at = Column(DateTime, nullable=True)
     token_hash = Column(String(64), unique=True, index=True, nullable=False)
     is_shared = Column(Boolean, default=False)
     tasks_limit = Column(Integer, default=1)

@@ -31,6 +31,7 @@ class TaskStatus(str, enum.Enum):
 class AttemptStatus(str, enum.Enum):
     ASSIGNED = "ASSIGNED"
     RUNNING = "RUNNING"
+    CHECKPOINT_REQUESTED = "CHECKPOINT_REQUESTED"  # graceful preemption/drain: waiting for checkpoint save
     SUCCEEDED = "SUCCEEDED"
     FAILED = "FAILED"
     LOST = "LOST"  # lease expired: the node stopped reporting
@@ -51,7 +52,7 @@ class Verification(str, enum.Enum):
 
 JOB_TERMINAL = frozenset({JobStatus.SUCCEEDED, JobStatus.FAILED, JobStatus.CANCELLED})
 TASK_TERMINAL = frozenset({TaskStatus.SUCCEEDED, TaskStatus.FAILED, TaskStatus.CANCELLED})
-ATTEMPT_ACTIVE = frozenset({AttemptStatus.ASSIGNED, AttemptStatus.RUNNING})
+ATTEMPT_ACTIVE = frozenset({AttemptStatus.ASSIGNED, AttemptStatus.RUNNING, AttemptStatus.CHECKPOINT_REQUESTED})
 
 JOB_TRANSITIONS: dict[JobStatus, frozenset[JobStatus]] = {
     JobStatus.PENDING: frozenset({JobStatus.RUNNING, JobStatus.SUCCEEDED, JobStatus.FAILED, JobStatus.CANCELLED}),
@@ -78,6 +79,7 @@ ATTEMPT_TRANSITIONS: dict[AttemptStatus, frozenset[AttemptStatus]] = {
     AttemptStatus.ASSIGNED: frozenset(
         {
             AttemptStatus.RUNNING,
+            AttemptStatus.CHECKPOINT_REQUESTED,
             AttemptStatus.SUCCEEDED,
             AttemptStatus.FAILED,
             AttemptStatus.LOST,
@@ -86,6 +88,16 @@ ATTEMPT_TRANSITIONS: dict[AttemptStatus, frozenset[AttemptStatus]] = {
         }
     ),
     AttemptStatus.RUNNING: frozenset(
+        {
+            AttemptStatus.CHECKPOINT_REQUESTED,
+            AttemptStatus.SUCCEEDED,
+            AttemptStatus.FAILED,
+            AttemptStatus.LOST,
+            AttemptStatus.CANCELLED,
+            AttemptStatus.PREEMPTED,
+        }
+    ),
+    AttemptStatus.CHECKPOINT_REQUESTED: frozenset(
         {
             AttemptStatus.SUCCEEDED,
             AttemptStatus.FAILED,

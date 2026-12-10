@@ -115,6 +115,7 @@ def master_port(job_id: str) -> int:
 class PytorchDdp(Workload):
     name = "pytorch-ddp"
     params_model = PytorchDdpParams
+    checkpoint_grace_seconds = 90
     description = (
         "Train with PyTorch on several nodes of one site at once (torchrun: DDP, FSDP). The code and "
         "the data are datasets; checkpoints survive a lost node, the output becomes a dataset."
