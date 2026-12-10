@@ -72,6 +72,7 @@ def import_all_models() -> None:
     from xgpu.compute import models as _compute  # noqa: F401
     from xgpu.endpoints import models as _endpoints  # noqa: F401
     from xgpu.events import outbox as _outbox  # noqa: F401
+    from xgpu.experiments import models as _experiments  # noqa: F401
     from xgpu.groups import models as _groups  # noqa: F401
     from xgpu.identity import models as _identity  # noqa: F401
     from xgpu.jobs import models as _jobs  # noqa: F401
