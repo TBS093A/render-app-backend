@@ -1,5 +1,21 @@
-"""Security primitives: artifact provenance and supply-chain verification (SEC05)."""
+"""Security primitives: supply-chain provenance (SEC05) and runtime trust boundaries (Stage Q2: SEC03, SEC04, SEC06)."""
 
+from xgpu.security.egress import (
+    BLOCKED_METADATA_HOSTS,
+    BLOCKED_METADATA_NETWORKS,
+    EgressChannel,
+    EgressDeniedError,
+    EgressGuard,
+    EgressPolicy,
+    ResolvedDestination,
+)
+from xgpu.security.policy_broker import (
+    ApprovalGrant,
+    ApprovalStore,
+    PolicyDecision,
+    ToolPolicyBroker,
+    compute_approval_digest,
+)
 from xgpu.security.provenance import (
     ArtifactProvenance,
     ProvenanceErrorCode,
@@ -9,13 +25,51 @@ from xgpu.security.provenance import (
     sha256_file,
     verify_provenance,
 )
+from xgpu.security.sandbox import (
+    HIGH_RISK_TOOL_VM_PROFILE,
+    INFRA_RUNNER_PROFILE,
+    UNTRUSTED_WORKLOAD_PROFILE,
+    CleanupStatus,
+    ExecutorSupervisor,
+    SandboxProfile,
+    SandboxRequest,
+    SandboxViolationError,
+    StopResult,
+    validate_sandbox_request,
+)
+from xgpu.security.secrets_broker import ScopedSecretGrant, SecretAccessDeniedError, SecretBroker
 
 __all__ = [
+    "ApprovalGrant",
+    "ApprovalStore",
     "ArtifactProvenance",
+    "BLOCKED_METADATA_HOSTS",
+    "BLOCKED_METADATA_NETWORKS",
+    "CleanupStatus",
+    "EgressChannel",
+    "EgressDeniedError",
+    "EgressGuard",
+    "EgressPolicy",
+    "ExecutorSupervisor",
+    "HIGH_RISK_TOOL_VM_PROFILE",
+    "INFRA_RUNNER_PROFILE",
+    "PolicyDecision",
     "ProvenanceErrorCode",
     "ProvenanceVerificationError",
     "ProvenanceViolation",
+    "ResolvedDestination",
+    "SandboxProfile",
+    "SandboxRequest",
+    "SandboxViolationError",
+    "ScopedSecretGrant",
+    "SecretAccessDeniedError",
+    "SecretBroker",
+    "StopResult",
+    "ToolPolicyBroker",
     "TrustedReleasePolicy",
+    "UNTRUSTED_WORKLOAD_PROFILE",
+    "compute_approval_digest",
     "sha256_file",
+    "validate_sandbox_request",
     "verify_provenance",
 ]

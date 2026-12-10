@@ -142,6 +142,7 @@ class OperationDeclaration(BaseModel):
     description: str = Field(default="", max_length=512)
     mode: OperationMode = OperationMode.ASYNC
     mutating: bool = False
+    approval_required: bool = False
     idempotent: bool = True
     default_deadline_seconds: int = Field(default=300, ge=1, le=86400)
     required_scopes: tuple[str, ...] = Field(min_length=1)
