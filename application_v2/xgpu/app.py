@@ -13,9 +13,18 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from xgpu import workloads  # noqa: F401  (registers built-in workload types)
 from xgpu.config import Settings, get_settings
-from xgpu.db import SessionLocal, import_all_models, unit_of_work
+from xgpu.db import SessionLocal, get_engine, import_all_models, unit_of_work
 from xgpu.events.bus import EventBus, build_bus
 from xgpu.events.outbox import relay_outbox
+from xgpu.health import (
+    DatabaseCheck,
+    EventBusCheck,
+    HealthPort,
+    HealthService,
+    LoopTracker,
+    ReconcilerLoopsCheck,
+    StorageCheck,
+)
 from xgpu.identity.service import cleanup_expired_tokens, setup_super_admin
 from xgpu.observability import (
     background_errors,
@@ -73,28 +82,41 @@ async def _ensure_bucket(storage: Storage, tries: int = 60, delay: float = 2.0) 
             await asyncio.sleep(delay)
 
 
-async def _loop(name: str, interval: float, fn: Callable[[], object]) -> None:
+async def _loop(name: str, interval: float, fn: Callable[[], object], tracker: LoopTracker | None = None) -> None:
+    if tracker is not None:
+        tracker.register(name, interval)
     while True:
         try:
             await asyncio.to_thread(fn)
-        except Exception:
+            if tracker is not None:
+                tracker.record_success(name)
+        except Exception as exc:
             background_errors.labels(loop=name).inc()
+            if tracker is not None:
+                tracker.record_error(name, f"{type(exc).__name__}: {exc}")
             logger.exception("Background loop %s failed", name)
         await asyncio.sleep(interval)
 
 
 def create_app(
-    settings: Settings | None = None, bus: EventBus | None = None, storage: Storage | None = None
+    settings: Settings | None = None,
+    bus: EventBus | None = None,
+    storage: Storage | None = None,
+    health: HealthPort | None = None,
 ) -> FastAPI:
     settings = settings or get_settings()
     import_all_models()
+    loop_tracker = LoopTracker(stale_multiplier=settings.loop_stale_multiplier)
+    startup_done = False
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        nonlocal startup_done
         if settings.auto_migrate:
             await asyncio.to_thread(run_migrations)
         with unit_of_work() as db:
             setup_super_admin(db)
+        startup_done = True
         if isinstance(app.state.storage, FakeStorage) and settings.storage_backend != "fake":
             logger.warning("MINIO_URL is not set: presigned URLs are fake, agents cannot transfer files")
         # Storage may come up after the backend (docker-compose, k8s): keep trying in the background.
@@ -110,9 +132,11 @@ def create_app(
                 _scheduler_pass(storage_)
 
             tasks += [
-                asyncio.create_task(_loop("scheduler", settings.scheduler_interval_seconds, schedule)),
-                asyncio.create_task(_loop("outbox", 0.5, relay)),
-                asyncio.create_task(_loop("token_cleanup", settings.token_cleanup_interval_seconds, _token_cleanup)),
+                asyncio.create_task(_loop("scheduler", settings.scheduler_interval_seconds, schedule, loop_tracker)),
+                asyncio.create_task(_loop("outbox", 0.5, relay, loop_tracker)),
+                asyncio.create_task(
+                    _loop("token_cleanup", settings.token_cleanup_interval_seconds, _token_cleanup, loop_tracker)
+                ),
             ]
         try:
             yield
@@ -124,6 +148,17 @@ def create_app(
     app.state.settings = settings
     app.state.bus = bus or build_bus(settings.event_bus_backend, settings.redis_url)
     app.state.storage = storage or build_storage(settings)
+    app.state.loop_tracker = loop_tracker
+    app.state.health = health or HealthService(
+        checks=[
+            DatabaseCheck(get_engine),
+            EventBusCheck(app.state.bus),
+            StorageCheck(app.state.storage),
+            ReconcilerLoopsCheck(loop_tracker),
+        ],
+        timeout_seconds=settings.health_check_timeout_seconds,
+        startup_ready=lambda: startup_done,
+    )
 
     app.add_middleware(
         CORSMiddleware,

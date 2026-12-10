@@ -36,6 +36,9 @@ class Storage(Protocol):
     def read(self, key: str, max_bytes: int) -> bytes:
         """Content of one small object; raises when it is missing or larger than ``max_bytes``."""
 
+    def ping(self) -> None:
+        """Verify storage reachability without mutating state."""
+
 
 class FakeStorage:
     """In-memory storage for tests and local runs without MinIO (URLs are not reachable)."""
@@ -79,6 +82,9 @@ class FakeStorage:
 
     def delete_prefix(self, prefix: str) -> None:
         self.objects = {key for key in self.objects if not key.startswith(prefix)}
+
+    def ping(self) -> None:
+        return None
 
 
 class MinioStorage:
@@ -156,6 +162,10 @@ class MinioStorage:
         errors = self._client.remove_objects(self._bucket, [DeleteObject(key) for key in self.list(prefix)])
         for error in errors:  # remove_objects is lazy: iterating performs the deletion
             raise RuntimeError(f"Could not delete {error.name}: {error.message}")
+
+    def ping(self) -> None:
+        if not self._client.bucket_exists(self._bucket):
+            raise RuntimeError(f"Storage bucket {self._bucket!r} does not exist")
 
 
 def build_storage(settings) -> Storage:
