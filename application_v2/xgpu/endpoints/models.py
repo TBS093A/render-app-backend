@@ -43,6 +43,7 @@ class InferenceEndpoint(Base):
     user_id = Column(
         Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
     )
+    project_id = Column(Integer, ForeignKey("projects.id", ondelete="SET NULL"), nullable=True, index=True)
     name = Column(String(200), nullable=False)
     params = Column(JSON, nullable=False)
     min_replicas = Column(Integer, nullable=False, default=0)

@@ -179,11 +179,13 @@ def create_app(
     from xgpu.observability import router as observability_router
     from xgpu.pipelines.api import router as pipelines_router
     from xgpu.sweeps.api import router as sweeps_router
+    from xgpu.tenancy.api import router as tenancy_router
     from xgpu.endpoints.api import agent_router as endpoints_agent_router
     from xgpu.endpoints.api import router as endpoints_router
 
     for router in (
         identity_router,
+        tenancy_router,
         catalog_router,
         compute_router,
         pools_router,

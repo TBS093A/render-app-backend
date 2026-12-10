@@ -24,6 +24,7 @@ class ThreeDModelCreateSchema(BaseModel):
     name: str = Field(min_length=1)
     extension: str = Field(min_length=1, pattern=r"^[A-Za-z0-9]+$")
     size: str
+    project_id: int | None = None
 
 
 class ThreeDModelVersionCreateSchema(BaseModel):
@@ -41,6 +42,7 @@ class ThreeDModelUpdateSchema(BaseModel):
 class ThreeDModelResponseSchema(BaseModel):
     id: int
     user_id: int
+    project_id: int | None = None
     name: str
     extension: str
     size: str
@@ -58,6 +60,7 @@ class ThreeDModelResponseSchema(BaseModel):
 class AiModelCreateSchema(BaseModel):
     name: str = Field(min_length=1)
     is_public: bool = False
+    project_id: int | None = None
 
 
 class AiModelUpdateSchema(BaseModel):
@@ -68,11 +71,12 @@ class AiModelUpdateSchema(BaseModel):
 class AiModelResponseSchema(BaseModel):
     id: int
     user_id: int
+    project_id: int | None = None
     name: str
     path: str
     is_public: bool
     files: list[StoredFile] | None = None
-    upload: UploadPolicy | None = None  # only for the owner
+    upload: UploadPolicy | None = None  # only for the owner / project writer
 
     model_config = _ORM
 
@@ -87,6 +91,7 @@ class ThreeDRenderUpdateSchema(BaseModel):
 class ThreeDRenderResponseSchema(BaseModel):
     id: int
     user_id: int
+    project_id: int | None = None
     model_id: int | None
     job_id: str | None = None
     name: str
@@ -103,6 +108,7 @@ class DatasetCreateSchema(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     description: str | None = Field(default=None, max_length=2_000)
     is_public: bool = False
+    project_id: int | None = None
 
 
 class DatasetUpdateSchema(BaseModel):
@@ -114,15 +120,17 @@ class DatasetUpdateSchema(BaseModel):
 class DatasetResponseSchema(BaseModel):
     id: int
     user_id: int
+    project_id: int | None = None
     name: str
     description: str | None = None
     path: str
     is_public: bool
+    sealed: bool
     sealed_at: datetime | None = None
-    file_count: int
-    size_bytes: int | None = None  # None: not measured (written by a job)
+    file_count: int = 0
+    size_bytes: int | None = None
     job_id: str | None = None
     created_at: datetime
-    upload: UploadPolicy | None = None  # only for the owner while the dataset is open
+    upload: UploadPolicy | None = None  # only while open, for the owner / project writer
 
     model_config = _ORM

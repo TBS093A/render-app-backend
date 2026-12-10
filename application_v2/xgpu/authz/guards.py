@@ -5,6 +5,7 @@ from __future__ import annotations
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
+from xgpu.auth.principal import Principal
 from xgpu.authz.policy import SharedResource, can_edit, can_read, can_remove
 from xgpu.identity.models import User
 
@@ -26,19 +27,19 @@ def _ensure(allowed: bool) -> None:
         raise HTTPException(status_code=403, detail=FORBIDDEN)
 
 
-def load_readable(db: Session, user: User, resource: SharedResource, obj_id):
+def load_readable(db: Session, actor: User | Principal, resource: SharedResource, obj_id):
     obj = load(db, resource, obj_id)
-    _ensure(can_read(db, user, obj, resource))
+    _ensure(can_read(db, actor, obj, resource))
     return obj
 
 
-def load_editable(db: Session, user: User, resource: SharedResource, obj_id, *, for_update: bool = False):
+def load_editable(db: Session, actor: User | Principal, resource: SharedResource, obj_id, *, for_update: bool = False):
     obj = load(db, resource, obj_id, for_update=for_update)
-    _ensure(can_edit(user, obj))
+    _ensure(can_edit(actor, obj, db=db))
     return obj
 
 
-def load_removable(db: Session, user: User, resource: SharedResource, obj_id):
+def load_removable(db: Session, actor: User | Principal, resource: SharedResource, obj_id):
     obj = load(db, resource, obj_id)
-    _ensure(can_remove(db, user, obj, resource))
+    _ensure(can_remove(db, actor, obj, resource))
     return obj

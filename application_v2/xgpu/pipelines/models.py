@@ -19,6 +19,7 @@ class Pipeline(Base):
     __tablename__ = "pipelines"
     id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    project_id = Column(Integer, ForeignKey("projects.id", ondelete="SET NULL"), nullable=True, index=True)
     name = Column(String(200), nullable=True)
     steps = Column(JSON, nullable=False)
     current_step = Column(Integer, nullable=False, default=0)

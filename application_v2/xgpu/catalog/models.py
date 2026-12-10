@@ -23,6 +23,7 @@ class ThreeDModel(Base):
     __tablename__ = "three_d_models"
     id = Column(Integer, primary_key=True, index=True)
     user_id = Column(Integer, ForeignKey("users.id"))
+    project_id = Column(Integer, ForeignKey("projects.id", ondelete="SET NULL"), nullable=True, index=True)
     name = Column(String, index=True)
     extension = Column(String)
     size = Column(String)  # in MB
@@ -48,6 +49,7 @@ class AiModel(Base):
     __tablename__ = "ai_models"
     id = Column(Integer, primary_key=True, index=True)
     user_id = Column(Integer, ForeignKey("users.id"))
+    project_id = Column(Integer, ForeignKey("projects.id", ondelete="SET NULL"), nullable=True, index=True)
     name = Column(String, index=True)
     path = Column(String)
     is_public = Column(Boolean, default=False)
@@ -65,6 +67,7 @@ class ThreeDRender(Base):
     __tablename__ = "three_d_renders"
     id = Column(Integer, primary_key=True, index=True)
     user_id = Column(Integer, ForeignKey("users.id"))
+    project_id = Column(Integer, ForeignKey("projects.id", ondelete="SET NULL"), nullable=True, index=True)
     model_id = Column(Integer, ForeignKey("three_d_models.id", ondelete="SET NULL"), nullable=True)
     # Set when the render was produced by a blender-render job
     job_id = Column(String(36), ForeignKey("jobs.id", ondelete="SET NULL"), nullable=True, index=True)
@@ -89,6 +92,7 @@ class Dataset(Base):
     __tablename__ = "datasets"
     id = Column(Integer, primary_key=True, index=True)
     user_id = Column(Integer, ForeignKey("users.id"), index=True)
+    project_id = Column(Integer, ForeignKey("projects.id", ondelete="SET NULL"), nullable=True, index=True)
     name = Column(String, index=True)
     description = Column(String, nullable=True)
     path = Column(String)

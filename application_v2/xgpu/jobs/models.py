@@ -31,6 +31,7 @@ class Job(Base):
     __tablename__ = "jobs"
     id = Column(String(36), primary_key=True, default=_uuid)
     user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    project_id = Column(Integer, ForeignKey("projects.id", ondelete="SET NULL"), nullable=True, index=True)
     workload_type = Column(String, nullable=False, index=True)
     params = Column(JSON, nullable=False, default=dict)
     status = Column(Enum(JobStatus, name="job_status"), nullable=False, default=JobStatus.PENDING, index=True)

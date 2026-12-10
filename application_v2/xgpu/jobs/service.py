@@ -67,6 +67,8 @@ def submit_job(
     idempotency_key: str | None = None,
     *,
     placement: dict | None = None,
+    project_id: int | None = None,
+    actor=None,
     pipeline_id: str | None = None,
     pipeline_step: int | None = None,
     sweep_id: str | None = None,
@@ -74,16 +76,23 @@ def submit_job(
     endpoint_id: str | None = None,
 ) -> Job:
     from xgpu.scheduling.selectors import PlacementConstraints
+    from xgpu.tenancy.models import Project
 
     workload = get_workload(workload_type)
     if workload.internal and endpoint_id is None:
         raise WorkloadError(f"{workload_type} is started by the platform, not submitted as a job")
+    if project_id is not None:
+        proj = db.get(Project, project_id)
+        if proj is not None and proj.max_priority is not None and priority > proj.max_priority:
+            raise WorkloadError(
+                f"Priority {priority} exceeds project limit ({proj.max_priority})", status_code=403
+            )
     check_priority(user, priority)
     try:
         parsed_placement = PlacementConstraints.from_dict(placement)
     except ValueError as exc:
         raise WorkloadError(f"Invalid placement constraints: {exc}") from exc
-    params = workload.validate(db, user, raw_params or {})
+    params = workload.validate(db, actor if actor is not None else user, raw_params or {})
     try:
         workload.requirements(params)
     except ValueError as exc:
@@ -93,6 +102,7 @@ def submit_job(
     stored = {**params.model_dump(mode="json"), **resolved}
     job = Job(
         user_id=user.id,
+        project_id=project_id,
         workload_type=workload.name,
         params=stored,
         priority=priority,
