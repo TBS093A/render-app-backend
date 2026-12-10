@@ -17,6 +17,8 @@ FOR UPDATE SKIP LOCKED so agent requests are never blocked for long.
 from __future__ import annotations
 
 import logging
+import time
+from collections import Counter as _Counter
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 
@@ -42,12 +44,19 @@ from xgpu.jobs.domain import (
     transition,
 )
 from xgpu.jobs.models import Attempt, DeviceLease, Job, Task, TaskGroup
+from xgpu.observability import (
+    attempt_retries,
+    pending_groups_by_reason,
+    pending_task_groups,
+    queue_wait_seconds,
+    scheduler_pass_duration,
+)
 from xgpu.pipelines.service import advance_pipelines
 from xgpu.quotas import GuestQuota
 from xgpu.scheduling.placement import Candidate, Constraints, evaluate_placement
 from xgpu.scheduling.preemption import Evictions
 from xgpu.scheduling.resources import ResourceCapacity
-from xgpu.scheduling.selectors import PlacementConstraints, PlacementDecision
+from xgpu.scheduling.selectors import PendingReason, PlacementConstraints, PlacementDecision
 from xgpu.storage.base import Storage
 from xgpu.sweeps.service import advance_sweeps
 from xgpu.verification.limits import group_limits
@@ -92,6 +101,8 @@ def expire_leases(db: Session, storage: Storage, now: datetime) -> int:
     )
     for attempt in expired:
         error = "lease expired (no heartbeat from the node)"
+        workload_type = attempt.task.job.workload_type if attempt.task and attempt.task.job else "unknown"
+        attempt_retries.labels(workload_type=workload_type, reason="lease_expired").inc()
         service.fail_attempt(db, storage, attempt, now, error, AttemptStatus.LOST)
     return len(expired)
 
@@ -333,6 +344,9 @@ def assign_pending(
         .all()
     )
     if not groups:
+        pending_task_groups.set(0)
+        for reason in PendingReason:
+            pending_groups_by_reason.labels(reason=reason.value).set(0)
         return 0, 0
     if preemption and servers:
         live_owner_ids = {s.user_id for s, _c in servers.values()}
@@ -352,6 +366,8 @@ def assign_pending(
     evictions = Evictions(db, list(servers) if preemption and servers else [])
     group_access_cache: dict[int, set[int]] = {}
     assigned = preempted = 0
+    pending_reason_counts: _Counter[str] = _Counter()
+    remaining_pending = 0
     for group in groups:
         job = group.job
         try:
@@ -413,9 +429,15 @@ def assign_pending(
                         detail="Waiting for preempted workload checkpoint before starting",
                     )
                     _record_pending_decision(db, group, waiting_decision, now)
+                    remaining_pending += 1
+                    if waiting_decision.pending_reason is not None:
+                        pending_reason_counts[waiting_decision.pending_reason.value] += 1
                     continue
         if not chosen:
             _record_pending_decision(db, group, decision, now)
+            remaining_pending += 1
+            if decision.pending_reason is not None:
+                pending_reason_counts[decision.pending_reason.value] += 1
             continue  # all-or-nothing: wait until enough nodes are free
 
         tasks = sorted((t for t in group.tasks if t.status == TaskStatus.PENDING), key=lambda t: t.rank)
@@ -475,9 +497,15 @@ def assign_pending(
             )
         guests.take(job.user_id, sum(1 for candidate in chosen if candidate.owner_id != job.user_id))
         _clear_pending_decision(group, now)
+        if job.created_at is not None:
+            wait_s = max(0.0, (now - job.created_at).total_seconds())
+            queue_wait_seconds.labels(workload_type=workload.name).observe(wait_s)
         transition(group, TaskStatus.ASSIGNED)
         group.site = chosen[0].site
         service.aggregate_job(db, storage, job, now)
+    pending_task_groups.set(remaining_pending)
+    for reason in PendingReason:
+        pending_groups_by_reason.labels(reason=reason.value).set(pending_reason_counts.get(reason.value, 0))
     return assigned, preempted
 
 
@@ -507,31 +535,35 @@ def reconcile(db: Session, storage: Storage, now: datetime | None = None) -> Rec
     report = ReconcileReport()
     if not _try_lock(db):
         return report
+    started = time.perf_counter()
     report.ran = True
-    report.metered = billing.meter_usage(db, now)
-    report.checkpoint_hard_stopped = enforce_checkpoint_deadlines(db, now)
-    report.lost = expire_leases(db, storage, now)
-    report.drained_servers = advance_drains(db, now)
-    report.offline = mark_offline(db, now, settings.heartbeat_timeout_seconds)
-    report.assigned, report.preempted = assign_pending(
-        db,
-        storage,
-        now,
-        settings.lease_seconds,
-        settings.heartbeat_timeout_seconds,
-        settings.min_reputation,
-        settings.preemption,
-    )
-    report.finished_jobs = aggregate_active_jobs(db, storage, now)
-    db.flush()
-    report.judged = judge_checks(db, storage, now)
-    db.flush()
-    report.finished_pipelines = advance_pipelines(db, storage, now)
-    db.flush()
-    report.finished_sweeps = advance_sweeps(db, storage, now)
-    db.flush()
-    report.busy_endpoints = scale_endpoints(db, storage, now)
-    return report
+    try:
+        report.metered = billing.meter_usage(db, now)
+        report.checkpoint_hard_stopped = enforce_checkpoint_deadlines(db, now)
+        report.lost = expire_leases(db, storage, now)
+        report.drained_servers = advance_drains(db, now)
+        report.offline = mark_offline(db, now, settings.heartbeat_timeout_seconds)
+        report.assigned, report.preempted = assign_pending(
+            db,
+            storage,
+            now,
+            settings.lease_seconds,
+            settings.heartbeat_timeout_seconds,
+            settings.min_reputation,
+            settings.preemption,
+        )
+        report.finished_jobs = aggregate_active_jobs(db, storage, now)
+        db.flush()
+        report.judged = judge_checks(db, storage, now)
+        db.flush()
+        report.finished_pipelines = advance_pipelines(db, storage, now)
+        db.flush()
+        report.finished_sweeps = advance_sweeps(db, storage, now)
+        db.flush()
+        report.busy_endpoints = scale_endpoints(db, storage, now)
+        return report
+    finally:
+        scheduler_pass_duration.observe(max(0.0, time.perf_counter() - started))
 
 
 def run_once(storage: Storage, now: datetime | None = None) -> ReconcileReport:
