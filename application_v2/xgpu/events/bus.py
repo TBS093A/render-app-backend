@@ -30,6 +30,8 @@ class EventBus(Protocol):
 
     def subscribe(self, topic: str) -> Subscription: ...
 
+    def ping(self) -> None: ...
+
 
 class _MemorySubscription:
     def __init__(self, bus: InMemoryBus, topic: str) -> None:
@@ -81,6 +83,9 @@ class InMemoryBus:
             if subscription in subscribers:
                 subscribers.remove(subscription)
 
+    def ping(self) -> None:
+        return None
+
 
 class _RedisSubscription:
     def __init__(self, client, stream: str) -> None:
@@ -128,6 +133,10 @@ class RedisStreamsBus:
 
     def subscribe(self, topic: str) -> _RedisSubscription:
         return _RedisSubscription(self._redis, self.STREAM_PREFIX + topic)
+
+    def ping(self) -> None:
+        if not self._redis.ping():
+            raise RuntimeError("Redis PING returned falsy response")
 
 
 def build_bus(backend: str, redis_url: str) -> EventBus:

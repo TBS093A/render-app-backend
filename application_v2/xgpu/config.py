@@ -79,6 +79,8 @@ class Settings:
     # Background loops; disabled in tests, which drive them explicitly.
     background_loops: bool = field(default_factory=lambda: _bool("XGPU_BACKGROUND_LOOPS", True))
     scheduler_interval_seconds: float = field(default_factory=lambda: _float("XGPU_SCHEDULER_INTERVAL", 2.0))
+    health_check_timeout_seconds: float = field(default_factory=lambda: _float("XGPU_HEALTH_CHECK_TIMEOUT", 2.0))
+    loop_stale_multiplier: float = field(default_factory=lambda: _float("XGPU_LOOP_STALE_MULTIPLIER", 5.0))
     lease_seconds: int = field(default_factory=lambda: _int("XGPU_LEASE_SECONDS", 60))
     heartbeat_timeout_seconds: int = field(default_factory=lambda: _int("XGPU_HEARTBEAT_TIMEOUT", 30))
     # inference endpoints: a request not answered in this time fails; invoke waits at most this long
