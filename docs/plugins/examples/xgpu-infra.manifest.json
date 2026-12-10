@@ -1,0 +1,141 @@
+{
+  "schema_version": "1",
+  "id": "xgpu-infra",
+  "name": "XGPU Infrastructure Plugin",
+  "version": "0.1.0",
+  "kind": "integration",
+  "repository": "TBS093A/xgpu-infra",
+  "core_api_range": ">=2.0.0,<3.0.0",
+  "tool_namespace": "infra",
+  "requires": [],
+  "scopes": [
+    "infra:read",
+    "infra:import",
+    "infra:plan",
+    "infra:apply",
+    "infra:destroy"
+  ],
+  "capabilities": [
+    {
+      "name": "infra.inventory.read",
+      "version": "1.0.0",
+      "description": "Read sites, compute targets and host freshness metadata.",
+      "required_scopes": ["infra:read"]
+    },
+    {
+      "name": "infra.host.import",
+      "version": "1.0.0",
+      "description": "Register existing VM or bare-metal hosts in observe-only or execution mode.",
+      "required_scopes": ["infra:import"]
+    },
+    {
+      "name": "infra.environment.provision",
+      "version": "1.0.0",
+      "description": "Plan and apply approved infrastructure changes within project scope.",
+      "required_scopes": ["infra:plan", "infra:apply"]
+    }
+  ],
+  "operations": [
+    {
+      "name": "infra.list_targets",
+      "summary": "List registered sites and hosts visible to the caller project",
+      "description": "Read-only query over xgpu-infra target inventory.",
+      "mode": "sync",
+      "mutating": false,
+      "idempotent": true,
+      "default_deadline_seconds": 30,
+      "required_scopes": ["infra:read"],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "site": { "type": "string" },
+          "mode": { "type": "string", "enum": ["observe-only", "execution", "managed"] }
+        },
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "targets": { "type": "array", "items": { "type": "object" } }
+        },
+        "required": ["targets"]
+      }
+    },
+    {
+      "name": "infra.import_host",
+      "summary": "Import an existing VM or bare-metal host into local-lab inventory",
+      "description": "Idempotent registration using external UID; observe-only never modifies host state.",
+      "mode": "async",
+      "mutating": true,
+      "idempotent": true,
+      "default_deadline_seconds": 120,
+      "required_scopes": ["infra:import"],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "external_uid": { "type": "string" },
+          "site": { "type": "string" },
+          "address": { "type": "string" },
+          "mode": { "type": "string", "enum": ["observe-only", "execution", "managed"] }
+        },
+        "required": ["external_uid", "site", "address", "mode"],
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "target_id": { "type": "string" },
+          "created": { "type": "boolean" }
+        },
+        "required": ["target_id", "created"]
+      }
+    },
+    {
+      "name": "infra.destroy_environment",
+      "summary": "Destroy a managed infrastructure stack",
+      "description": "Explicitly privileged operation; never inherited via plugin dependency.",
+      "mode": "async",
+      "mutating": true,
+      "idempotent": true,
+      "default_deadline_seconds": 900,
+      "required_scopes": ["infra:destroy"],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "stack_id": { "type": "string" },
+          "plan_digest": { "type": "string" }
+        },
+        "required": ["stack_id", "plan_digest"],
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "stack_id": { "type": "string" },
+          "destroyed": { "type": "boolean" }
+        },
+        "required": ["stack_id", "destroyed"]
+      }
+    }
+  ],
+  "data_ownership": [
+    {
+      "resource": "infra_definitions",
+      "owner": "git",
+      "sync_via": "external_backend",
+      "notes": "Versioned Terraform/Ansible intent lives in Git repositories."
+    },
+    {
+      "resource": "terraform_state",
+      "owner": "terraform_backend",
+      "sync_via": "external_backend",
+      "notes": "Remote tfstate and locks are never stored in core PG."
+    },
+    {
+      "resource": "infra_workflows",
+      "owner": "plugin_db",
+      "sync_via": "core_api",
+      "notes": "Plugin owns workflow state and syncs inventory projections to core via versioned API."
+    }
+  ]
+}

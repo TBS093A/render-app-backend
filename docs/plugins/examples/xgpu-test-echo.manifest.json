@@ -1,0 +1,85 @@
+{
+  "schema_version": "1",
+  "id": "xgpu-test-echo",
+  "name": "XGPU Echo Test Plugin",
+  "version": "1.0.0",
+  "kind": "integration",
+  "repository": "TBS093A/render-app-backend",
+  "core_api_range": ">=2.0.0,<3.0.0",
+  "tool_namespace": "echo",
+  "requires": [],
+  "scopes": [
+    "echo:read",
+    "echo:run"
+  ],
+  "capabilities": [
+    {
+      "name": "echo.diagnostics",
+      "version": "1.0.0",
+      "description": "Lightweight diagnostic ping and echo operations without external infra.",
+      "required_scopes": ["echo:read"]
+    }
+  ],
+  "operations": [
+    {
+      "name": "echo.ping",
+      "summary": "Check plugin liveness and return actor/project context",
+      "description": "",
+      "mode": "sync",
+      "mutating": false,
+      "idempotent": true,
+      "default_deadline_seconds": 10,
+      "required_scopes": ["echo:read"],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "message": { "type": "string" }
+        },
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "message": { "type": "string" },
+          "actor_id": { "type": "string" },
+          "project_id": { "type": "string" }
+        },
+        "required": ["message", "actor_id", "project_id"]
+      }
+    },
+    {
+      "name": "echo.simulate_job",
+      "summary": "Start an idempotent synthetic async operation without Terraform",
+      "description": "",
+      "mode": "async",
+      "mutating": true,
+      "idempotent": true,
+      "default_deadline_seconds": 60,
+      "required_scopes": ["echo:run"],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "target": { "type": "string" }
+        },
+        "required": ["target"],
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "target": { "type": "string" },
+          "accepted": { "type": "boolean" }
+        },
+        "required": ["target", "accepted"]
+      }
+    }
+  ],
+  "data_ownership": [
+    {
+      "resource": "echo_operations",
+      "owner": "plugin_db",
+      "sync_via": "internal",
+      "notes": "In-memory synthetic operation log used solely for contract tests."
+    }
+  ]
+}
