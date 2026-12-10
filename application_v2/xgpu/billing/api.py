@@ -277,3 +277,137 @@ def list_allocation_usage(
             "total_platform_margin": str(total_margin),
         },
     }
+
+
+# --- Project Budgets & Pre-Submit Cost Estimation (B02) -----------------------------------------
+
+
+class CostEstimateIn(BaseModel):
+    gpu_count: int = Field(default=1, ge=0, le=128)
+    cpu_cores: float = Field(default=4.0, ge=0.0, le=1024.0)
+    estimated_hours: float = Field(default=1.0, gt=0.0, le=8760.0)
+    pool_id: int | None = None
+    gpu_sku: str | None = Field(default=None, max_length=128)
+
+
+class ProjectBudgetIn(BaseModel):
+    soft_limit: Decimal = Field(gt=0)
+    hard_limit: Decimal | None = Field(default=None, gt=0)
+    alert_thresholds_pct: list[int] = Field(default_factory=lambda: [50, 80, 100])
+    exceeded_policy: str = Field(default="BLOCK_NEW_JOBS")
+
+
+class BudgetReserveIn(BaseModel):
+    amount: Decimal = Field(gt=0)
+
+
+@router.post("/billing/estimate")
+def api_estimate_job_cost(
+    data: CostEstimateIn,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db),
+):
+    """Pre-submit cost estimate range with explicit rate & utilization assumptions (B02)."""
+    from xgpu.billing.budgets import estimate_job_cost
+
+    return estimate_job_cost(
+        db,
+        gpu_count=data.gpu_count,
+        cpu_cores=data.cpu_cores,
+        estimated_hours=data.estimated_hours,
+        pool_id=data.pool_id,
+        gpu_sku=data.gpu_sku,
+    ).to_dict()
+
+
+@router.put("/projects/{project_id}/budget")
+def api_upsert_project_budget(
+    project_id: int,
+    data: ProjectBudgetIn,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db),
+):
+    from xgpu.auth.principal import Principal
+    from xgpu.billing.budgets import upsert_project_budget
+    from xgpu.billing.models import BudgetExceededPolicy
+    from xgpu.tenancy.models import PrincipalKind
+    from xgpu.tenancy.service import require_project_access
+
+    principal = Principal(
+        kind=PrincipalKind.USER,
+        actor_id=f"user:{current_user.id}",
+        scopes=frozenset({"*"}),
+        user=current_user,
+    )
+    require_project_access(db, principal, project_id, write=True)
+    try:
+        policy = BudgetExceededPolicy(data.exceeded_policy)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=f"Invalid exceeded_policy: {data.exceeded_policy}") from exc
+
+    budget = upsert_project_budget(
+        db,
+        project_id=project_id,
+        soft_limit=data.soft_limit,
+        hard_limit=data.hard_limit,
+        alert_thresholds_pct=data.alert_thresholds_pct,
+        exceeded_policy=policy,
+        actor=("user", str(current_user.id)),
+    )
+    db.commit()
+    return {
+        "id": budget.id,
+        "project_id": budget.project_id,
+        "soft_limit": str(budget.soft_limit),
+        "hard_limit": str(budget.hard_limit) if budget.hard_limit is not None else None,
+        "alert_thresholds_pct": budget.alert_thresholds_pct,
+        "exceeded_policy": budget.exceeded_policy.value,
+        "reserved_amount": str(budget.reserved_amount),
+    }
+
+
+@router.post("/projects/{project_id}/budget/reserve")
+def api_reserve_project_budget(
+    project_id: int,
+    data: BudgetReserveIn,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db),
+):
+    from xgpu.auth.principal import Principal
+    from xgpu.billing.budgets import reserve_budget
+    from xgpu.tenancy.models import PrincipalKind
+    from xgpu.tenancy.service import require_project_access
+
+    principal = Principal(
+        kind=PrincipalKind.USER,
+        actor_id=f"user:{current_user.id}",
+        scopes=frozenset({"*"}),
+        user=current_user,
+    )
+    require_project_access(db, principal, project_id, write=True)
+    budget = reserve_budget(db, project_id=project_id, amount=data.amount)
+    db.commit()
+    return {"project_id": project_id, "reserved_amount": str(budget.reserved_amount) if budget else "0.0000"}
+
+
+@router.post("/projects/{project_id}/budget/evaluate")
+def api_evaluate_project_budget(
+    project_id: int,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db),
+):
+    from xgpu.auth.principal import Principal
+    from xgpu.billing.budgets import evaluate_project_budget
+    from xgpu.tenancy.models import PrincipalKind
+    from xgpu.tenancy.service import require_project_access
+
+    principal = Principal(
+        kind=PrincipalKind.USER,
+        actor_id=f"user:{current_user.id}",
+        scopes=frozenset({"*"}),
+        user=current_user,
+    )
+    require_project_access(db, principal, project_id, write=True)
+    res = evaluate_project_budget(db, project_id=project_id)
+    db.commit()
+    return res

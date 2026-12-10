@@ -2,6 +2,7 @@ import enum
 from datetime import datetime
 
 from sqlalchemy import (
+    JSON,
     Boolean,
     Column,
     DateTime,
@@ -119,4 +120,48 @@ class AllocationUsage(Base):
 
     __table_args__ = (
         UniqueConstraint("attempt_id", "period_start", "period_end", name="uq_allocation_usage_slice"),
+    )
+
+
+class BudgetExceededPolicy(str, enum.Enum):
+    NOTIFY_ONLY = "NOTIFY_ONLY"
+    BLOCK_NEW_JOBS = "BLOCK_NEW_JOBS"
+    CHECKPOINT_AND_STOP = "CHECKPOINT_AND_STOP"
+
+
+class ProjectBudget(Base):
+    """Per-project FinOps budget with soft/hard limits, reservations, and exceeded policy (B02)."""
+
+    __tablename__ = "project_budgets"
+    id = Column(Integer, primary_key=True)
+    project_id = Column(Integer, ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, unique=True, index=True)
+    soft_limit = Column(Numeric(14, 4), nullable=False)
+    hard_limit = Column(Numeric(14, 4), nullable=True)
+    alert_thresholds_pct = Column(JSON, nullable=False, default=lambda: [50, 80, 100])
+    exceeded_policy = Column(
+        Enum(BudgetExceededPolicy, name="budget_exceeded_policy"),
+        nullable=False,
+        default=BudgetExceededPolicy.BLOCK_NEW_JOBS,
+    )
+    reserved_amount = Column(Numeric(14, 4), nullable=False, default=0)
+    period_start = Column(DateTime, nullable=False, default=datetime.utcnow)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    updated_at = Column(DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class BudgetAlert(Base):
+    """Deduplicated threshold alert record per (budget_id, period_start, threshold_pct) (B02)."""
+
+    __tablename__ = "budget_alerts"
+    id = Column(Integer, primary_key=True)
+    budget_id = Column(Integer, ForeignKey("project_budgets.id", ondelete="CASCADE"), nullable=False)
+    project_id = Column(Integer, ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True)
+    period_start = Column(DateTime, nullable=False)
+    threshold_pct = Column(Integer, nullable=False)
+    spent_amount = Column(Numeric(14, 4), nullable=False)
+    limit_amount = Column(Numeric(14, 4), nullable=False)
+    fired_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+    __table_args__ = (
+        UniqueConstraint("budget_id", "period_start", "threshold_pct", name="uq_budget_alert_dedup"),
     )
