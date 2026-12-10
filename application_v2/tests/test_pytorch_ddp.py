@@ -14,13 +14,14 @@ def train(api, headers, code, **params):
     return api.client.post("/jobs", json=body, headers=headers)
 
 
-def nodes(api, headers, count, *, address=True, site="lab"):
+def nodes(api, headers, count, *, address=True, site="lab", gpu_count: int = 1):
     return [
         api.server(
             headers,
             name=f"gpu{i}",
             site=site,
             capabilities=("pytorch-ddp",),
+            gpu_count=gpu_count,
             address=f"10.8.0.{i + 1}" if address else None,
         )
         for i in range(count)
@@ -58,9 +59,9 @@ def test_ranks_start_together_with_the_master_address_of_rank_0(api):
     assert job.status_code == 201, job.text
     job_id = job.json()["id"]
 
-    lone = nodes(api, alice, 2, address=False)  # no overlay address: cannot be in a gang
+    lone = nodes(api, alice, 2, address=False, gpu_count=4)  # no overlay address: cannot be in a gang
     assert api.schedule().assigned == 0
-    servers = nodes(api, alice, 2)
+    servers = nodes(api, alice, 2, gpu_count=4)
     assert api.schedule().assigned == 2
     assert all(not api.heartbeat(server)["assignments"] for server in lone)
 

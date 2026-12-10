@@ -14,6 +14,8 @@ from typing import TYPE_CHECKING, Any, ClassVar
 
 from pydantic import BaseModel
 
+from xgpu.scheduling.resources import ResourceRequest
+
 if TYPE_CHECKING:
     from sqlalchemy.orm import Session
 
@@ -36,10 +38,7 @@ class WorkloadError(Exception):
         self.status_code = status_code
 
 
-@dataclass(frozen=True)
-class Requirements:
-    gpu: bool = True
-    min_gpu_memory_mb: int = 0
+Requirements = ResourceRequest
 
 
 @dataclass(frozen=True)

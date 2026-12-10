@@ -65,7 +65,13 @@ class ContainerBatchParams(BaseModel):
     tasks: int = Field(default=1, ge=1, le=1_000, description="Independent replicas (e.g. Monte Carlo)")
     seed: int = Field(default=0, ge=0)
     gpu: bool = Field(default=True, description="The command needs a GPU")
+    gpu_count: int | None = Field(default=None, ge=0, le=16, description="Number of GPUs per replica (defaults to 1 when gpu=true)")
     min_gpu_memory_mb: int = Field(default=0, ge=0)
+    cpu_cores: float = Field(default=0.0, ge=0.0, le=512.0, description="Required CPU cores per replica (0 = slot default)")
+    ram_mb: int = Field(default=0, ge=0, le=2_097_152, description="Required RAM in MiB per replica (0 = slot default)")
+    accelerator_vendor: str | None = Field(default=None, max_length=32)
+    accelerator_models: list[str] = Field(default_factory=list, max_length=16)
+    preferred_accelerator_models: list[str] = Field(default_factory=list, max_length=16)
     name: str | None = Field(default=None, max_length=200, description="Name of the result dataset")
 
     @field_validator("command")
@@ -120,7 +126,17 @@ class ContainerBatch(Workload):
         return {"_data_prefix": data.storage_prefix, "_data_files": files}
 
     def requirements(self, params: ContainerBatchParams) -> Requirements:
-        return Requirements(gpu=params.gpu, min_gpu_memory_mb=params.min_gpu_memory_mb)
+        gpu_count = params.gpu_count if params.gpu_count is not None else (1 if params.gpu else 0)
+        return Requirements(
+            gpu=gpu_count > 0,
+            gpu_count=gpu_count,
+            min_gpu_memory_mb=params.min_gpu_memory_mb,
+            cpu_cores=params.cpu_cores,
+            ram_mb=params.ram_mb,
+            accelerator_vendor=params.accelerator_vendor,
+            accelerator_models=tuple(params.accelerator_models),
+            preferred_accelerator_models=tuple(params.preferred_accelerator_models),
+        )
 
     def plan(self, params: ContainerBatchParams, resolved=None) -> list[GroupSpec]:
         return [GroupSpec(tasks=[TaskSpec(spec={"index": index})]) for index in range(params.tasks)]

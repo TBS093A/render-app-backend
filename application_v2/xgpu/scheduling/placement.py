@@ -8,6 +8,7 @@ from __future__ import annotations
 from collections import defaultdict
 from dataclasses import dataclass
 
+from xgpu.scheduling.resources import GPUDevice, ResourceCapacity, ResourceRequest
 from xgpu.workloads.base import Requirements
 
 
@@ -24,6 +25,16 @@ class Candidate:
     in_user_groups: bool = False
     reputation: float = 0.5  # share of passed result checks (xgpu.verification)
     address: str | None = None  # reachable by the other nodes of its site (needed by gangs)
+    capacity: ResourceCapacity | None = None
+
+    def __post_init__(self) -> None:
+        if self.capacity is None:
+            gpus = (
+                (GPUDevice(uuid=f"gpu-{self.server_id}-0", index=0, name="GPU", memory_mb=self.gpu_memory_mb),)
+                if self.gpu_memory_mb > 0
+                else ()
+            )
+            self.capacity = ResourceCapacity(gpus=gpus, free_gpus=gpus)
 
 
 @dataclass(frozen=True)
@@ -55,21 +66,26 @@ def eligible(
         return False
     if candidate.owner_id != user_id and candidate.reputation < limits.min_reputation:
         return False
-    if req.gpu and candidate.gpu_memory_mb <= 0:
-        return False
-    if req.min_gpu_memory_mb and candidate.gpu_memory_mb < req.min_gpu_memory_mb:
+    assert candidate.capacity is not None
+    if not candidate.capacity.fits(req):
         return False
     return True
 
 
-def score(candidate: Candidate, *, user_id: int) -> float:
+def score(candidate: Candidate, *, user_id: int, req: ResourceRequest | None = None) -> float:
     value = 0.0
     if candidate.owner_id == user_id:
         value += 100.0  # prefer the user's own hardware
     else:
         value += 20.0 * candidate.reputation  # then nodes with a better record
     value -= 10.0 * candidate.active  # spread load
-    value += candidate.gpu_memory_mb / 1024.0  # then the bigger GPU
+    assert candidate.capacity is not None
+    mem = candidate.capacity.max_free_gpu_memory_mb if candidate.capacity.free_gpus else candidate.gpu_memory_mb
+    value += mem / 1024.0  # then the bigger GPU
+    if req is not None and req.preferred_accelerator_models and req.effective_gpu_count > 0:
+        selected = candidate.capacity.select_gpus(req)
+        if selected and all(g.matches_preference(req) for g in selected):
+            value += 15.0  # soft preference boost (R01)
     return value
 
 
@@ -89,7 +105,7 @@ def place_group(
     connectivity to each other.
     """
     pool = [c for c in candidates if eligible(c, user_id=user_id, workload=workload, req=req, limits=limits)]
-    pool.sort(key=lambda c: (-score(c, user_id=user_id), c.server_id))
+    pool.sort(key=lambda c: (-score(c, user_id=user_id, req=req), c.server_id))
     if size <= 1:
         return pool[:1] or None
 
@@ -104,7 +120,7 @@ def place_group(
         if len(members) < size:
             continue
         chosen = members[:size]
-        total = sum(score(c, user_id=user_id) for c in chosen)
+        total = sum(score(c, user_id=user_id, req=req) for c in chosen)
         if total > best_score:
             best, best_score = chosen, total
     return best

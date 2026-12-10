@@ -38,11 +38,12 @@ from xgpu.jobs.domain import (
     TaskStatus,
     transition,
 )
-from xgpu.jobs.models import Attempt, Job, Task, TaskGroup
+from xgpu.jobs.models import Attempt, DeviceLease, Job, Task, TaskGroup
 from xgpu.pipelines.service import advance_pipelines
 from xgpu.quotas import GuestQuota
 from xgpu.scheduling.placement import Candidate, Constraints, place_group
 from xgpu.scheduling.preemption import Evictions
+from xgpu.scheduling.resources import ResourceCapacity
 from xgpu.storage.base import Storage
 from xgpu.sweeps.service import advance_sweeps
 from xgpu.verification.limits import group_limits
@@ -116,15 +117,46 @@ def _candidates(db: Session, now: datetime, timeout_seconds: int) -> dict[int, t
     )
     if not servers:
         return {}
-    active_counts = dict(
-        db.query(Attempt.server_id, func.count(Attempt.id))
-        .filter(Attempt.status.in_(list(ATTEMPT_ACTIVE)), Attempt.server_id.in_([s.id for s in servers]))
+    server_ids = [s.id for s in servers]
+    usage_rows = (
+        db.query(
+            Attempt.server_id,
+            func.count(Attempt.id),
+            func.coalesce(func.sum(Attempt.allocated_cpu_cores), 0.0),
+            func.coalesce(func.sum(Attempt.allocated_ram_mb), 0),
+        )
+        .filter(Attempt.status.in_(list(ATTEMPT_ACTIVE)), Attempt.server_id.in_(server_ids))
         .group_by(Attempt.server_id)
         .all()
     )
+    active_usage = {
+        sid: (int(count), float(cpu or 0.0), int(ram or 0))
+        for sid, count, cpu, ram in usage_rows
+    }
+    leased_uuids: dict[int, set[str]] = {sid: set() for sid in server_ids}
+    for sid, dev_uuid in (
+        db.query(DeviceLease.server_id, DeviceLease.device_uuid)
+        .filter(DeviceLease.active.is_(True), DeviceLease.server_id.in_(server_ids))
+        .all()
+    ):
+        leased_uuids[sid].add(dev_uuid)
+
     result = {}
     for server in servers:
-        active = int(active_counts.get(server.id, 0))
+        active, used_cpu, used_ram = active_usage.get(server.id, (0, 0.0, 0))
+        devices = server.gpu_devices()
+        taken = leased_uuids.get(server.id, set())
+        free_devices = tuple(g for g in devices if g.uuid not in taken)
+        total_cpu = server.cpu_cores_total
+        total_ram = server.ram_mb_total
+        capacity = ResourceCapacity(
+            total_cpu_cores=total_cpu,
+            free_cpu_cores=max(0.0, total_cpu - used_cpu),
+            total_ram_mb=total_ram,
+            free_ram_mb=max(0, total_ram - used_ram),
+            gpus=devices,
+            free_gpus=free_devices,
+        )
         result[server.id] = (
             server,
             Candidate(
@@ -135,9 +167,10 @@ def _candidates(db: Session, now: datetime, timeout_seconds: int) -> dict[int, t
                 capabilities=frozenset(server.capabilities or []),
                 free_slots=max(0, (server.tasks_limit or 1) - active),
                 active=active,
-                gpu_memory_mb=server.max_gpu_memory_mb,
+                gpu_memory_mb=capacity.max_free_gpu_memory_mb,
                 reputation=server.reputation,
                 address=server.address,
+                capacity=capacity,
             ),
         )
     return result
@@ -210,7 +243,9 @@ def assign_pending(
             chosen = place(evictions.with_room(candidates, **urgency))
             if chosen:
                 chosen = [servers[c.server_id][1] for c in chosen]
-                preempted += evictions.make_room(chosen, now=now, reason=f"preempted by job {job.id}", **urgency)
+                preempted += evictions.make_room(
+                    chosen, now=now, reason=f"preempted by job {job.id}", req=requirements, **urgency
+                )
         if not chosen:
             continue  # all-or-nothing: wait until enough nodes are free
 
@@ -219,20 +254,56 @@ def assign_pending(
             # Some members already finished (e.g. a gang member succeeded before a peer failed).
             chosen = chosen[: len(tasks)]
         for task, candidate in zip(tasks, chosen):
+            assert candidate.capacity is not None
+            selected_gpus = candidate.capacity.select_gpus(requirements)
+            if selected_gpus is None:
+                # Defensive guard: should never happen because placement checked fits().
+                continue
+            gpu_uuids = [g.uuid for g in selected_gpus]
             attempt = Attempt(
                 task_id=task.id,
                 server_id=candidate.server_id,
                 status=AttemptStatus.ASSIGNED,
                 assigned_at=now,
                 lease_expires_at=now + timedelta(seconds=lease_seconds),
+                allocated_cpu_cores=float(requirements.cpu_cores),
+                allocated_ram_mb=int(requirements.ram_mb),
+                allocated_gpu_uuids=gpu_uuids,
             )
             db.add(attempt)
+            db.flush()  # materialise attempt.id for DeviceLease FK & partial unique index enforcement
+            for gpu in selected_gpus:
+                db.add(
+                    DeviceLease(
+                        attempt_id=attempt.id,
+                        server_id=candidate.server_id,
+                        device_uuid=gpu.uuid,
+                        device_index=gpu.index,
+                        device_name=gpu.name,
+                        memory_mb=gpu.memory_mb,
+                        active=True,
+                        leased_at=now,
+                    )
+                )
             task.attempts += 1
             transition(task, TaskStatus.ASSIGNED)
             candidate.free_slots -= 1
             candidate.active += 1
+            candidate.capacity = candidate.capacity.reserve(
+                cpu_cores=requirements.cpu_cores,
+                ram_mb=requirements.ram_mb,
+                gpu_uuids=gpu_uuids,
+            )
+            candidate.gpu_memory_mb = candidate.capacity.max_free_gpu_memory_mb
             assigned += 1
-            emit(db, job_topic(job.id), "task.assigned", task_id=task.id, server_id=candidate.server_id)
+            emit(
+                db,
+                job_topic(job.id),
+                "task.assigned",
+                task_id=task.id,
+                server_id=candidate.server_id,
+                gpu_uuids=gpu_uuids,
+            )
         guests.take(job.user_id, sum(1 for candidate in chosen if candidate.owner_id != job.user_id))
         transition(group, TaskStatus.ASSIGNED)
         group.site = chosen[0].site
