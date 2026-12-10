@@ -1,27 +1,29 @@
-"""Authorization rules in one place.
+"""Authorization rules in one place (personal, legacy ACLGroup, and multi-tenant Project scope).
 
-Every owned object that can be shared with groups (3D models, AI models, renders, datasets,
-servers, jobs) is described by a ``SharedResource``; ``visible``, ``can_read``, ``can_edit`` and
-``can_remove`` apply the same rules to all of them:
+Every owned object that can be shared with groups or scoped to a Project (3D models, AI models,
+renders, datasets, servers, jobs, pipelines, sweeps, endpoints) is described by ``SharedResource``;
+``visible``, ``can_read``, ``can_edit`` and ``can_remove`` apply the same rules to all of them:
 
-- admins see and manage everything,
-- owners see, edit and remove their own objects,
-- public objects (``public_column``) are readable by everybody,
-- group members read objects linked to groups whose read flag allows their role
-  (``readable_group_ids``), and remove them when the group's remove flag allows it
-  (``check_object_remove_permissions``).
-
-The ``check_*`` group functions keep the semantics of the previous main.py: a member with role
-PRO_USER acts as a group moderator.
+1. **Project-scoped objects (``project_id IS NOT NULL``, G01)**:
+   - Strict tenant isolation: a non-admin caller may ONLY read/see them if they hold active
+     membership in that exact ``project_id`` (or are a ServiceAccount pinned to that project).
+   - Membership removal immediately cuts off visibility across HTTP, WS and presigned URLs.
+   - ``VIEWER`` members are strictly read-only; ``MEMBER`` may edit/remove their own objects;
+     ``ADMIN``/``OWNER`` may edit/remove any object in the project.
+   - Project-pinned credentials (PAT or ServiceAccount) can NEVER see resources outside their
+     ``principal.project_id``.
+2. **Personal objects (``project_id IS NULL``)**:
+   - Backward-compatible with existing owner/admin/public/ACLGroup rules.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 
-from sqlalchemy import or_, select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Query, Session
 
+from xgpu.auth.principal import Principal
 from xgpu.catalog.models import AiModel, Dataset, ThreeDModel, ThreeDRender
 from xgpu.compute.models import Server
 from xgpu.endpoints.models import InferenceEndpoint
@@ -39,21 +41,30 @@ from xgpu.identity.models import User, UserRole
 from xgpu.jobs.models import Job
 from xgpu.pipelines.models import Pipeline
 from xgpu.sweeps.models import Sweep
+from xgpu.tenancy.models import PrincipalKind
+from xgpu.tenancy.service import project_member, readable_project_ids
 
 
 @dataclass(frozen=True)
 class SharedResource:
-    """An owned model (``user_id``), shared with groups through a link table when it has one."""
+    """An owned model (``user_id``), optionally scoped to a Project and/or shared with groups."""
 
     name: str
     model: type
     link: type | None = None
     link_column: str | None = None
     public_column: str | None = None
+    project_column: str | None = "project_id"
 
     @property
     def link_fk(self):
         return getattr(self.link, self.link_column)
+
+    @property
+    def project_col(self):
+        if self.project_column and hasattr(self.model, self.project_column):
+            return getattr(self.model, self.project_column)
+        return None
 
 
 THREE_D_MODELS = SharedResource("3D model", ThreeDModel, GroupThreeDModel, "model_id")
@@ -62,9 +73,20 @@ RENDERS = SharedResource("Render", ThreeDRender, GroupRender, "render_id")
 DATASETS = SharedResource("Dataset", Dataset, GroupDataset, "dataset_id", public_column="is_public")
 SERVERS = SharedResource("Server", Server, GroupServer, "server_id")
 JOBS = SharedResource("Job", Job, GroupJob, "job_id")
-PIPELINES = SharedResource("Pipeline", Pipeline)  # owner (and admins) only
-SWEEPS = SharedResource("Sweep", Sweep)  # owner (and admins) only
-ENDPOINTS = SharedResource("Inference endpoint", InferenceEndpoint)  # owner (and admins) only
+PIPELINES = SharedResource("Pipeline", Pipeline)  # project members / owner / admins
+SWEEPS = SharedResource("Sweep", Sweep)  # project members / owner / admins
+ENDPOINTS = SharedResource("Inference endpoint", InferenceEndpoint)  # project members / owner / admins
+
+
+def _as_principal(actor: User | Principal) -> Principal:
+    if isinstance(actor, Principal):
+        return actor
+    return Principal(
+        kind=PrincipalKind.USER,
+        actor_id=f"user:{actor.id}",
+        scopes=frozenset({"*"}),
+        user=actor,
+    )
 
 
 # --- group rules (semantics of the previous monolith) -------------------------------------------
@@ -140,41 +162,119 @@ def readable_group_ids(db: Session, user_id: int) -> set[int]:
     return ids
 
 
-# --- shared resources ---------------------------------------------------------------------------
+# --- shared & project-scoped resources ----------------------------------------------------------
 
 
-def visible(db: Session, user: User, resource: SharedResource) -> Query:
-    """Query of every object of ``resource`` the user may read."""
+def visible(
+    db: Session,
+    actor: User | Principal,
+    resource: SharedResource,
+    *,
+    project_id: int | None = None,
+) -> Query:
+    """Query of every object of ``resource`` the caller may read (with strict tenant isolation)."""
+    principal = _as_principal(actor)
     query = db.query(resource.model)
-    if user.is_admin:
+    project_col = resource.project_col
+
+    # Project-pinned credential (ServiceAccount or project-scoped PAT)
+    if principal.project_id is not None:
+        if project_col is None:
+            return query.filter(False)
+        if project_id is not None and project_id != principal.project_id:
+            return query.filter(False)
+        return query.filter(project_col == principal.project_id)
+
+    if principal.is_service_account:
+        return query.filter(False)
+
+    user = principal.user
+    assert user is not None
+    if principal.is_admin:
+        if project_id is not None and project_col is not None:
+            return query.filter(project_col == project_id)
         return query
-    conditions = [resource.model.user_id == user.id]
+
+    user_projects = readable_project_ids(db, user)
+    if project_id is not None:
+        if project_col is None or project_id not in user_projects:
+            return query.filter(False)
+        return query.filter(project_col == project_id)
+
+    # Personal / non-project resources (project_id IS NULL)
+    personal_conditions = [resource.model.user_id == user.id]
     if resource.public_column:
-        conditions.append(getattr(resource.model, resource.public_column).is_(True))
+        personal_conditions.append(getattr(resource.model, resource.public_column).is_(True))
     group_ids = readable_group_ids(db, user.id) if resource.link else set()
     if group_ids:
         shared_ids = select(resource.link_fk).where(resource.link.group_id.in_(group_ids))
-        conditions.append(resource.model.id.in_(shared_ids))
-    return query.filter(or_(*conditions))
+        personal_conditions.append(resource.model.id.in_(shared_ids))
+
+    if project_col is None:
+        return query.filter(or_(*personal_conditions))
+
+    unscoped = and_(project_col.is_(None), or_(*personal_conditions))
+    if user_projects:
+        return query.filter(or_(unscoped, project_col.in_(user_projects)))
+    return query.filter(unscoped)
 
 
-def can_read(db: Session, user: User, obj, resource: SharedResource) -> bool:
-    if user.is_admin or obj.user_id == user.id:
+def can_read(db: Session, actor: User | Principal, obj, resource: SharedResource) -> bool:
+    principal = _as_principal(actor)
+    obj_project_id = getattr(obj, "project_id", None)
+
+    if principal.project_id is not None:
+        return obj_project_id == principal.project_id
+    if principal.is_service_account:
+        return False
+    if principal.is_admin:
         return True
-    return visible(db, user, resource).filter(resource.model.id == obj.id).first() is not None
 
-
-def can_edit(user: User, obj) -> bool:
-    return user.is_admin or obj.user_id == user.id
-
-
-def can_remove(db: Session, user: User, obj, resource: SharedResource) -> bool:
-    if can_edit(user, obj):
+    user = principal.user
+    assert user is not None
+    if obj_project_id is not None:
+        return project_member(db, obj_project_id, user.id) is not None
+    if obj.user_id == user.id:
         return True
-    if resource.link is None:
+    return visible(db, principal, resource).filter(resource.model.id == obj.id).first() is not None
+
+
+def can_edit(actor: User | Principal, obj, db: Session | None = None) -> bool:
+    principal = _as_principal(actor)
+    obj_project_id = getattr(obj, "project_id", None)
+
+    if principal.project_id is not None:
+        return obj_project_id == principal.project_id
+    if principal.is_service_account:
+        return False
+    if principal.is_admin:
+        return True
+
+    user = principal.user
+    assert user is not None
+    if obj_project_id is not None:
+        if db is None:
+            return False
+        member = project_member(db, obj_project_id, user.id)
+        if member is None or not member.role.can_write:
+            return False
+        return member.role.can_manage or obj.user_id == user.id
+    return obj.user_id == user.id
+
+
+def can_remove(db: Session, actor: User | Principal, obj, resource: SharedResource) -> bool:
+    principal = _as_principal(actor)
+    obj_project_id = getattr(obj, "project_id", None)
+
+    if obj_project_id is not None:
+        return can_edit(principal, obj, db=db)
+
+    if can_edit(principal, obj, db=db):
+        return True
+    if resource.link is None or principal.user is None:
         return False
     links = db.query(resource.link).filter(resource.link_fk == obj.id).all()
-    return any(check_object_remove_permissions(db, link.group_id, user.id, obj.user_id) for link in links)
+    return any(check_object_remove_permissions(db, link.group_id, principal.user.id, obj.user_id) for link in links)
 
 
 # --- scheduling ---------------------------------------------------------------------------------

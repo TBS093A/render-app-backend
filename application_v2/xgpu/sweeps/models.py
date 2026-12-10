@@ -20,6 +20,7 @@ class Sweep(Base):
     __tablename__ = "sweeps"
     id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    project_id = Column(Integer, ForeignKey("projects.id", ondelete="SET NULL"), nullable=True, index=True)
     name = Column(String(200), nullable=True)
     workload_type = Column(String, nullable=False)
     trials = Column(JSON, nullable=False)

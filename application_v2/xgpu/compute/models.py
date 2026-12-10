@@ -92,6 +92,7 @@ class Server(Base):
     __tablename__ = "servers"
     id = Column(Integer, primary_key=True, index=True)
     user_id = Column(Integer, ForeignKey("users.id"))
+    project_id = Column(Integer, ForeignKey("projects.id", ondelete="SET NULL"), nullable=True, index=True)
     name = Column(String, index=True)
     gpu = Column(JSON, nullable=True)  # list of {"name": str, "memory": MB} reported by the agent
     cpu = Column(JSON, nullable=True)

@@ -9,21 +9,21 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response, 
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from xgpu.auth.deps import get_current_active_user
+from xgpu.auth.deps import get_current_principal, require_principal, resolve_principal
+from xgpu.auth.principal import Principal
 from xgpu.authz.guards import load_editable, load_readable
 from xgpu.authz.policy import JOBS, can_read, visible
 from xgpu.db import SessionLocal, get_db
 from xgpu.events.outbox import job_topic
 from xgpu.idempotency import submit_once
-from xgpu.identity.models import User
-from xgpu.pagination import Page, PageParams, paginate
-from xgpu.identity.service import verify_token
 from xgpu.jobs import service
 from xgpu.jobs.domain import JOB_TERMINAL, JobStatus
 from xgpu.jobs.models import Job
+from xgpu.pagination import Page, PageParams, paginate
 from xgpu.storage.base import Storage
 from xgpu.storage.deps import get_storage
 from xgpu.storage.files import FileSchema, file_page, folder_query
+from xgpu.tenancy.service import require_project_access
 from xgpu.workloads.base import all_workloads, get_workload
 
 router = APIRouter(tags=["jobs"])
@@ -45,12 +45,14 @@ class JobCreateSchema(BaseModel):
     params: dict[str, Any] = Field(default_factory=dict)
     priority: int = Field(default=0, ge=-100, le=100)
     placement: PlacementConstraintsSchema | None = None
+    project_id: int | None = None
 
 
 class PlacementPlanRequestSchema(BaseModel):
     workload_type: str
     params: dict[str, Any] = Field(default_factory=dict)
     placement: PlacementConstraintsSchema | None = None
+    project_id: int | None = None
 
 
 class AttemptSchema(BaseModel):
@@ -86,6 +88,7 @@ class TaskSchema(BaseModel):
 class JobSchema(BaseModel):
     id: str
     user_id: int
+    project_id: int | None = None
     workload_type: str
     params: dict
     placement: dict | None = None
@@ -133,6 +136,7 @@ def _job_payload(job: Job) -> dict:
     return {
         "id": job.id,
         "user_id": job.user_id,
+        "project_id": job.project_id,
         "workload_type": job.workload_type,
         "params": _public_params(job.params),
         "placement": job.placement,
@@ -162,8 +166,14 @@ def _detail(job: Job) -> JobDetailSchema:
     return JobDetailSchema(**_job_payload(job), tasks=[TaskSchema.model_validate(t) for t in job.tasks])
 
 
+def _backing_user(principal: Principal):
+    if principal.user is None:
+        raise HTTPException(status_code=403, detail="Service account has no backing user owner")
+    return principal.user
+
+
 @router.get("/workloads")
-def list_workloads(current_user: User = Depends(get_current_active_user)):
+def list_workloads(principal: Principal = Depends(get_current_principal)):
     """Workload types; ``chains_from`` says which workloads each can follow in a pipeline and
     which of its params it takes from that workload's result."""
     return [
@@ -181,7 +191,7 @@ def list_workloads(current_user: User = Depends(get_current_active_user)):
 @router.post("/jobs/placement-plan")
 def placement_plan(
     data: PlacementPlanRequestSchema,
-    current_user: User = Depends(get_current_active_user),
+    principal: Principal = Depends(require_principal("jobs:submit")),
     db: Session = Depends(get_db),
     storage: Storage = Depends(get_storage),
 ):
@@ -189,11 +199,14 @@ def placement_plan(
     from xgpu.scheduling.planner import plan_job_placement
     from xgpu.workloads.base import WorkloadError
 
+    target_project_id = data.project_id if data.project_id is not None else principal.project_id
+    require_project_access(db, principal, target_project_id, write=True)
+    user = _backing_user(principal)
     try:
         return plan_job_placement(
             db,
             storage,
-            current_user,
+            user,
             workload_type=data.workload_type,
             raw_params=data.params,
             placement=data.placement.model_dump(exclude_none=True) if data.placement else None,
@@ -207,27 +220,32 @@ def create_job(
     data: JobCreateSchema,
     response: Response,
     idempotency_key: str | None = Header(default=None, max_length=128),
-    current_user: User = Depends(get_current_active_user),
+    principal: Principal = Depends(require_principal("jobs:submit")),
     db: Session = Depends(get_db),
     storage: Storage = Depends(get_storage),
 ):
     """Submit a job. With an ``Idempotency-Key`` header a retried request (e.g. after a dropped
     connection) returns the job created by the first one, with status 200 instead of 201."""
+    target_project_id = data.project_id if data.project_id is not None else principal.project_id
+    require_project_access(db, principal, target_project_id, write=True)
+    user = _backing_user(principal)
     placement_dict = data.placement.model_dump(exclude_none=True) if data.placement else None
     job = submit_once(
         db,
         response,
         idempotency_key,
-        lambda key: service.find_submitted(db, current_user, key),
+        lambda key: service.find_submitted(db, user, key),
         lambda: service.submit_job(
             db,
             storage,
-            current_user,
+            user,
             data.workload_type,
             data.params,
             data.priority,
             idempotency_key,
             placement=placement_dict,
+            project_id=target_project_id,
+            actor=principal,
         ),
     )
     return _detail(job)
@@ -237,36 +255,47 @@ def create_job(
 def list_jobs(
     params: PageParams = Depends(),
     status: JobStatus | None = None,
-    current_user: User = Depends(get_current_active_user),
+    project_id: int | None = None,
+    principal: Principal = Depends(require_principal("jobs:read")),
     db: Session = Depends(get_db),
 ):
-    query = visible(db, current_user, JOBS)
+    if project_id is not None:
+        require_project_access(db, principal, project_id, write=False)
+    query = visible(db, principal, JOBS, project_id=project_id)
     if status:
         query = query.filter(Job.status == status)
     return paginate(query, params, Job.created_at.desc(), job_summary)
 
 
 @router.get("/jobs/{job_id}", response_model=JobDetailSchema)
-def get_job(job_id: str, current_user: User = Depends(get_current_active_user), db: Session = Depends(get_db)):
-    return _detail(load_readable(db, current_user, JOBS, job_id))
+def get_job(
+    job_id: str,
+    principal: Principal = Depends(require_principal("jobs:read")),
+    db: Session = Depends(get_db),
+):
+    return _detail(load_readable(db, principal, JOBS, job_id))
 
 
 @router.get("/jobs/{job_id}/placement")
 def get_job_placement(
     job_id: str,
-    current_user: User = Depends(get_current_active_user),
+    principal: Principal = Depends(require_principal("jobs:read")),
     db: Session = Depends(get_db),
 ):
     """Structured explanation of why a job's groups are pending, plus a live dry-run plan (S04)."""
     from xgpu.scheduling.planner import explain_job_placement
 
-    job = load_readable(db, current_user, JOBS, job_id)
+    job = load_readable(db, principal, JOBS, job_id)
     return explain_job_placement(db, job)
 
 
 @router.post("/jobs/{job_id}/cancel", response_model=JobDetailSchema)
-def cancel_job(job_id: str, current_user: User = Depends(get_current_active_user), db: Session = Depends(get_db)):
-    job = load_editable(db, current_user, JOBS, job_id, for_update=True)
+def cancel_job(
+    job_id: str,
+    principal: Principal = Depends(require_principal("jobs:cancel")),
+    db: Session = Depends(get_db),
+):
+    job = load_editable(db, principal, JOBS, job_id, for_update=True)
     service.cancel_job(db, job, datetime.utcnow())
     db.commit()
     return _detail(job)
@@ -276,12 +305,12 @@ def cancel_job(job_id: str, current_user: User = Depends(get_current_active_user
 def attempt_log(
     job_id: str,
     attempt_id: int,
-    current_user: User = Depends(get_current_active_user),
+    principal: Principal = Depends(require_principal("jobs:read")),
     db: Session = Depends(get_db),
     storage: Storage = Depends(get_storage),
 ):
     """Presigned link to the full log of a finished attempt (the job details show only the tail)."""
-    job = load_readable(db, current_user, JOBS, job_id)
+    job = load_readable(db, principal, JOBS, job_id)
     if not any(attempt.id == attempt_id for task in job.tasks for attempt in task.attempt_list):
         raise HTTPException(status_code=404, detail="Attempt not found")
     key = service.attempt_log_key(job, attempt_id)
@@ -290,18 +319,36 @@ def attempt_log(
     return {"url": storage.presign_get(key)}
 
 
+@router.post("/jobs/{job_id}/transfer-refresh")
+def refresh_job_transfer_links(
+    job_id: str,
+    principal: Principal = Depends(require_principal("transfer:refresh")),
+    db: Session = Depends(get_db),
+    storage: Storage = Depends(get_storage),
+):
+    """Re-mint presigned output download links for a readable job under explicit scope & tenant checks (G01/G03)."""
+    job = load_readable(db, principal, JOBS, job_id)
+    prefix = get_workload(job.workload_type).output_prefix(job)
+    keys = storage.list(prefix) if prefix else []
+    return {
+        "job_id": job.id,
+        "project_id": job.project_id,
+        "files": [{"key": key, "url": storage.presign_get(key)} for key in keys],
+    }
+
+
 @router.get("/jobs/{job_id}/outputs", response_model=Page[FileSchema])
 def job_outputs(
     job_id: str,
     params: PageParams = Depends(),
     folder: str = folder_query(),
-    current_user: User = Depends(get_current_active_user),
+    principal: Principal = Depends(require_principal("jobs:read")),
     db: Session = Depends(get_db),
     storage: Storage = Depends(get_storage),
 ):
     """Files the job produced (all of them, or those in ``folder``, e.g. ``labels/``), in name
     order, each with a presigned download link."""
-    job = load_readable(db, current_user, JOBS, job_id)
+    job = load_readable(db, principal, JOBS, job_id)
     prefix = get_workload(job.workload_type).output_prefix(job)
     if prefix is None:
         raise HTTPException(status_code=404, detail="This workload stores no output files")
@@ -310,18 +357,21 @@ def job_outputs(
 
 @router.websocket("/jobs/{job_id}/events")
 async def job_events(websocket: WebSocket, job_id: str, token: str = Query(...)):
-    """Live job events. Browsers cannot set headers on websockets, so the user token is a query param."""
+    """Live job events. Enforces Principal scopes (jobs:read) and strict project tenant isolation (G01/G03)."""
     db = SessionLocal()
     try:
-        user = verify_token(token, db)
-        if not user or not user.is_active or user.is_banned:
+        principal = resolve_principal(token, db)
+        if principal is None:
             await websocket.close(code=4401, reason="Invalid or expired token")
+            return
+        if not principal.has_scope("jobs:read"):
+            await websocket.close(code=4403, reason="Credential lacks jobs:read scope")
             return
         job = db.query(Job).filter(Job.id == job_id).first()
         if not job:
             await websocket.close(code=4404, reason="Job not found")
             return
-        if not can_read(db, user, job, JOBS):
+        if not can_read(db, principal, job, JOBS):
             await websocket.close(code=4403, reason="Not enough permissions")
             return
         # Subscribe before taking the snapshot, so nothing published in between is lost.
