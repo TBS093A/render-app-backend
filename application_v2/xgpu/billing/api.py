@@ -109,3 +109,171 @@ def grant(
     db.commit()
     db.refresh(entry)
     return EntrySchema.model_validate(entry)
+
+
+# --- RateCards & AllocationUsage reconciliation (B01) --------------------------------------------
+
+
+class RateCardCreateSchema(BaseModel):
+    name: str = Field(min_length=1, max_length=128)
+    pool_id: int | None = None
+    provider_user_id: int | None = None
+    gpu_sku: str | None = Field(default=None, max_length=128)
+    user_gpu_hour: Decimal = Field(ge=0)
+    user_cpu_hour: Decimal = Field(default=Decimal("0"), ge=0)
+    provider_gpu_hour: Decimal = Field(ge=0)
+    provider_cpu_hour: Decimal = Field(default=Decimal("0"), ge=0)
+    effective_from: datetime | None = None
+
+
+class RateCardResponseSchema(BaseModel):
+    id: int
+    name: str
+    version: int
+    pool_id: int | None = None
+    provider_user_id: int | None = None
+    gpu_sku: str | None = None
+    user_gpu_hour: Decimal
+    user_cpu_hour: Decimal
+    provider_gpu_hour: Decimal
+    provider_cpu_hour: Decimal
+    is_active: bool
+    effective_from: datetime
+    created_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
+class AllocationUsageResponseSchema(BaseModel):
+    id: int
+    attempt_id: int
+    job_id: str | None = None
+    project_id: int | None = None
+    server_id: int | None = None
+    user_id: int
+    provider_user_id: int | None = None
+    price_snapshot_id: int | None = None
+    period_start: datetime
+    period_end: datetime
+    seconds: float
+    allocated_gpus: int
+    allocated_cpu_cores: float
+    allocated_ram_mb: int
+    user_charge: Decimal
+    provider_cost: Decimal
+    platform_margin: Decimal
+    created_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
+@router.post("/admin/billing/rate-cards", response_model=RateCardResponseSchema, status_code=201)
+def create_rate_card(
+    data: RateCardCreateSchema,
+    current_user: User = Depends(get_current_admin_user),
+    db: Session = Depends(get_db),
+):
+    """Create a new versioned RateCard (auto-increments version for an existing card name, B01)."""
+    from sqlalchemy import func
+
+    from xgpu.audit.service import record_audit
+    from xgpu.billing.models import RateCard
+
+    now = datetime.utcnow()
+    prev_version = db.query(func.max(RateCard.version)).filter(RateCard.name == data.name).scalar() or 0
+    if prev_version > 0:
+        db.query(RateCard).filter(RateCard.name == data.name, RateCard.is_active.is_(True)).update(
+            {"is_active": False}, synchronize_session=False
+        )
+    card = RateCard(
+        name=data.name,
+        version=prev_version + 1,
+        pool_id=data.pool_id,
+        provider_user_id=data.provider_user_id,
+        gpu_sku=data.gpu_sku,
+        user_gpu_hour=data.user_gpu_hour,
+        user_cpu_hour=data.user_cpu_hour,
+        provider_gpu_hour=data.provider_gpu_hour,
+        provider_cpu_hour=data.provider_cpu_hour,
+        is_active=True,
+        effective_from=data.effective_from or now,
+        created_at=now,
+    )
+    db.add(card)
+    db.flush()
+    record_audit(
+        db,
+        actor=current_user,
+        action="rate_card.created",
+        resource_type="rate_card",
+        resource_id=card.id,
+        after={
+            "name": card.name,
+            "version": card.version,
+            "gpu_sku": card.gpu_sku,
+            "pool_id": card.pool_id,
+            "user_gpu_hour": str(card.user_gpu_hour),
+            "provider_gpu_hour": str(card.provider_gpu_hour),
+        },
+    )
+    db.commit()
+    db.refresh(card)
+    return RateCardResponseSchema.model_validate(card)
+
+
+@router.get("/billing/rate-cards", response_model=list[RateCardResponseSchema])
+def list_rate_cards(
+    active_only: bool = True,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db),
+):
+    from xgpu.billing.models import RateCard
+
+    query = db.query(RateCard)
+    if active_only:
+        query = query.filter(RateCard.is_active.is_(True))
+    return [RateCardResponseSchema.model_validate(r) for r in query.order_by(RateCard.name, RateCard.version.desc()).all()]
+
+
+@router.get("/billing/usage")
+def list_allocation_usage(
+    project_id: int | None = None,
+    job_id: str | None = None,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db),
+):
+    """Return allocation-based usage slices and reconciled user-charge vs provider-cost totals (B01)."""
+    from xgpu.auth.principal import Principal
+    from xgpu.billing.models import AllocationUsage
+    from xgpu.tenancy.models import PrincipalKind
+    from xgpu.tenancy.service import can_read_project
+
+    query = db.query(AllocationUsage)
+    if project_id is not None:
+        principal = Principal(
+            kind=PrincipalKind.USER,
+            actor_id=f"user:{current_user.id}",
+            scopes=frozenset({"*"}),
+            user=current_user,
+        )
+        if not can_read_project(db, principal, project_id):
+            raise HTTPException(status_code=403, detail="Not enough permissions for this project")
+        query = query.filter(AllocationUsage.project_id == project_id)
+    elif not current_user.is_admin:
+        query = query.filter(
+            (AllocationUsage.user_id == current_user.id) | (AllocationUsage.provider_user_id == current_user.id)
+        )
+    if job_id is not None:
+        query = query.filter(AllocationUsage.job_id == job_id)
+    rows = query.order_by(AllocationUsage.id.desc()).limit(500).all()
+    total_user = sum((Decimal(r.user_charge) for r in rows), Decimal("0.0000"))
+    total_provider = sum((Decimal(r.provider_cost) for r in rows), Decimal("0.0000"))
+    total_margin = sum((Decimal(r.platform_margin) for r in rows), Decimal("0.0000"))
+    return {
+        "items": [AllocationUsageResponseSchema.model_validate(r).model_dump(mode="json") for r in rows],
+        "summary": {
+            "total_user_charge": str(total_user),
+            "total_provider_cost": str(total_provider),
+            "total_platform_margin": str(total_margin),
+        },
+    }

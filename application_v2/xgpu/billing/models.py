@@ -1,7 +1,18 @@
 import enum
 from datetime import datetime
 
-from sqlalchemy import Column, DateTime, Enum, Float, ForeignKey, Integer, Numeric, String
+from sqlalchemy import (
+    Boolean,
+    Column,
+    DateTime,
+    Enum,
+    Float,
+    ForeignKey,
+    Integer,
+    Numeric,
+    String,
+    UniqueConstraint,
+)
 
 from xgpu.db import Base
 
@@ -32,3 +43,80 @@ class CreditEntry(Base):
     seconds = Column(Float, nullable=True)
     note = Column(String(500), nullable=True)
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow, index=True)
+
+
+class RateCard(Base):
+    """Versioned pricing schedule per GPU SKU, ComputePool and/or provider (B01).
+
+    Separates ``user_*_hour`` (billed to the job owner) from ``provider_*_hour`` (cost/payout
+    to the compute provider) so margin & provider reconciliation stay explicit.
+    """
+
+    __tablename__ = "rate_cards"
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String(128), nullable=False, index=True)
+    version = Column(Integer, nullable=False, default=1)
+    pool_id = Column(Integer, ForeignKey("compute_pools.id", ondelete="SET NULL"), nullable=True, index=True)
+    provider_user_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+    gpu_sku = Column(String(128), nullable=True, index=True)
+    user_gpu_hour = Column(Numeric(14, 4), nullable=False)
+    user_cpu_hour = Column(Numeric(14, 4), nullable=False, default=0)
+    provider_gpu_hour = Column(Numeric(14, 4), nullable=False)
+    provider_cpu_hour = Column(Numeric(14, 4), nullable=False, default=0)
+    is_active = Column(Boolean, nullable=False, default=True, index=True)
+    effective_from = Column(DateTime, nullable=False, default=datetime.utcnow)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+    __table_args__ = (UniqueConstraint("name", "version", name="uq_rate_cards_name_version"),)
+
+
+class PriceSnapshot(Base):
+    """Immutable price version captured for one Attempt at metering start (B01).
+
+    Ensures later RateCard version updates never retroactively alter in-flight attempt charges.
+    """
+
+    __tablename__ = "price_snapshots"
+    id = Column(Integer, primary_key=True)
+    attempt_id = Column(Integer, ForeignKey("attempts.id", ondelete="CASCADE"), nullable=False, unique=True, index=True)
+    rate_card_id = Column(Integer, ForeignKey("rate_cards.id", ondelete="SET NULL"), nullable=True)
+    rate_card_version = Column(Integer, nullable=False, default=0)
+    gpu_sku = Column(String(128), nullable=True)
+    pool_id = Column(Integer, nullable=True)
+    user_gpu_hour = Column(Numeric(14, 4), nullable=False)
+    user_cpu_hour = Column(Numeric(14, 4), nullable=False)
+    provider_gpu_hour = Column(Numeric(14, 4), nullable=False)
+    provider_cpu_hour = Column(Numeric(14, 4), nullable=False)
+    captured_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+
+class AllocationUsage(Base):
+    """Idempotent per-slice billing record based on actually allocated devices (B01).
+
+    Distinguishes ``user_charge``, ``provider_cost`` and ``platform_margin``; unique on
+    ``(attempt_id, period_start, period_end)`` so replayed reconciler passes never double-bill.
+    """
+
+    __tablename__ = "allocation_usage"
+    id = Column(Integer, primary_key=True)
+    attempt_id = Column(Integer, ForeignKey("attempts.id", ondelete="CASCADE"), nullable=False, index=True)
+    job_id = Column(String(36), ForeignKey("jobs.id", ondelete="SET NULL"), nullable=True, index=True)
+    project_id = Column(Integer, ForeignKey("projects.id", ondelete="SET NULL"), nullable=True, index=True)
+    server_id = Column(Integer, ForeignKey("servers.id", ondelete="SET NULL"), nullable=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    provider_user_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+    price_snapshot_id = Column(Integer, ForeignKey("price_snapshots.id", ondelete="SET NULL"), nullable=True)
+    period_start = Column(DateTime, nullable=False)
+    period_end = Column(DateTime, nullable=False)
+    seconds = Column(Float, nullable=False)
+    allocated_gpus = Column(Integer, nullable=False, default=0)
+    allocated_cpu_cores = Column(Float, nullable=False, default=0.0)
+    allocated_ram_mb = Column(Integer, nullable=False, default=0)
+    user_charge = Column(Numeric(14, 4), nullable=False)
+    provider_cost = Column(Numeric(14, 4), nullable=False)
+    platform_margin = Column(Numeric(14, 4), nullable=False)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow, index=True)
+
+    __table_args__ = (
+        UniqueConstraint("attempt_id", "period_start", "period_end", name="uq_allocation_usage_slice"),
+    )
