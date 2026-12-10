@@ -149,8 +149,10 @@ def create_app(
     app.state.bus = bus or build_bus(settings.event_bus_backend, settings.redis_url)
     app.state.storage = storage or build_storage(settings)
     from xgpu.secrets.store import build_secret_store
+    from xgpu.telemetry.ports import InMemoryTelemetryStore
 
     app.state.secret_store = build_secret_store()
+    app.state.telemetry_store = InMemoryTelemetryStore()
     app.state.loop_tracker = loop_tracker
     app.state.health = health or HealthService(
         checks=[
@@ -202,6 +204,7 @@ def create_app(
     from xgpu.plugins.api import router as plugins_router
     from xgpu.secrets.api import router as secrets_router
     from xgpu.sweeps.api import router as sweeps_router
+    from xgpu.telemetry.api import router as telemetry_router
     from xgpu.tenancy.api import router as tenancy_router
     from xgpu.endpoints.api import agent_router as endpoints_agent_router
     from xgpu.endpoints.api import router as endpoints_router
@@ -225,6 +228,7 @@ def create_app(
         endpoints_agent_router,
         plugins_router,
         mcp_router,
+        telemetry_router,
         observability_router,
     ):
         app.include_router(router)
