@@ -1,13 +1,15 @@
-"""The credit ledger: balances, grants and usage metering.
+"""The credit ledger & allocation-based usage metering (B01).
 
-Metering (a reconciler step) turns the time attempts spent on other users' nodes into ledger
-lines: the job's owner pays (USAGE), the node's owner earns their share (EARNING). Each attempt
-remembers how far it was billed (``attempts.metered_until``), so a pass bills only new time and a
-restart never bills twice. Time on one's own node is free and only moves the mark.
+Metering (a reconciler step) turns the time attempts spent on other users' nodes into:
+1. An immutable ``PriceSnapshot`` captured once per attempt from the highest-specificity active
+   ``RateCard`` (or the global default price list).
+2. An idempotent ``AllocationUsage`` slice billed strictly for the **allocated GPUs** of the
+   attempt (``len(attempt.allocated_gpu_uuids)``), separating ``user_charge``, ``provider_cost``,
+   and ``platform_margin``.
+3. Corresponding ledger lines in ``credit_entries``: the job's owner pays ``USAGE`` (-user_charge),
+   the node's owner earns ``EARNING`` (+provider_cost).
 
-With ``XGPU_BILLING`` on, a user whose balance is not positive gets no new work placed on other
-users' nodes (``own_nodes_only``); their own nodes keep working for them. Running attempts are
-not stopped.
+Time on one's own node is free and only advances ``attempts.metered_until``.
 """
 
 from __future__ import annotations
@@ -19,8 +21,14 @@ from decimal import Decimal
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
-from xgpu.billing.models import CreditEntry, EntryKind
-from xgpu.billing.pricing import Rates, charge, earning
+from xgpu.billing.models import AllocationUsage, CreditEntry, EntryKind, PriceSnapshot, RateCard
+from xgpu.billing.pricing import (
+    RateCardCandidate,
+    Rates,
+    ResolvedRate,
+    compute_slice_amounts,
+    resolve_rate,
+)
 from xgpu.compute.models import Server
 from xgpu.config import Settings, get_settings
 from xgpu.jobs.models import Attempt, Job, Task
@@ -104,31 +112,165 @@ def _gpu_task(job: Job, cache: dict[str, bool]) -> bool:
     return cache[job.id]
 
 
+def _active_rate_cards(db: Session, now: datetime) -> list[RateCardCandidate]:
+    rows = (
+        db.query(RateCard)
+        .filter(RateCard.is_active.is_(True), RateCard.effective_from <= now)
+        .all()
+    )
+    return [
+        RateCardCandidate(
+            id=r.id,
+            version=r.version,
+            pool_id=r.pool_id,
+            provider_user_id=r.provider_user_id,
+            gpu_sku=r.gpu_sku,
+            user_gpu_hour=Decimal(r.user_gpu_hour),
+            user_cpu_hour=Decimal(r.user_cpu_hour),
+            provider_gpu_hour=Decimal(r.provider_gpu_hour),
+            provider_cpu_hour=Decimal(r.provider_cpu_hour),
+        )
+        for r in rows
+    ]
+
+
+def _allocated_gpu_names(attempt: Attempt, server: Server) -> list[str]:
+    """Names of the specific GPUs allocated to ``attempt`` (falls back to server GPU list)."""
+    allocated = set(attempt.allocated_gpu_uuids or [])
+    devices = server.gpu_devices()
+    if allocated:
+        matched = [g.name for g in devices if g.uuid in allocated]
+        if matched:
+            return matched
+    return [g.name for g in devices]
+
+
+def _allocated_gpu_count(attempt: Attempt, *, gpu_task: bool, server: Server) -> int:
+    """Count of GPUs actually reserved by ``attempt`` (B01: never bills idle host GPUs!)."""
+    if not gpu_task:
+        return 0
+    if attempt.allocated_gpu_uuids:
+        return len(attempt.allocated_gpu_uuids)
+    # Legacy attempts created before R02 without allocated_gpu_uuids: bill 1 GPU (not whole host)
+    return 1
+
+
+def _get_or_capture_snapshot(
+    db: Session,
+    attempt: Attempt,
+    server: Server,
+    cards: list[RateCardCandidate],
+    fallback: Rates,
+    now: datetime,
+) -> tuple[PriceSnapshot, ResolvedRate]:
+    existing = db.query(PriceSnapshot).filter(PriceSnapshot.attempt_id == attempt.id).first()
+    if existing is not None:
+        return existing, ResolvedRate(
+            rate_card_id=existing.rate_card_id,
+            rate_card_version=existing.rate_card_version,
+            gpu_sku=existing.gpu_sku,
+            pool_id=existing.pool_id,
+            user_gpu_hour=Decimal(existing.user_gpu_hour),
+            user_cpu_hour=Decimal(existing.user_cpu_hour),
+            provider_gpu_hour=Decimal(existing.provider_gpu_hour),
+            provider_cpu_hour=Decimal(existing.provider_cpu_hour),
+        )
+    resolved = resolve_rate(
+        cards,
+        pool_id=server.pool_id,
+        provider_user_id=server.user_id,
+        gpu_names=_allocated_gpu_names(attempt, server),
+        fallback=fallback,
+    )
+    snap = PriceSnapshot(
+        attempt_id=attempt.id,
+        rate_card_id=resolved.rate_card_id,
+        rate_card_version=resolved.rate_card_version,
+        gpu_sku=resolved.gpu_sku,
+        pool_id=resolved.pool_id,
+        user_gpu_hour=resolved.user_gpu_hour,
+        user_cpu_hour=resolved.user_cpu_hour,
+        provider_gpu_hour=resolved.provider_gpu_hour,
+        provider_cpu_hour=resolved.provider_cpu_hour,
+        captured_at=now,
+    )
+    db.add(snap)
+    db.flush()
+    return snap, resolved
+
+
 def meter_usage(db: Session, now: datetime) -> int:
-    """Reconciler step: bills the new time of every started attempt; returns the lines written."""
+    """Reconciler step: bills the new allocated time of every started attempt; returns ledger lines written."""
     settings = get_settings()
-    price_list = rates(settings)
+    fallback_rates = rates(settings)
     interval = timedelta(seconds=settings.metering_interval_seconds)
+    attempts = _unmetered(db)
+    if not attempts:
+        return 0
+    cards = _active_rate_cards(db, now)
     gpu_tasks: dict[str, bool] = {}
     written = 0
-    for attempt in _unmetered(db):
+    for attempt in attempts:
         start = attempt.metered_until or attempt.started_at
         end = attempt.finished_at or now
         if end <= start or (attempt.finished_at is None and end - start < interval):
             continue  # nothing new, or a running attempt's slice is not long enough yet
+        # Extra idempotency check against allocation_usage slice key
+        already = (
+            db.query(AllocationUsage.id)
+            .filter(
+                AllocationUsage.attempt_id == attempt.id,
+                AllocationUsage.period_start == start,
+                AllocationUsage.period_end == end,
+            )
+            .first()
+        )
         attempt.metered_until = end
+        if already is not None:
+            continue
         task: Task = attempt.task
         job: Job = task.job
         server: Server | None = attempt.server
         if server is None or server.user_id == job.user_id:
             continue  # one's own node (or a node deleted since): free
         seconds = (end - start).total_seconds()
-        hourly = price_list.hourly(gpu_task=_gpu_task(job, gpu_tasks), node_gpus=len(server.gpu or []))
-        price = charge(hourly, seconds)
-        if price <= 0:
+        is_gpu = _gpu_task(job, gpu_tasks)
+        alloc_gpus = _allocated_gpu_count(attempt, gpu_task=is_gpu, server=server)
+        snap, resolved_rate = _get_or_capture_snapshot(db, attempt, server, cards, fallback_rates, now)
+        user_charge, provider_cost, platform_margin = compute_slice_amounts(
+            resolved_rate,
+            gpu_task=is_gpu,
+            allocated_gpus=alloc_gpus,
+            seconds=seconds,
+        )
+        if user_charge <= 0 and provider_cost <= 0:
             continue
+        db.add(
+            AllocationUsage(
+                attempt_id=attempt.id,
+                job_id=job.id,
+                project_id=job.project_id,
+                server_id=server.id,
+                user_id=job.user_id,
+                provider_user_id=server.user_id,
+                price_snapshot_id=snap.id,
+                period_start=start,
+                period_end=end,
+                seconds=seconds,
+                allocated_gpus=alloc_gpus,
+                allocated_cpu_cores=float(attempt.allocated_cpu_cores or 0.0),
+                allocated_ram_mb=int(attempt.allocated_ram_mb or 0),
+                user_charge=user_charge,
+                provider_cost=provider_cost,
+                platform_margin=platform_margin,
+                created_at=now,
+            )
+        )
         details = {"job_id": job.id, "attempt_id": attempt.id, "server_id": server.id, "seconds": seconds}
-        add_entry(db, job.user_id, EntryKind.USAGE, -price, now, **details)
-        add_entry(db, server.user_id, EntryKind.EARNING, earning(price, price_list), now, **details)
-        written += 2
+        if user_charge > 0:
+            add_entry(db, job.user_id, EntryKind.USAGE, -user_charge, now, **details)
+            written += 1
+        if provider_cost > 0:
+            add_entry(db, server.user_id, EntryKind.EARNING, provider_cost, now, **details)
+            written += 1
     return written
