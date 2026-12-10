@@ -172,6 +172,7 @@ def create_app(
     from xgpu.billing.api import router as billing_router
     from xgpu.catalog.api import router as catalog_router
     from xgpu.compute.api import router as compute_router
+    from xgpu.compute.pools_api import router as pools_router
     from xgpu.groups.api import router as groups_router
     from xgpu.identity.api import router as identity_router
     from xgpu.jobs.api import router as jobs_router
@@ -185,6 +186,7 @@ def create_app(
         identity_router,
         catalog_router,
         compute_router,
+        pools_router,
         groups_router,
         jobs_router,
         pipelines_router,

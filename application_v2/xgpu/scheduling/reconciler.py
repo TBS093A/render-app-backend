@@ -6,6 +6,7 @@ Each pass compares the desired state (pending task groups, leases) with the obse
 1. attempts whose lease expired are LOST -> task retried or failed,
 2. servers without a recent heartbeat go OFFLINE,
 3. pending task groups are placed on servers (filter -> score, all-or-nothing gangs),
+   persisting structured PendingReason diagnostics when a group cannot start (S04),
 4. job statuses are re-derived; finished checks of other nodes' results get their verdict,
 5. pipelines whose current job finished move on (next step submitted) or end.
 
@@ -17,18 +18,19 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field, replace
-from functools import partial
 from datetime import datetime, timedelta
 
 from sqlalchemy import func, text
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from xgpu.authz.policy import usable_server_ids_via_groups
 from xgpu.billing import service as billing
-from xgpu.compute.models import Server, ServerStatus
+from xgpu.compute.models import ComputePool, Server, ServerStatus
+from xgpu.compute.pools import allowed_pool_ids_for_users
 from xgpu.config import get_settings
 from xgpu.endpoints.service import scale_endpoints
 from xgpu.events.outbox import emit, job_topic, server_topic
+from xgpu.identity.models import User
 from xgpu.jobs import service
 from xgpu.jobs.domain import (
     ATTEMPT_ACTIVE,
@@ -41,9 +43,10 @@ from xgpu.jobs.domain import (
 from xgpu.jobs.models import Attempt, DeviceLease, Job, Task, TaskGroup
 from xgpu.pipelines.service import advance_pipelines
 from xgpu.quotas import GuestQuota
-from xgpu.scheduling.placement import Candidate, Constraints, place_group
+from xgpu.scheduling.placement import Candidate, Constraints, evaluate_placement
 from xgpu.scheduling.preemption import Evictions
 from xgpu.scheduling.resources import ResourceCapacity
+from xgpu.scheduling.selectors import PlacementConstraints, PlacementDecision
 from xgpu.storage.base import Storage
 from xgpu.sweeps.service import advance_sweeps
 from xgpu.verification.limits import group_limits
@@ -107,16 +110,20 @@ def mark_offline(db: Session, now: datetime, timeout_seconds: int) -> int:
     return len(stale)
 
 
-def _candidates(db: Session, now: datetime, timeout_seconds: int) -> dict[int, tuple[Server, Candidate]]:
+def load_candidates(
+    db: Session, now: datetime, timeout_seconds: int
+) -> tuple[dict[int, tuple[Server, Candidate]], dict[int, ComputePool]]:
+    """Build Candidate snapshots for every live ONLINE server, including ComputePool metadata (S03)."""
     cutoff = now - timedelta(seconds=timeout_seconds)
     servers = (
         db.query(Server)
+        .options(joinedload(Server.pool))
         .filter(Server.status == ServerStatus.ONLINE, Server.last_heartbeat_at >= cutoff)
         .order_by(Server.id)
         .all()
     )
     if not servers:
-        return {}
+        return {}, {}
     server_ids = [s.id for s in servers]
     usage_rows = (
         db.query(
@@ -141,7 +148,8 @@ def _candidates(db: Session, now: datetime, timeout_seconds: int) -> dict[int, t
     ):
         leased_uuids[sid].add(dev_uuid)
 
-    result = {}
+    pools_by_id: dict[int, ComputePool] = {}
+    result: dict[int, tuple[Server, Candidate]] = {}
     for server in servers:
         active, used_cpu, used_ram = active_usage.get(server.id, (0, 0.0, 0))
         devices = server.gpu_devices()
@@ -157,6 +165,9 @@ def _candidates(db: Session, now: datetime, timeout_seconds: int) -> dict[int, t
             gpus=devices,
             free_gpus=free_devices,
         )
+        pool = server.pool
+        if pool is not None:
+            pools_by_id[pool.id] = pool
         result[server.id] = (
             server,
             Candidate(
@@ -171,14 +182,68 @@ def _candidates(db: Session, now: datetime, timeout_seconds: int) -> dict[int, t
                 reputation=server.reputation,
                 address=server.address,
                 capacity=capacity,
+                pool_name=pool.name if pool is not None else None,
+                pool_workload_kind=pool.workload_kind.value if pool is not None else "general",
+                pool_access_allowed=True,
+                region=server.effective_region,
+                labels=server.effective_labels,
+                taints=server.effective_taints,
             ),
         )
-    return result
+    return result, pools_by_id
 
 
-def _limits(group: TaskGroup, min_reputation: float, other_nodes: bool) -> Constraints:
+def _candidates(db: Session, now: datetime, timeout_seconds: int) -> dict[int, tuple[Server, Candidate]]:
+    servers, _pools = load_candidates(db, now, timeout_seconds)
+    return servers
+
+
+def _build_constraints(
+    group: TaskGroup,
+    *,
+    min_reputation: float,
+    has_credits: bool,
+    has_quota: bool,
+    placement: PlacementConstraints,
+) -> Constraints:
     limits = group_limits(group, min_reputation)
-    return limits if other_nodes else replace(limits, own_nodes_only=True)
+    own_only = not (has_credits and has_quota)
+    return replace(
+        limits,
+        own_nodes_only=own_only,
+        placement=placement,
+        credits_blocked=not has_credits,
+        quota_blocked=not has_quota,
+    )
+
+
+def _record_pending_decision(db: Session, group: TaskGroup, decision: PlacementDecision, now: datetime) -> None:
+    """Persist structured pending diagnostics on ``group`` and emit an outbox event on reason changes (S04)."""
+    new_reason = decision.pending_reason.value if decision.pending_reason else None
+    previous_reason = group.pending_reason
+    group.pending_reason = new_reason
+    group.pending_detail = decision.detail
+    group.pending_histogram = dict(decision.unmet_requirements)
+    group.last_schedule_attempt_at = now
+    if new_reason != previous_reason:
+        emit(
+            db,
+            job_topic(group.job_id),
+            "group.pending_reason_changed",
+            job_id=group.job_id,
+            group_id=group.id,
+            previous_reason=previous_reason,
+            pending_reason=new_reason,
+            detail=decision.detail,
+            unmet_requirements=dict(decision.unmet_requirements),
+        )
+
+
+def _clear_pending_decision(group: TaskGroup, now: datetime) -> None:
+    group.pending_reason = None
+    group.pending_detail = None
+    group.pending_histogram = None
+    group.last_schedule_attempt_at = now
 
 
 def assign_pending(
@@ -191,9 +256,7 @@ def assign_pending(
     preemption: bool = False,
 ) -> tuple[int, int]:
     """Place pending groups; returns (tasks assigned, guest attempts preempted for them)."""
-    servers = _candidates(db, now, timeout_seconds)
-    if not servers:
-        return 0, 0
+    servers, pools_by_id = load_candidates(db, now, timeout_seconds)
     groups = (
         db.query(TaskGroup)
         .join(Job, Job.id == TaskGroup.job_id)
@@ -207,46 +270,72 @@ def assign_pending(
         .limit(500)
         .all()
     )
+    if not groups:
+        return 0, 0
     owners = {group.job.user_id for group in groups}
+    users_by_id = {u.id: u for u in db.query(User).filter(User.id.in_(owners)).all()}
+    allowed_pools_by_user = allowed_pool_ids_for_users(db, pools_by_id, users_by_id)
     credit = billing.balances(db, owners) if get_settings().billing else {}
     guests = GuestQuota(db, owners)
-    evictions = Evictions(db, list(servers) if preemption and groups else [])
+    evictions = Evictions(db, list(servers) if preemption and servers else [])
     group_access_cache: dict[int, set[int]] = {}
     assigned = preempted = 0
     for group in groups:
-        if not evictions and not any(candidate.free_slots > 0 for _, candidate in servers.values()):
-            break
         job = group.job
         try:
             workload = get_workload(job.workload_type)
             requirements = workload.requirements(workload.parse(job.params))
+            placement = PlacementConstraints.from_dict(job.placement)
         except (WorkloadError, ValueError) as exc:
-            logger.error("Job %s has invalid workload/params: %s", job.id, exc)
+            logger.error("Job %s has invalid workload/params/placement: %s", job.id, exc)
             continue
         if job.user_id not in group_access_cache:
             group_access_cache[job.user_id] = usable_server_ids_via_groups(db, job.user_id)
         group_ids = group_access_cache[job.user_id]
-        candidates = []
-        for _server, candidate in servers.values():
+        allowed_pools = allowed_pools_by_user.get(job.user_id, set())
+        candidates: list[Candidate] = []
+        for server, candidate in servers.values():
             candidate.in_user_groups = candidate.server_id in group_ids
+            candidate.pool_access_allowed = server.pool_id is None or server.pool_id in allowed_pools
             candidates.append(candidate)
-        limits = _limits(
+
+        has_credits = billing.may_use_other_nodes(credit, job.user_id)
+        has_quota = guests.allows(job.user_id, group.size)
+        limits = _build_constraints(
             group,
-            min_reputation,
-            billing.may_use_other_nodes(credit, job.user_id) and guests.allows(job.user_id, group.size),
+            min_reputation=min_reputation,
+            has_credits=has_credits,
+            has_quota=has_quota,
+            placement=placement,
         )
-        place = partial(place_group, size=group.size, user_id=job.user_id, workload=workload.name, req=requirements, limits=limits)
-        chosen = place(candidates)
+        effective_req = placement.effective_requirements(requirements)
+
+        chosen, decision = evaluate_placement(
+            candidates,
+            size=group.size,
+            user_id=job.user_id,
+            workload=workload.name,
+            req=requirements,
+            limits=limits,
+        )
         if not chosen and evictions:
             # Room only by stopping guests: place as if they had stopped, then stop just enough.
             urgency = {"user_id": job.user_id, "priority": job.priority or 0}
-            chosen = place(evictions.with_room(candidates, **urgency))
-            if chosen:
-                chosen = [servers[c.server_id][1] for c in chosen]
+            evict_chosen, _evict_decision = evaluate_placement(
+                evictions.with_room(candidates, **urgency),
+                size=group.size,
+                user_id=job.user_id,
+                workload=workload.name,
+                req=requirements,
+                limits=limits,
+            )
+            if evict_chosen:
+                chosen = [servers[c.server_id][1] for c in evict_chosen]
                 preempted += evictions.make_room(
-                    chosen, now=now, reason=f"preempted by job {job.id}", req=requirements, **urgency
+                    chosen, now=now, reason=f"preempted by job {job.id}", req=effective_req, **urgency
                 )
         if not chosen:
+            _record_pending_decision(db, group, decision, now)
             continue  # all-or-nothing: wait until enough nodes are free
 
         tasks = sorted((t for t in group.tasks if t.status == TaskStatus.PENDING), key=lambda t: t.rank)
@@ -255,7 +344,7 @@ def assign_pending(
             chosen = chosen[: len(tasks)]
         for task, candidate in zip(tasks, chosen):
             assert candidate.capacity is not None
-            selected_gpus = candidate.capacity.select_gpus(requirements)
+            selected_gpus = candidate.capacity.select_gpus(effective_req)
             if selected_gpus is None:
                 # Defensive guard: should never happen because placement checked fits().
                 continue
@@ -266,8 +355,8 @@ def assign_pending(
                 status=AttemptStatus.ASSIGNED,
                 assigned_at=now,
                 lease_expires_at=now + timedelta(seconds=lease_seconds),
-                allocated_cpu_cores=float(requirements.cpu_cores),
-                allocated_ram_mb=int(requirements.ram_mb),
+                allocated_cpu_cores=float(effective_req.cpu_cores),
+                allocated_ram_mb=int(effective_req.ram_mb),
                 allocated_gpu_uuids=gpu_uuids,
             )
             db.add(attempt)
@@ -290,8 +379,8 @@ def assign_pending(
             candidate.free_slots -= 1
             candidate.active += 1
             candidate.capacity = candidate.capacity.reserve(
-                cpu_cores=requirements.cpu_cores,
-                ram_mb=requirements.ram_mb,
+                cpu_cores=effective_req.cpu_cores,
+                ram_mb=effective_req.ram_mb,
                 gpu_uuids=gpu_uuids,
             )
             candidate.gpu_memory_mb = candidate.capacity.max_free_gpu_memory_mb
@@ -305,6 +394,7 @@ def assign_pending(
                 gpu_uuids=gpu_uuids,
             )
         guests.take(job.user_id, sum(1 for candidate in chosen if candidate.owner_id != job.user_id))
+        _clear_pending_decision(group, now)
         transition(group, TaskStatus.ASSIGNED)
         group.site = chosen[0].site
         service.aggregate_job(db, storage, job, now)
@@ -369,4 +459,4 @@ def run_once(storage: Storage, now: datetime | None = None) -> ReconcileReport:
         return reconcile(db, storage, now)
 
 
-__all__ = ["ReconcileReport", "reconcile", "run_once"]
+__all__ = ["ReconcileReport", "load_candidates", "reconcile", "run_once"]

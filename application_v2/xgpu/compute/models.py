@@ -1,10 +1,13 @@
 import enum
+from datetime import datetime
 
-from sqlalchemy import JSON, Boolean, Column, DateTime, Enum, ForeignKey, Integer, String
+from sqlalchemy import JSON, Boolean, Column, DateTime, Enum, ForeignKey, Integer, String, UniqueConstraint
 from sqlalchemy.orm import relationship
 
 from xgpu.auth.tokens import hash_token, new_secret
 from xgpu.db import Base
+from xgpu.identity.models import UserRole
+from xgpu.scheduling.selectors import PoolAccessPolicy, PoolWorkloadKind, Taint, parse_taints
 
 
 class ServerType(str, enum.Enum):
@@ -24,6 +27,59 @@ class WorkerType(str, enum.Enum):
 
 def reputation(passed: int, failed: int) -> float:
     return (passed + 1) / (passed + failed + 2)
+
+
+class ComputePool(Base):
+    """Logical pool of compute nodes with its own labels, taints, region and access policy (S03).
+
+    Independent of legacy ACLGroup: jobs target pools declaratively via ``PlacementConstraints``
+    and never cross into another pool without an explicit ``fallback_pools`` declaration.
+    """
+
+    __tablename__ = "compute_pools"
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String(128), unique=True, index=True, nullable=False)
+    description = Column(String(500), nullable=True)
+    owner_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+    workload_kind = Column(
+        Enum(PoolWorkloadKind, name="pool_workload_kind"),
+        nullable=False,
+        default=PoolWorkloadKind.GENERAL,
+        server_default=PoolWorkloadKind.GENERAL.name,
+    )
+    region = Column(String(64), nullable=False, default="default", server_default="default")
+    labels = Column(JSON, nullable=True)  # dict[str, str] inherited by nodes in this pool
+    taints = Column(JSON, nullable=True)  # list[{"key", "value", "effect"}]
+    access_policy = Column(
+        Enum(PoolAccessPolicy, name="pool_access_policy"),
+        nullable=False,
+        default=PoolAccessPolicy.OPEN,
+        server_default=PoolAccessPolicy.OPEN.name,
+    )
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    updated_at = Column(DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    servers = relationship("Server", back_populates="pool")
+    access_rules = relationship("ComputePoolAccess", back_populates="pool", cascade="all, delete-orphan")
+
+
+class ComputePoolAccess(Base):
+    """Access grant on a RESTRICTED ComputePool (by specific user_id or UserRole, S03)."""
+
+    __tablename__ = "compute_pool_access"
+    id = Column(Integer, primary_key=True)
+    pool_id = Column(Integer, ForeignKey("compute_pools.id", ondelete="CASCADE"), nullable=False, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True)
+    role = Column(Enum(UserRole), nullable=True)
+    allow_submit = Column(Boolean, nullable=False, default=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+    pool = relationship("ComputePool", back_populates="access_rules")
+
+    __table_args__ = (
+        UniqueConstraint("pool_id", "user_id", name="uq_pool_access_pool_user"),
+        UniqueConstraint("pool_id", "role", name="uq_pool_access_pool_role"),
+    )
 
 
 class Server(Base):
@@ -48,9 +104,12 @@ class Server(Base):
     is_shared = Column(Boolean, default=False)
     tasks_limit = Column(Integer, default=1)
 
-    # Scheduling metadata (reported by the agent through PUT /agent/v1/self)
+    # Scheduling metadata (reported by the agent through PUT /agent/v1/self or configured on pool)
     site = Column(String, nullable=False, default="default", server_default="default")
+    region = Column(String(64), nullable=True)
+    pool_id = Column(Integer, ForeignKey("compute_pools.id", ondelete="SET NULL"), nullable=True, index=True)
     labels = Column(JSON, nullable=True)
+    taints = Column(JSON, nullable=True)  # node-level taints combined with pool taints (S03)
     capabilities = Column(JSON, nullable=True)  # workload type names this node can run
     # Where the other nodes of its site reach it (e.g. its WireGuard overlay IP): gangs need one
     address = Column(String(255), nullable=True)
@@ -62,6 +121,34 @@ class Server(Base):
     checks_failed = Column(Integer, nullable=False, default=0, server_default="0")
 
     user = relationship("User", back_populates="servers")
+    pool = relationship("ComputePool", back_populates="servers")
+
+    @property
+    def pool_name(self) -> str | None:
+        return self.pool.name if self.pool is not None else None
+
+    @property
+    def effective_region(self) -> str:
+        if self.region:
+            return self.region
+        if self.pool is not None and self.pool.region:
+            return self.pool.region
+        return "default"
+
+    @property
+    def effective_labels(self) -> dict[str, str]:
+        merged: dict[str, str] = {}
+        if self.pool is not None and isinstance(self.pool.labels, dict):
+            merged.update({str(k): str(v) for k, v in self.pool.labels.items()})
+        if isinstance(self.labels, dict):
+            merged.update({str(k): str(v) for k, v in self.labels.items()})
+        return merged
+
+    @property
+    def effective_taints(self) -> tuple[Taint, ...]:
+        pool_taints = parse_taints(self.pool.taints) if self.pool is not None else ()
+        node_taints = parse_taints(self.taints)
+        return pool_taints + node_taints
 
     @property
     def checks(self) -> int:

@@ -1,8 +1,76 @@
 from datetime import datetime
+from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from xgpu.compute.models import ServerStatus, ServerType, WorkerType
+from xgpu.identity.models import UserRole
+from xgpu.scheduling.selectors import PoolAccessPolicy, PoolWorkloadKind, TaintEffect
+
+
+class TaintSchema(BaseModel):
+    key: str = Field(min_length=1, max_length=128)
+    value: str | None = Field(default=None, max_length=255)
+    effect: TaintEffect = TaintEffect.NO_SCHEDULE
+
+
+class TolerationSchema(BaseModel):
+    key: str = Field(default="", max_length=128)
+    operator: Literal["Equal", "Exists"] = "Equal"
+    value: str | None = Field(default=None, max_length=255)
+    effect: TaintEffect | None = None
+
+
+class ComputePoolCreateSchema(BaseModel):
+    name: str = Field(min_length=1, max_length=128, pattern=r"^[a-z0-9][a-z0-9._-]*$")
+    description: str | None = Field(default=None, max_length=500)
+    workload_kind: PoolWorkloadKind = PoolWorkloadKind.GENERAL
+    region: str = Field(default="default", min_length=1, max_length=64)
+    labels: dict[str, str] = Field(default_factory=dict)
+    taints: list[TaintSchema] = Field(default_factory=list)
+    access_policy: PoolAccessPolicy = PoolAccessPolicy.OPEN
+
+
+class ComputePoolUpdateSchema(BaseModel):
+    description: str | None = Field(default=None, max_length=500)
+    workload_kind: PoolWorkloadKind | None = None
+    region: str | None = Field(default=None, min_length=1, max_length=64)
+    labels: dict[str, str] | None = None
+    taints: list[TaintSchema] | None = None
+    access_policy: PoolAccessPolicy | None = None
+
+
+class ComputePoolAccessCreateSchema(BaseModel):
+    user_id: int | None = None
+    role: UserRole | None = None
+    allow_submit: bool = True
+
+
+class ComputePoolAccessSchema(BaseModel):
+    id: int
+    pool_id: int
+    user_id: int | None = None
+    role: UserRole | None = None
+    allow_submit: bool
+    created_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
+class ComputePoolResponseSchema(BaseModel):
+    id: int
+    name: str
+    description: str | None = None
+    owner_id: int | None = None
+    workload_kind: PoolWorkloadKind
+    region: str
+    labels: dict[str, str] | None = None
+    taints: list[dict] | None = None
+    access_policy: PoolAccessPolicy
+    created_at: datetime
+    updated_at: datetime
+
+    model_config = {"from_attributes": True}
 
 
 class ServerCreateSchema(BaseModel):
@@ -12,6 +80,10 @@ class ServerCreateSchema(BaseModel):
     description: str
     is_shared: bool = False
     tasks_limit: int = 1
+    pool_id: int | None = None
+    region: str | None = Field(default=None, max_length=64)
+    labels: dict[str, str] | None = None
+    taints: list[TaintSchema] | None = None
 
 
 class ServerUpdateSchema(BaseModel):
@@ -20,6 +92,10 @@ class ServerUpdateSchema(BaseModel):
     description: str | None = None
     is_shared: bool | None = None
     tasks_limit: int | None = None
+    pool_id: int | None = None
+    region: str | None = Field(default=None, max_length=64)
+    labels: dict[str, str] | None = None
+    taints: list[TaintSchema] | None = None
 
 
 class ServerResponseSchema(BaseModel):
@@ -36,7 +112,11 @@ class ServerResponseSchema(BaseModel):
     is_shared: bool
     tasks_limit: int
     site: str
+    region: str | None = None
+    pool_id: int | None = None
+    pool_name: str | None = None
     labels: dict | None = None
+    taints: list[dict] | None = None
     capabilities: list[str] | None = None
     last_heartbeat_at: datetime | None = None
     # result verification record: checks of this node's output on other nodes

@@ -10,7 +10,8 @@ from sqlalchemy.orm import Session
 from xgpu.auth.deps import get_current_active_user
 from xgpu.authz.guards import load_editable, load_readable, load_removable
 from xgpu.authz.policy import SERVERS, visible
-from xgpu.compute.models import Server, ServerStatus, ServerType
+from xgpu.compute.models import ComputePool, Server, ServerStatus, ServerType
+from xgpu.compute.pools import can_manage_pool
 from xgpu.compute.schemas import (
     ServerCreateSchema,
     ServerResponseSchema,
@@ -28,6 +29,16 @@ def _with_token(server: Server, token: str) -> ServerWithTokenSchema:
     return ServerWithTokenSchema(**ServerResponseSchema.model_validate(server).model_dump(), token=token)
 
 
+def _validate_pool_assignment(db: Session, user: User, pool_id: int | None) -> None:
+    if pool_id is None:
+        return
+    pool = db.get(ComputePool, pool_id)
+    if pool is None:
+        raise HTTPException(status_code=404, detail="Compute pool not found")
+    if not can_manage_pool(user, pool):
+        raise HTTPException(status_code=403, detail="Not enough permissions to assign servers to this pool")
+
+
 @router.post("/servers", response_model=ServerWithTokenSchema)
 def create_server(
     data: ServerCreateSchema,
@@ -36,7 +47,9 @@ def create_server(
 ):
     if data.type == ServerType.AI and not data.worker_type:
         raise HTTPException(status_code=400, detail="Worker type must be specified for AI servers")
-    server = Server(user_id=current_user.id, status=ServerStatus.OFFLINE, ram="0", site="default", **data.model_dump())
+    _validate_pool_assignment(db, current_user, data.pool_id)
+    payload = data.model_dump(mode="json")
+    server = Server(user_id=current_user.id, status=ServerStatus.OFFLINE, ram="0", site="default", **payload)
     token = server.issue_token()
     db.add(server)
     db.commit()
@@ -64,13 +77,16 @@ def update_server(
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
-    changes = data.model_dump(exclude_unset=True)
+    changes = data.model_dump(exclude_unset=True, mode="json")
     if not changes:
         raise HTTPException(status_code=400, detail="No fields to update")
     server = load_editable(db, current_user, SERVERS, server_id)
+    if "pool_id" in changes:
+        _validate_pool_assignment(db, current_user, changes["pool_id"])
     for field, value in changes.items():
         setattr(server, field, value)
     db.commit()
+    db.refresh(server)
     return ServerResponseSchema.model_validate(server)
 
 
