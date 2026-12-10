@@ -57,6 +57,7 @@ KNOWN_SCOPES: frozenset[str] = frozenset(
         "models:read",
         "models:write",
         "servers:read",
+        "servers:write",
         "servers:manage",
         "pools:read",
         "pools:manage",
@@ -66,22 +67,25 @@ KNOWN_SCOPES: frozenset[str] = frozenset(
         "secrets:read",
         "secrets:manage",
         "audit:read",
+        "plugins:read",
         "plugins:invoke",
+        "plugins:admin",
         "transfer:refresh",
         "admin:users",
     }
 )
 
 
-def validate_scopes(scopes: list[str]) -> list[str]:
-    """Validate and normalize a non-empty list of capability scopes."""
+def validate_scopes(scopes: list[str], *, extra_scopes: frozenset[str] = frozenset()) -> list[str]:
+    """Validate and normalize a non-empty list of capability scopes (core + installed plugin scopes)."""
+    allowed = KNOWN_SCOPES | extra_scopes
     cleaned: list[str] = []
     seen: set[str] = set()
     for raw in scopes or []:
         scope = str(raw).strip()
         if not scope:
             continue
-        if scope not in KNOWN_SCOPES:
+        if scope not in allowed:
             raise ValueError(f"Unknown scope: {scope!r}")
         if scope not in seen:
             seen.add(scope)

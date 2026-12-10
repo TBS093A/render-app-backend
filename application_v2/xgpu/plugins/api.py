@@ -1,0 +1,402 @@
+"""REST API for Plugin Registry, Capability Invocations, and Unified Operations (PLG02, PLG03, PLG04)."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
+
+from xgpu.auth.deps import require_principal
+from xgpu.auth.principal import Principal
+from xgpu.db import get_db
+from xgpu.plugins.contract import PluginManifest
+from xgpu.plugins.delegation import DelegationError, verify_delegation_token
+from xgpu.plugins.models import OperationStatus, PluginHealthStatus, PluginInstallation, PluginOperation, PluginState
+from xgpu.plugins.operations import (
+    cancel_operation,
+    invoke_plugin_capability,
+    submit_operation,
+    update_operation_callback,
+)
+from xgpu.plugins.registry import (
+    check_dependencies_for_enable,
+    check_plugin_health,
+    disable_plugin,
+    enable_plugin,
+    find_enabled_dependents,
+    get_installation_or_404,
+    plugin_catalog_version,
+    register_plugin,
+)
+from xgpu.plugins.transport import HttpPluginTransport, PluginTransport
+from xgpu.tenancy.service import require_project_access
+
+router = APIRouter(prefix="/plugins", tags=["plugins"])
+
+
+def get_plugin_transport(request: Request) -> PluginTransport:
+    transport = getattr(request.app.state, "plugin_transport", None)
+    if transport is None:
+        transport = HttpPluginTransport()
+        request.app.state.plugin_transport = transport
+    return transport
+
+
+def _require_admin(principal: Principal) -> None:
+    if not (principal.is_admin or principal.has_scope("plugins:admin")):
+        raise HTTPException(status_code=403, detail="Admin or plugins:admin scope required")
+
+
+class PluginRegisterSchema(BaseModel):
+    manifest: dict[str, Any]
+    base_url: str | None = Field(default=None, max_length=512)
+
+
+class PluginDisableSchema(BaseModel):
+    cascade: bool = False
+
+
+class PluginInstallationResponse(BaseModel):
+    plugin_id: str
+    name: str
+    version: str
+    kind: str
+    tool_namespace: str
+    base_url: str | None = None
+    state: PluginState
+    health_status: PluginHealthStatus
+    last_health_check_at: datetime | None = None
+    last_error: str | None = None
+    catalog_revision: int
+    requires: list[dict[str, Any]] = Field(default_factory=list)
+    capabilities: list[dict[str, Any]] = Field(default_factory=list)
+    operations: list[dict[str, Any]] = Field(default_factory=list)
+    unmet_dependencies: list[dict[str, Any]] = Field(default_factory=list)
+    enabled_dependents: list[str] = Field(default_factory=list)
+
+
+class CapabilityInvokeSchema(BaseModel):
+    payload: dict[str, Any] = Field(default_factory=dict)
+    caller_plugin_id: str | None = None
+    project_id: int | None = None
+
+
+class OperationSubmitSchema(BaseModel):
+    operation_name: str = Field(min_length=3, max_length=128)
+    input: dict[str, Any] = Field(default_factory=dict)
+    idempotency_key: str | None = Field(default=None, max_length=128)
+    project_id: int | None = None
+    caller_plugin_id: str | None = None
+    deadline_seconds: int | None = Field(default=None, ge=1, le=86400)
+
+
+class OperationCallbackSchema(BaseModel):
+    status: OperationStatus | None = None
+    progress: float | None = Field(default=None, ge=0.0, le=1.0)
+    step: dict[str, Any] | None = None
+    output: dict[str, Any] | None = None
+    error: str | None = Field(default=None, max_length=10_000)
+    logs_url: str | None = Field(default=None, max_length=512)
+    artifacts: list[dict[str, Any]] | None = None
+
+
+class OperationCancelSchema(BaseModel):
+    reason: str | None = Field(default=None, max_length=500)
+
+
+class PluginOperationResponse(BaseModel):
+    id: str
+    plugin_id: str
+    operation_name: str
+    idempotency_key: str | None = None
+    actor_type: str
+    actor_id: str
+    caller_plugin_id: str | None = None
+    project_id: int | None = None
+    correlation_id: str | None = None
+    status: OperationStatus
+    mode: str
+    cancel_semantics: str
+    steps: list[dict[str, Any]] = Field(default_factory=list)
+    progress: float = 0.0
+    deadline_at: datetime | None = None
+    input_payload: dict[str, Any] = Field(default_factory=dict)
+    output_payload: dict[str, Any] | None = None
+    error: str | None = None
+    logs_url: str | None = None
+    artifacts: list[dict[str, Any]] = Field(default_factory=list)
+    created_at: datetime
+    updated_at: datetime
+    finished_at: datetime | None = None
+
+    model_config = {"from_attributes": True}
+
+
+def _to_plugin_response(db: Session, row: PluginInstallation) -> PluginInstallationResponse:
+    manifest = PluginManifest.model_validate(row.manifest)
+    return PluginInstallationResponse(
+        plugin_id=row.plugin_id,
+        name=row.name,
+        version=row.version,
+        kind=row.kind,
+        tool_namespace=row.tool_namespace,
+        base_url=row.base_url,
+        state=row.state,
+        health_status=row.health_status,
+        last_health_check_at=row.last_health_check_at,
+        last_error=row.last_error,
+        catalog_revision=row.catalog_revision,
+        requires=[d.model_dump(mode="json") for d in manifest.requires],
+        capabilities=[c.model_dump(mode="json") for c in manifest.capabilities],
+        operations=[o.model_dump(mode="json") for o in manifest.operations],
+        unmet_dependencies=check_dependencies_for_enable(db, manifest),
+        enabled_dependents=find_enabled_dependents(db, row.plugin_id),
+    )
+
+
+# --- Plugin Registry & Lifecycle (PLG02) --------------------------------------------------------
+
+
+@router.get("")
+def list_plugins(
+    principal: Principal = Depends(require_principal()),
+    db: Session = Depends(get_db),
+):
+    rows = db.query(PluginInstallation).order_by(PluginInstallation.plugin_id).all()
+    return {
+        "catalog_version": plugin_catalog_version(db),
+        "items": [_to_plugin_response(db, row) for row in rows],
+    }
+
+
+@router.post("/register", response_model=PluginInstallationResponse, status_code=201)
+def api_register_plugin(
+    data: PluginRegisterSchema,
+    principal: Principal = Depends(require_principal()),
+    db: Session = Depends(get_db),
+):
+    _require_admin(principal)
+    row = register_plugin(
+        db,
+        data.manifest,
+        base_url=data.base_url,
+        actor=(principal.kind.value, str(principal.actor_id)),
+    )
+    db.commit()
+    db.refresh(row)
+    return _to_plugin_response(db, row)
+
+
+# --- Unified Plugin Operations (PLG04) — registered BEFORE /{plugin_id} wildcard ----------------
+
+
+@router.post("/operations", response_model=PluginOperationResponse)
+def api_submit_operation(
+    data: OperationSubmitSchema,
+    principal: Principal = Depends(require_principal()),
+    db: Session = Depends(get_db),
+    transport: PluginTransport = Depends(get_plugin_transport),
+):
+    record, _created = submit_operation(
+        db,
+        principal,
+        operation_name=data.operation_name,
+        input_payload=data.input,
+        transport=transport,
+        idempotency_key=data.idempotency_key,
+        project_id=data.project_id,
+        caller_plugin_id=data.caller_plugin_id,
+        deadline_seconds=data.deadline_seconds,
+    )
+    db.commit()
+    db.refresh(record)
+    return PluginOperationResponse.model_validate(record)
+
+
+@router.get("/operations")
+def api_list_operations(
+    plugin_id: str | None = None,
+    project_id: int | None = None,
+    status: OperationStatus | None = None,
+    limit: int = 50,
+    principal: Principal = Depends(require_principal()),
+    db: Session = Depends(get_db),
+):
+    q = db.query(PluginOperation)
+    if plugin_id:
+        q = q.filter(PluginOperation.plugin_id == plugin_id)
+    if status:
+        q = q.filter(PluginOperation.status == status)
+    if project_id is not None:
+        require_project_access(db, principal, project_id, write=False)
+        q = q.filter(PluginOperation.project_id == project_id)
+    elif not principal.is_admin:
+        if principal.project_id is not None:
+            q = q.filter(PluginOperation.project_id == principal.project_id)
+        else:
+            q = q.filter(PluginOperation.actor_id == str(principal.actor_id))
+    rows = q.order_by(PluginOperation.created_at.desc()).limit(max(1, min(limit, 200))).all()
+    return {"items": [PluginOperationResponse.model_validate(r) for r in rows]}
+
+
+@router.get("/operations/{operation_id}", response_model=PluginOperationResponse)
+def api_get_operation(
+    operation_id: str,
+    principal: Principal = Depends(require_principal()),
+    db: Session = Depends(get_db),
+):
+    op = db.get(PluginOperation, operation_id)
+    if op is None:
+        raise HTTPException(status_code=404, detail="Plugin operation not found")
+    if op.project_id is not None:
+        require_project_access(db, principal, op.project_id, write=False)
+    elif not principal.is_admin and op.actor_id != str(principal.actor_id):
+        raise HTTPException(status_code=403, detail="Not enough permissions for this operation")
+    return PluginOperationResponse.model_validate(op)
+
+
+@router.post("/operations/{operation_id}/cancel", response_model=PluginOperationResponse)
+def api_cancel_operation(
+    operation_id: str,
+    data: OperationCancelSchema = OperationCancelSchema(),
+    principal: Principal = Depends(require_principal()),
+    db: Session = Depends(get_db),
+):
+    op = cancel_operation(db, principal, operation_id, reason=data.reason)
+    db.commit()
+    db.refresh(op)
+    return PluginOperationResponse.model_validate(op)
+
+
+@router.post("/operations/{operation_id}/callback", response_model=PluginOperationResponse)
+def api_operation_callback(
+    operation_id: str,
+    data: OperationCallbackSchema,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    """Authenticated plugin callback reporting progress/steps/completion for an async operation (PLG04)."""
+    auth = request.headers.get("Authorization", "")
+    token = auth[7:].strip() if auth.startswith("Bearer ") else ""
+    op = db.get(PluginOperation, operation_id)
+    if op is None:
+        raise HTTPException(status_code=404, detail="Plugin operation not found")
+    try:
+        verify_delegation_token(token, expected_audience=op.plugin_id, expected_project_id=op.project_id)
+    except DelegationError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    updated = update_operation_callback(
+        db,
+        operation_id=operation_id,
+        plugin_id=op.plugin_id,
+        status=data.status,
+        progress=data.progress,
+        step=data.step,
+        output=data.output,
+        error=data.error,
+        logs_url=data.logs_url,
+        artifacts=data.artifacts,
+    )
+    db.commit()
+    db.refresh(updated)
+    return PluginOperationResponse.model_validate(updated)
+
+
+# --- Single Plugin Routes (PLG02 & PLG03) -------------------------------------------------------
+
+
+@router.get("/{plugin_id}", response_model=PluginInstallationResponse)
+def api_get_plugin(
+    plugin_id: str,
+    principal: Principal = Depends(require_principal()),
+    db: Session = Depends(get_db),
+):
+    return _to_plugin_response(db, get_installation_or_404(db, plugin_id))
+
+
+@router.get("/{plugin_id}/impact")
+def api_plugin_disable_impact(
+    plugin_id: str,
+    principal: Principal = Depends(require_principal()),
+    db: Session = Depends(get_db),
+):
+    row = get_installation_or_404(db, plugin_id)
+    dependents = find_enabled_dependents(db, plugin_id)
+    return {
+        "plugin_id": row.plugin_id,
+        "state": row.state.value,
+        "enabled_dependents": dependents,
+        "can_disable_without_cascade": len(dependents) == 0,
+    }
+
+
+@router.post("/{plugin_id}/enable", response_model=PluginInstallationResponse)
+def api_enable_plugin(
+    plugin_id: str,
+    principal: Principal = Depends(require_principal()),
+    db: Session = Depends(get_db),
+):
+    _require_admin(principal)
+    row = enable_plugin(db, plugin_id, actor=(principal.kind.value, str(principal.actor_id)))
+    db.commit()
+    db.refresh(row)
+    return _to_plugin_response(db, row)
+
+
+@router.post("/{plugin_id}/disable")
+def api_disable_plugin(
+    plugin_id: str,
+    data: PluginDisableSchema = PluginDisableSchema(),
+    principal: Principal = Depends(require_principal()),
+    db: Session = Depends(get_db),
+):
+    _require_admin(principal)
+    row, cascaded = disable_plugin(
+        db,
+        plugin_id,
+        actor=(principal.kind.value, str(principal.actor_id)),
+        cascade=data.cascade,
+    )
+    db.commit()
+    db.refresh(row)
+    return {"plugin": _to_plugin_response(db, row), "cascaded_dependents": cascaded}
+
+
+@router.post("/{plugin_id}/health-check", response_model=PluginInstallationResponse)
+def api_health_check_plugin(
+    plugin_id: str,
+    principal: Principal = Depends(require_principal()),
+    db: Session = Depends(get_db),
+    transport: PluginTransport = Depends(get_plugin_transport),
+):
+    row = check_plugin_health(db, plugin_id, transport)
+    db.commit()
+    db.refresh(row)
+    return _to_plugin_response(db, row)
+
+
+@router.post("/{plugin_id}/capabilities/{capability_name}")
+def api_invoke_capability(
+    plugin_id: str,
+    capability_name: str,
+    data: CapabilityInvokeSchema,
+    principal: Principal = Depends(require_principal()),
+    db: Session = Depends(get_db),
+    transport: PluginTransport = Depends(get_plugin_transport),
+):
+    """Invoke a named capability on an ENABLED plugin with bounded delegation & scope checks (PLG03)."""
+    res = invoke_plugin_capability(
+        db,
+        principal,
+        target_plugin_id=plugin_id,
+        capability_name=capability_name,
+        payload=data.payload,
+        transport=transport,
+        caller_plugin_id=data.caller_plugin_id,
+        project_id=data.project_id,
+    )
+    db.commit()
+    return res

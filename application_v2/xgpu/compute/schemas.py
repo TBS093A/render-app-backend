@@ -128,6 +128,11 @@ class ServerResponseSchema(BaseModel):
     checks_passed: int = 0
     checks_failed: int = 0
     reputation: float = 0.5
+    external_plugin_id: str | None = None
+    external_uid: str | None = None
+    external_resource_version: str | None = None
+    management_mode: str = "execution"
+    last_observed_at: datetime | None = None
 
     model_config = {"from_attributes": True}
 

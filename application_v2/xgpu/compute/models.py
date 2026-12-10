@@ -132,6 +132,13 @@ class Server(Base):
     checks_passed = Column(Integer, nullable=False, default=0, server_default="0")
     checks_failed = Column(Integer, nullable=False, default=0, server_default="0")
 
+    # External infrastructure plugin provenance (INF01, ADR A05/A07)
+    external_plugin_id = Column(String(64), nullable=True)
+    external_uid = Column(String(128), nullable=True)
+    external_resource_version = Column(String(64), nullable=True)
+    management_mode = Column(String(32), nullable=False, default="execution", server_default="execution")
+    last_observed_at = Column(DateTime, nullable=True)
+
     user = relationship("User", back_populates="servers")
     pool = relationship("ComputePool", back_populates="servers")
 
