@@ -208,6 +208,7 @@ def create_app(
     from xgpu.observability import router as observability_router
     from xgpu.pipelines.api import router as pipelines_router
     from xgpu.plugins.api import router as plugins_router
+    from xgpu.quotas_policy import router as quotas_router
     from xgpu.secrets.api import router as secrets_router
     from xgpu.sweeps.api import router as sweeps_router
     from xgpu.telemetry.api import router as telemetry_router
@@ -218,6 +219,7 @@ def create_app(
     for router in (
         identity_router,
         tenancy_router,
+        quotas_router,
         secrets_router,
         audit_router,
         admission_router,

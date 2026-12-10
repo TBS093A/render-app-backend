@@ -60,3 +60,31 @@ def relay_outbox(bus, batch_size: int = 200) -> int:
             row.published_at = now
             published += 1
     return published
+
+
+def archive_published_outbox(
+    db: Session,
+    *,
+    now: datetime | None = None,
+    retention_days: int = 7,
+    batch_size: int = 5000,
+) -> int:
+    """Prune published outbox events older than ``retention_days`` in bounded batches (O04)."""
+    from datetime import timedelta
+
+    cutoff = (now or datetime.utcnow()) - timedelta(days=max(0, retention_days))
+    ids = [
+        row[0]
+        for row in (
+            db.query(OutboxEvent.id)
+            .filter(OutboxEvent.published_at.isnot(None), OutboxEvent.published_at < cutoff)
+            .order_by(OutboxEvent.id)
+            .limit(batch_size)
+            .all()
+        )
+    ]
+    if not ids:
+        return 0
+    deleted = db.query(OutboxEvent).filter(OutboxEvent.id.in_(ids)).delete(synchronize_session=False)
+    db.flush()
+    return int(deleted)
