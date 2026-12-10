@@ -38,15 +38,28 @@ env:
   RUFF_VERSION: "0.17.6"
   GITLEAKS_IMAGE: zricethezav/gitleaks:v8.30.1
   TRIVY_IMAGE: aquasec/trivy:0.75.0
-  SEMGREP_IMAGE: semgrep/semgrep
+  SEMGREP_IMAGE: semgrep/semgrep:1.102.0
 
 jobs:
+  ci-policy:
+    name: CI trust & SHA-pin policy
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with: { persist-credentials: false }
+      - name: verify SHA-pinned actions, permissions and PR isolation (SEC02)
+        run: python3 ci-gate.py ci-policy .github/workflows
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with: { name: gate-ci-policy, path: gate-results.json, if-no-files-found: ignore }
+
   secrets:
     name: secret scan
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with: { persist-credentials: false }
       - name: gitleaks on tracked files
         run: |
@@ -61,7 +74,7 @@ jobs:
           rm -rf .gitleaks-src
           leaks=$(python3 -c "import json; print(len(json.load(open('gitleaks-report.json'))))" 2>/dev/null || echo "?")
           python3 ci-gate.py result secrets "$rc" "$leaks leaks in tracked files"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: gate-secrets
@@ -75,9 +88,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with: { persist-credentials: false }
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with: { python-version: "3.11" }
       - name: ruff (fatal-error rule set, application_v2/ruff.toml)
         run: |
@@ -86,7 +99,7 @@ jobs:
           rc=0
           ruff check --no-cache --output-format github --config "$APP_DIR/ruff.toml" "$APP_DIR" || rc=$?
           python3 ci-gate.py result lint "$rc" "ruff E9,F63,F7,F82 (application_v2/ruff.toml)"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with: { name: gate-lint, path: gate-results.json, if-no-files-found: ignore }
 
@@ -109,9 +122,9 @@ jobs:
         image: redis:7
         ports: ["6379:6379"]
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with: { persist-credentials: false }
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.11"
           cache: pip
@@ -127,7 +140,7 @@ jobs:
           rc=${PIPESTATUS[0]}
           # pytest's own last line, e.g. "53 passed, 2 skipped in 61.31s"
           python3 ci-gate.py result unit-tests "$rc" "$(tail -n 1 pytest.log | tr -d '=' | xargs)"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: gate-unit-tests
@@ -141,15 +154,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with: { persist-credentials: false }
       - name: semgrep --config=auto, fail on ERROR
         run: |
           set -euo pipefail
           docker run --rm -v "$PWD:/src" "$SEMGREP_IMAGE" \
             semgrep scan --config=auto --json --output=/src/semgrep-report.json "/src/$APP_DIR"
-          python3 ci-gate.py semgrep semgrep-report.json --fail-on ERROR
-      - uses: actions/upload-artifact@v4
+          python3 ci-gate.py semgrep semgrep-report.json --fail-on ERROR --exceptions .security/exceptions.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: gate-semgrep
@@ -158,12 +171,36 @@ jobs:
             semgrep-report.json
           if-no-files-found: ignore
 
+  iac:
+    name: IaC scan (Trivy config)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with: { persist-credentials: false }
+      - name: trivy config on Dockerfile (SEC01)
+        run: |
+          set -euo pipefail
+          docker run --rm -v "$PWD:/src" "$TRIVY_IMAGE" config \
+            --format json --output /src/trivy-config-report.json \
+            --severity HIGH,CRITICAL "/src/$APP_DIR/Dockerfile"
+          python3 ci-gate.py trivy-config trivy-config-report.json --name iac \
+            --fail-on HIGH,CRITICAL --exceptions .security/exceptions.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: gate-iac
+          path: |
+            gate-results.json
+            trivy-config-report.json
+          if-no-files-found: ignore
+
   sca-fs:
     name: SCA dependencies (Trivy fs)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with: { persist-credentials: false }
       - name: trivy fs on requirements.txt (fail on FAIL_SEVERITIES with a fix)
         run: |
@@ -172,8 +209,8 @@ jobs:
             --format json --output /src/trivy-fs-report.json \
             --severity HIGH,CRITICAL "/src/$APP_DIR"
           python3 ci-gate.py trivy trivy-fs-report.json --name sca-fs \
-            --fail-on "$FAIL_SEVERITIES" --ignore-unfixed
-      - uses: actions/upload-artifact@v4
+            --fail-on "$FAIL_SEVERITIES" --ignore-unfixed --exceptions .security/exceptions.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: gate-sca-fs
@@ -201,7 +238,7 @@ jobs:
         image: redis:7
         ports: ["6379:6379"]
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with: { persist-credentials: false }
       - name: docker build (nothing is pushed; on develop this is the image release.yml publishes)
         env:
@@ -246,8 +283,8 @@ jobs:
             --format json --output /out/trivy-image-report.json \
             --severity HIGH,CRITICAL
           python3 ci-gate.py trivy trivy-image-report.json --name sca-image \
-            --fail-on "$FAIL_SEVERITIES" --ignore-unfixed
-      - uses: actions/upload-artifact@v4
+            --fail-on "$FAIL_SEVERITIES" --ignore-unfixed --exceptions .security/exceptions.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: gate-image
@@ -256,7 +293,7 @@ jobs:
             trivy-image-report.json
           if-no-files-found: ignore
       # the release candidate, for the UI tests of post-merge (render-app-frontend ui-e2e.yml)
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: ${{ inputs.keep_image }}
         with:
           name: backend-image
@@ -266,7 +303,7 @@ jobs:
 
   gate:
     name: pre-merge gate
-    needs: [secrets, lint, unit-tests, semgrep, sca-fs, image]
+    needs: [ci-policy, secrets, lint, unit-tests, semgrep, iac, sca-fs, image]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -274,9 +311,9 @@ jobs:
       contents: read
       pull-requests: write
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with: { persist-credentials: false, sparse-checkout: build-pr-comment.py, sparse-checkout-cone-mode: false }
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with: { pattern: gate-*, path: gates }
       - name: Merge verdicts and render the table
         env:

@@ -1,0 +1,5 @@
+{
+  "schema_version": "1",
+  "description": "Audited security scanner exceptions (SEC01). Every entry requires id, gate, owner, reason, and ISO-8601 expires_on date; expired entries fail CI.",
+  "exceptions": []
+}

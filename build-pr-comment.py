@@ -13,11 +13,13 @@ import os
 
 GATES = [
     ("secrets", "Secret scan (gitleaks)"),
+    ("ci-policy", "CI trust & SHA-pin policy"),
     ("lint", "Lint"),
     ("unit-tests", "Tests (pytest on PostgreSQL)"),
     ("tests", "Smoke test (container startup)"),
     ("ui-e2e", "UI tests (Playwright)"),
     ("semgrep", "SAST (Semgrep)"),
+    ("iac", "IaC scan (Trivy config)"),
     ("sca-fs", "SCA dependencies (Trivy fs)"),
     ("sca-image", "Image scan (Trivy image)"),
 ]
@@ -29,7 +31,7 @@ DELIVERY = [
 ]
 # Rows only some repos record (the frontend has no linter or unit tests yet, UI tests run in the
 # frontend only): shown when present, never counted as missing.
-OPTIONAL = {"lint", "unit-tests", "ui-e2e"}
+OPTIONAL = {"lint", "unit-tests", "ui-e2e", "iac", "ci-policy"}
 
 mode = os.environ.get("CI_MODE", "gate")
 build_result = os.environ.get("BUILD_RESULT", "")
