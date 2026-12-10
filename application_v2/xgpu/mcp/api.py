@@ -21,12 +21,13 @@ from sqlalchemy.orm import Session
 from xgpu.auth.deps import require_principal
 from xgpu.auth.principal import Principal
 from xgpu.db import get_db
-from xgpu.plugins.api import get_plugin_transport
+from xgpu.plugins.api import get_plugin_transport, get_policy_broker
 from xgpu.plugins.contract import CORE_API_VERSION, OperationMode, PluginManifest
 from xgpu.plugins.models import PluginInstallation, PluginState
 from xgpu.plugins.operations import submit_operation
 from xgpu.plugins.registry import plugin_catalog_version
 from xgpu.plugins.transport import PluginTransport
+from xgpu.security.policy_broker import ToolPolicyBroker
 
 MCP_PROTOCOL_VERSION = "2025-03-26"
 
@@ -76,6 +77,7 @@ def list_authorized_tools(db: Session, principal: Principal) -> list[dict[str, A
                         "plugin_version": row.version,
                         "mode": op.mode.value,
                         "mutating": op.mutating,
+                        "approval_required": op.approval_required,
                         "idempotent": op.idempotent,
                         "required_scopes": list(op.required_scopes),
                     },
@@ -103,6 +105,7 @@ def mcp_jsonrpc_endpoint(
     principal: Principal = Depends(require_principal()),
     db: Session = Depends(get_db),
     transport: PluginTransport = Depends(get_plugin_transport),
+    broker: ToolPolicyBroker = Depends(get_policy_broker),
 ):
     """Single Core MCP JSON-RPC 2.0 endpoint (``initialize``, ``tools/list``, ``tools/call``)."""
     method = body.method
@@ -141,6 +144,9 @@ def mcp_jsonrpc_endpoint(
 
         idempotency_key = body.params.get("idempotency_key") or body.params.get("idempotencyKey")
         project_id = body.params.get("project_id")
+        approval_id = body.params.get("approval_id") or body.params.get("approvalId")
+        target_revision = str(body.params.get("target_revision") or "")
+        artifact_digest = str(body.params.get("artifact_digest") or "")
         try:
             op, _created = submit_operation(
                 db,
@@ -150,6 +156,10 @@ def mcp_jsonrpc_endpoint(
                 transport=transport,
                 idempotency_key=str(idempotency_key) if idempotency_key else None,
                 project_id=int(project_id) if project_id is not None else None,
+                policy_broker=broker,
+                approval_id=str(approval_id) if approval_id else None,
+                target_revision=target_revision,
+                artifact_digest=artifact_digest,
             )
             db.commit()
             db.refresh(op)

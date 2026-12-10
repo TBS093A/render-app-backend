@@ -32,6 +32,7 @@ from xgpu.plugins.registry import (
     register_plugin,
 )
 from xgpu.plugins.transport import HttpPluginTransport, PluginTransport
+from xgpu.security.policy_broker import ToolPolicyBroker
 from xgpu.tenancy.service import require_project_access
 
 router = APIRouter(prefix="/plugins", tags=["plugins"])
@@ -43,6 +44,14 @@ def get_plugin_transport(request: Request) -> PluginTransport:
         transport = HttpPluginTransport()
         request.app.state.plugin_transport = transport
     return transport
+
+
+def get_policy_broker(request: Request) -> ToolPolicyBroker:
+    broker = getattr(request.app.state, "policy_broker", None)
+    if broker is None:
+        broker = ToolPolicyBroker()
+        request.app.state.policy_broker = broker
+    return broker
 
 
 def _require_admin(principal: Principal) -> None:
@@ -91,6 +100,20 @@ class OperationSubmitSchema(BaseModel):
     project_id: int | None = None
     caller_plugin_id: str | None = None
     deadline_seconds: int | None = Field(default=None, ge=1, le=86400)
+    approval_id: str | None = Field(default=None, max_length=128)
+    target_revision: str = Field(default="", max_length=128)
+    artifact_digest: str = Field(default="", max_length=128)
+
+
+class ApprovalIssueSchema(BaseModel):
+    plugin_id: str = Field(min_length=2, max_length=64)
+    operation_name: str = Field(min_length=3, max_length=128)
+    project_id: int | None = None
+    input: dict[str, Any] = Field(default_factory=dict)
+    target_revision: str = Field(default="", max_length=128)
+    artifact_digest: str = Field(default="", max_length=128)
+    reason: str = Field(default="operator_approved", max_length=256)
+    ttl_seconds: int = Field(default=900, ge=1, le=86400)
 
 
 class OperationCallbackSchema(BaseModel):
@@ -190,6 +213,59 @@ def api_register_plugin(
     return _to_plugin_response(db, row)
 
 
+# --- Digest-Bound Operator Approvals (SEC04) ----------------------------------------------------
+
+
+@router.post("/approvals", status_code=201)
+def api_issue_approval(
+    data: ApprovalIssueSchema,
+    principal: Principal = Depends(require_principal()),
+    db: Session = Depends(get_db),
+    broker: ToolPolicyBroker = Depends(get_policy_broker),
+):
+    """Issue a single-use cryptographic approval bound to the exact operation, arguments, revision, and digest."""
+    if data.project_id is not None:
+        require_project_access(db, principal, data.project_id, write=True)
+    elif not principal.is_admin:
+        raise HTTPException(status_code=403, detail="Admin or project write access required to issue approvals")
+    grant = broker.approvals.issue(
+        plugin_id=data.plugin_id,
+        operation_name=data.operation_name,
+        project_id=data.project_id,
+        input_payload=data.input,
+        approved_by_actor=f"{principal.kind.value}:{principal.actor_id}",
+        reason=data.reason,
+        target_revision=data.target_revision,
+        artifact_digest=data.artifact_digest,
+        ttl_seconds=data.ttl_seconds,
+    )
+    from xgpu.audit.service import record_audit
+
+    record_audit(
+        db,
+        actor=(principal.kind.value, str(principal.actor_id)),
+        action="plugin.approval.issued",
+        resource_type="plugin_approval",
+        resource_id=grant.approval_id,
+        project_id=data.project_id,
+        after={
+            "plugin_id": grant.plugin_id,
+            "operation_name": grant.operation_name,
+            "digest": grant.digest,
+            "expires_at": grant.expires_at.isoformat(),
+        },
+    )
+    db.commit()
+    return {
+        "approval_id": grant.approval_id,
+        "digest": grant.digest,
+        "plugin_id": grant.plugin_id,
+        "operation_name": grant.operation_name,
+        "project_id": grant.project_id,
+        "expires_at": grant.expires_at.isoformat(),
+    }
+
+
 # --- Unified Plugin Operations (PLG04) — registered BEFORE /{plugin_id} wildcard ----------------
 
 
@@ -199,6 +275,7 @@ def api_submit_operation(
     principal: Principal = Depends(require_principal()),
     db: Session = Depends(get_db),
     transport: PluginTransport = Depends(get_plugin_transport),
+    broker: ToolPolicyBroker = Depends(get_policy_broker),
 ):
     record, _created = submit_operation(
         db,
@@ -210,6 +287,10 @@ def api_submit_operation(
         project_id=data.project_id,
         caller_plugin_id=data.caller_plugin_id,
         deadline_seconds=data.deadline_seconds,
+        policy_broker=broker,
+        approval_id=data.approval_id,
+        target_revision=data.target_revision,
+        artifact_digest=data.artifact_digest,
     )
     db.commit()
     db.refresh(record)

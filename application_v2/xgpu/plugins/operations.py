@@ -84,22 +84,48 @@ def submit_operation(
     project_id: int | None = None,
     caller_plugin_id: str | None = None,
     deadline_seconds: int | None = None,
+    policy_broker: Any | None = None,
+    approval_id: str | None = None,
+    target_revision: str = "",
+    artifact_digest: str = "",
     now: datetime | None = None,
 ) -> tuple[PluginOperation, bool]:
-    """Submit a typed plugin operation (sync or async), enforcing scopes, project isolation, and idempotency.
+    """Submit a typed plugin operation (sync or async), enforcing scopes, project isolation, approval digest, and idempotency.
 
     Returns ``(operation, created)`` where ``created=False`` indicates an idempotent replay.
     """
     now = now or datetime.utcnow()
     row, op = resolve_enabled_operation(db, operation_name)
 
-    if not _principal_has_all_scopes(principal, op.required_scopes):
+    effective_project_id = project_id if project_id is not None else principal.project_id
+
+    if policy_broker is not None:
+        decision = policy_broker.authorize_action(
+            principal=principal,
+            plugin_id=row.plugin_id,
+            operation_name=op.name,
+            required_scopes=op.required_scopes,
+            mutating=op.mutating,
+            approval_required=op.approval_required,
+            project_id=effective_project_id,
+            input_payload=input_payload,
+            approval_id=approval_id,
+            target_revision=target_revision,
+            artifact_digest=artifact_digest,
+        )
+        if not decision.allowed:
+            raise HTTPException(status_code=403, detail=decision.reason)
+    elif not _principal_has_all_scopes(principal, op.required_scopes):
         raise HTTPException(
             status_code=403,
             detail=f"Missing required scope(s) for {op.name}: {', '.join(op.required_scopes)}",
         )
+    elif op.approval_required:
+        raise HTTPException(
+            status_code=403,
+            detail=f"Operation {op.name!r} requires explicit digest-bound operator approval",
+        )
 
-    effective_project_id = project_id if project_id is not None else principal.project_id
     if effective_project_id is not None:
         require_project_access(db, principal, effective_project_id, write=op.mutating)
 

@@ -149,10 +149,14 @@ def create_app(
     app.state.bus = bus or build_bus(settings.event_bus_backend, settings.redis_url)
     app.state.storage = storage or build_storage(settings)
     from xgpu.secrets.store import build_secret_store
+    from xgpu.security.policy_broker import ToolPolicyBroker
+    from xgpu.security.sandbox import ExecutorSupervisor
     from xgpu.telemetry.ports import InMemoryTelemetryStore
 
     app.state.secret_store = build_secret_store()
     app.state.telemetry_store = InMemoryTelemetryStore()
+    app.state.policy_broker = ToolPolicyBroker()
+    app.state.executor_supervisor = ExecutorSupervisor()
     app.state.loop_tracker = loop_tracker
     app.state.health = health or HealthService(
         checks=[
