@@ -99,6 +99,18 @@ def require_project_access(
     return project
 
 
+def _installed_plugin_scopes(db: Session) -> frozenset[str]:
+    from xgpu.plugins.models import PluginInstallation
+
+    scopes: set[str] = set()
+    for (manifest,) in db.query(PluginInstallation.manifest).all():
+        if isinstance(manifest, dict):
+            for s in manifest.get("scopes") or ():
+                if isinstance(s, str):
+                    scopes.add(s)
+    return frozenset(scopes)
+
+
 def issue_access_token(
     db: Session,
     *,
@@ -113,7 +125,7 @@ def issue_access_token(
 ) -> tuple[AccessToken, str]:
     """Mint a new scoped PAT or ServiceAccount token (secret returned once, only hash persisted)."""
     now = now or datetime.utcnow()
-    normalized_scopes = validate_scopes(scopes)
+    normalized_scopes = validate_scopes(scopes, extra_scopes=_installed_plugin_scopes(db))
     prefix = "xgpu_sa_" if principal_kind == PrincipalKind.SERVICE_ACCOUNT else "xgpu_pat_"
     raw_secret = f"{prefix}{new_secret()}"
     expires_at = now + timedelta(seconds=ttl_seconds) if ttl_seconds is not None else None
