@@ -20,10 +20,18 @@ from sqlalchemy.orm import Session
 
 from xgpu.compute.models import Server
 from xgpu.jobs import service
-from xgpu.jobs.domain import ATTEMPT_ACTIVE
+from xgpu.jobs.domain import ATTEMPT_ACTIVE, AttemptStatus
 from xgpu.jobs.models import Attempt, Job, Task, TaskGroup
 from xgpu.scheduling.placement import Candidate
 from xgpu.scheduling.resources import ResourceRequest
+from xgpu.workloads.base import get_workload
+
+
+@dataclass(frozen=True)
+class PreemptionOutcome:
+    preempted_now: int = 0
+    checkpoint_requested: int = 0
+    waiting_for_checkpoint: bool = False
 
 
 @dataclass
@@ -35,10 +43,22 @@ class Victim:
     cpu_cores: float = 0.0
     ram_mb: int = 0
     gpu_uuids: tuple[str, ...] = ()
+    checkpoint_grace_seconds: int = 0
+
+    @property
+    def checkpoint_cost(self) -> float:
+        """Estimated disruption/flush cost when evicting this victim (T04).
+
+        Stateless workloads (grace=0) have 0 cost and are preferred victims over stateful
+        checkpointing training runs of equal priority.
+        """
+        if self.checkpoint_grace_seconds <= 0:
+            return 0.0
+        return float(self.checkpoint_grace_seconds) + 10.0 * max(1, len(self.gpu_uuids))
 
     def sort_key(self) -> tuple:
-        # cheapest first: lowest priority, not a gang (stopping one member stops all), least work lost
-        return (self.priority, self.gang, -self.started_at.timestamp())
+        # cheapest first: lowest priority, not a gang, lowest checkpoint cost, least work lost
+        return (self.priority, self.gang, self.checkpoint_cost, -self.started_at.timestamp())
 
 
 def may_evict(victim: Victim, candidate: Candidate, *, user_id: int, priority: int) -> bool:
@@ -54,7 +74,7 @@ class Evictions:
         if not server_ids:
             return
         rows = (
-            db.query(Attempt, Job.priority, TaskGroup.size)
+            db.query(Attempt, Job.priority, TaskGroup.size, Job.workload_type)
             .join(Task, Task.id == Attempt.task_id)
             .join(TaskGroup, TaskGroup.id == Task.group_id)
             .join(Job, Job.id == Task.job_id)
@@ -68,8 +88,13 @@ class Evictions:
             .with_for_update(of=[Attempt, Job], skip_locked=True)  # same lock order as expire_leases
             .all()
         )
-        for attempt, priority, size in rows:
+        for attempt, priority, size, workload_type in rows:
             started = attempt.started_at or attempt.assigned_at
+            grace = 0
+            try:
+                grace = int(getattr(get_workload(workload_type), "checkpoint_grace_seconds", 0) or 0)
+            except Exception:
+                grace = 0
             self.by_server[attempt.server_id].append(
                 Victim(
                     attempt=attempt,
@@ -79,6 +104,7 @@ class Evictions:
                     cpu_cores=float(attempt.allocated_cpu_cores or 0.0),
                     ram_mb=int(attempt.allocated_ram_mb or 0),
                     gpu_uuids=tuple(attempt.allocated_gpu_uuids or ()),
+                    checkpoint_grace_seconds=grace,
                 )
             )
 
@@ -113,9 +139,17 @@ class Evictions:
         now: datetime,
         reason: str,
         req: ResourceRequest | None = None,
-    ) -> int:
-        """Preempt guests until every chosen server (a real candidate) has a free slot and fits ``req``."""
-        preempted = 0
+    ) -> PreemptionOutcome:
+        """Preempt guests until every chosen server has room, respecting checkpoint grace windows (T04).
+
+        When a victim supports graceful checkpointing and is ``RUNNING``, transitions it to
+        ``CHECKPOINT_REQUESTED`` without releasing its ``DeviceLease`` yet and sets
+        ``waiting_for_checkpoint=True`` so the new attempt waits until checkpoint completion or
+        fence expiry.
+        """
+        preempted_now = 0
+        checkpoint_requested = 0
+        waiting = False
         for candidate in chosen:
             victims = sorted(self._evictable(candidate, user_id=user_id, priority=priority), key=Victim.sort_key)
             while victims and (
@@ -123,14 +157,36 @@ class Evictions:
                 or (req is not None and candidate.capacity is not None and not candidate.capacity.fits(req))
             ):
                 victim = victims.pop(0)
+                if victim.attempt.status == AttemptStatus.CHECKPOINT_REQUESTED:
+                    waiting = True
+                    continue
+                if victim.attempt.status not in ATTEMPT_ACTIVE:
+                    self.by_server[candidate.server_id].remove(victim)
+                    continue
+                if victim.checkpoint_grace_seconds > 0 and victim.attempt.status == AttemptStatus.RUNNING:
+                    outcome = service.request_graceful_preemption(
+                        self.db,
+                        victim.attempt,
+                        now,
+                        reason,
+                        grace_seconds=victim.checkpoint_grace_seconds,
+                    )
+                    if outcome == "checkpoint_requested":
+                        checkpoint_requested += 1
+                    waiting = True
+                    # Do NOT release slots/capacity yet: DeviceLease stays fenced until CHECKPOINT_SAVED or deadline!
+                    continue
                 self.by_server[candidate.server_id].remove(victim)
-                if victim.attempt.status in ATTEMPT_ACTIVE:  # a gang peer may already be stopped
-                    service.preempt_attempt(self.db, victim.attempt, now, reason)
-                    preempted += 1
+                service.preempt_attempt(self.db, victim.attempt, now, reason)
+                preempted_now += 1
                 candidate.free_slots += 1
                 candidate.active -= 1
                 if candidate.capacity is not None:
                     candidate.capacity = candidate.capacity.release(
                         cpu_cores=victim.cpu_cores, ram_mb=victim.ram_mb, gpu_uuids=victim.gpu_uuids
                     )
-        return preempted
+        return PreemptionOutcome(
+            preempted_now=preempted_now,
+            checkpoint_requested=checkpoint_requested,
+            waiting_for_checkpoint=waiting,
+        )

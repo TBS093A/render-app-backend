@@ -25,6 +25,7 @@ from sqlalchemy.orm import Session, joinedload
 
 from xgpu.authz.policy import usable_server_ids_via_groups
 from xgpu.billing import service as billing
+from xgpu.compute.lifecycle import NodeLifecycleState
 from xgpu.compute.models import ComputePool, Server, ServerStatus
 from xgpu.compute.pools import allowed_pool_ids_for_users
 from xgpu.config import get_settings
@@ -70,6 +71,8 @@ class ReconcileReport:
     judged: int = 0  # checked tasks that got their verdict
     metered: int = 0  # credit ledger lines written for usage
     preempted: int = 0  # guest attempts stopped to make room (xgpu.scheduling.preemption)
+    checkpoint_hard_stopped: int = 0  # attempts force-preempted after checkpoint deadline expiry (T04)
+    drained_servers: int = 0  # DRAINING servers that completed draining into MAINTENANCE (S05)
     busy_endpoints: int = 0  # inference endpoints with replicas or open requests
 
 
@@ -93,6 +96,61 @@ def expire_leases(db: Session, storage: Storage, now: datetime) -> int:
     return len(expired)
 
 
+def enforce_checkpoint_deadlines(db: Session, now: datetime) -> int:
+    """Hard-stop ``CHECKPOINT_REQUESTED`` attempts whose grace deadline has expired (T04)."""
+    overdue = (
+        db.query(Attempt)
+        .join(Task, Task.id == Attempt.task_id)
+        .join(Job, Job.id == Task.job_id)
+        .filter(
+            Attempt.status == AttemptStatus.CHECKPOINT_REQUESTED,
+            Attempt.checkpoint_deadline_at.isnot(None),
+            Attempt.checkpoint_deadline_at <= now,
+        )
+        .order_by(Attempt.id)
+        .with_for_update(of=[Attempt, Job], skip_locked=True)
+        .all()
+    )
+    stopped = 0
+    for attempt in overdue:
+        if service.complete_checkpoint_preemption(db, attempt, now, hard_stop=True):
+            stopped += 1
+    return stopped
+
+
+def advance_drains(db: Session, now: datetime) -> int:
+    """Transition ``DRAINING`` servers to ``MAINTENANCE`` once zero active attempts remain (S05)."""
+    draining = (
+        db.query(Server)
+        .filter(Server.lifecycle_state == NodeLifecycleState.DRAINING)
+        .order_by(Server.id)
+        .with_for_update(skip_locked=True)
+        .all()
+    )
+    completed = 0
+    for server in draining:
+        active_count = (
+            db.query(func.count(Attempt.id))
+            .filter(Attempt.server_id == server.id, Attempt.status.in_(list(ATTEMPT_ACTIVE)))
+            .scalar()
+        )
+        if active_count == 0:
+            server.lifecycle_state = NodeLifecycleState.MAINTENANCE
+            server.lifecycle_updated_at = now
+            server.drain_deadline_at = None
+            emit(
+                db,
+                server_topic(server.id),
+                "server.lifecycle_changed",
+                server_id=server.id,
+                lifecycle_state=NodeLifecycleState.MAINTENANCE.value,
+                reason=server.lifecycle_reason or "drain completed",
+            )
+            emit(db, server_topic(server.id), "server.drained", server_id=server.id)
+            completed += 1
+    return completed
+
+
 def mark_offline(db: Session, now: datetime, timeout_seconds: int) -> int:
     cutoff = now - timedelta(seconds=timeout_seconds)
     stale = (
@@ -113,12 +171,16 @@ def mark_offline(db: Session, now: datetime, timeout_seconds: int) -> int:
 def load_candidates(
     db: Session, now: datetime, timeout_seconds: int
 ) -> tuple[dict[int, tuple[Server, Candidate]], dict[int, ComputePool]]:
-    """Build Candidate snapshots for every live ONLINE server, including ComputePool metadata (S03)."""
+    """Build Candidate snapshots for every live ONLINE & SCHEDULABLE server (S03 + S05)."""
     cutoff = now - timedelta(seconds=timeout_seconds)
     servers = (
         db.query(Server)
         .options(joinedload(Server.pool))
-        .filter(Server.status == ServerStatus.ONLINE, Server.last_heartbeat_at >= cutoff)
+        .filter(
+            Server.status == ServerStatus.ONLINE,
+            Server.lifecycle_state == NodeLifecycleState.SCHEDULABLE,
+            Server.last_heartbeat_at >= cutoff,
+        )
         .order_by(Server.id)
         .all()
     )
@@ -272,6 +334,16 @@ def assign_pending(
     )
     if not groups:
         return 0, 0
+    if preemption and servers:
+        live_owner_ids = {s.user_id for s, _c in servers.values()}
+        groups.sort(
+            key=lambda g: (
+                -(g.job.priority or 0),
+                g.job.user_id not in live_owner_ids,
+                g.job.created_at,
+                g.index,
+            )
+        )
     owners = {group.job.user_id for group in groups}
     users_by_id = {u.id: u for u in db.query(User).filter(User.id.in_(owners)).all()}
     allowed_pools_by_user = allowed_pool_ids_for_users(db, pools_by_id, users_by_id)
@@ -331,9 +403,17 @@ def assign_pending(
             )
             if evict_chosen:
                 chosen = [servers[c.server_id][1] for c in evict_chosen]
-                preempted += evictions.make_room(
+                outcome = evictions.make_room(
                     chosen, now=now, reason=f"preempted by job {job.id}", req=effective_req, **urgency
                 )
+                preempted += outcome.preempted_now
+                if outcome.waiting_for_checkpoint:
+                    waiting_decision = replace(
+                        decision,
+                        detail="Waiting for preempted workload checkpoint before starting",
+                    )
+                    _record_pending_decision(db, group, waiting_decision, now)
+                    continue
         if not chosen:
             _record_pending_decision(db, group, decision, now)
             continue  # all-or-nothing: wait until enough nodes are free
@@ -429,7 +509,9 @@ def reconcile(db: Session, storage: Storage, now: datetime | None = None) -> Rec
         return report
     report.ran = True
     report.metered = billing.meter_usage(db, now)
+    report.checkpoint_hard_stopped = enforce_checkpoint_deadlines(db, now)
     report.lost = expire_leases(db, storage, now)
+    report.drained_servers = advance_drains(db, now)
     report.offline = mark_offline(db, now, settings.heartbeat_timeout_seconds)
     report.assigned, report.preempted = assign_pending(
         db,

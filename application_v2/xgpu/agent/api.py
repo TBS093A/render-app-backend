@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from xgpu.auth.deps import get_current_server
+from xgpu.compute.lifecycle import NodeLifecycleState
 from xgpu.compute.models import Server, ServerStatus
 from xgpu.config import get_settings
 from xgpu.db import get_db
@@ -49,10 +50,15 @@ class HeartbeatSchema(BaseModel):
 
 
 class AttemptEventSchema(BaseModel):
-    status: Literal["RUNNING", "SUCCEEDED", "FAILED"] | None = None
+    status: Literal["RUNNING", "SUCCEEDED", "FAILED", "CHECKPOINT_SAVED"] | None = None
     progress: float | None = Field(default=None, ge=0.0, le=1.0)
     log_lines: list[str] | None = Field(default=None, max_length=1000)
     error: str | None = Field(default=None, max_length=10_000)
+
+
+class AgentShutdownSchema(BaseModel):
+    grace_seconds: int = Field(default=60, ge=0, le=3600)
+    reason: str | None = Field(default="controlled agent shutdown", max_length=500)
 
 
 def _mark_alive(server: Server, now: datetime) -> None:
@@ -167,6 +173,7 @@ def heartbeat(
         if missing:
             busy = {row.id for row in db.query(Attempt.id).filter(Attempt.id.in_(missing))}
     stop = []
+    checkpoints = []
     lease_until = now + timedelta(seconds=settings.lease_seconds)
     for attempt_id in sorted(running_ids - busy):
         attempt = reported.get(attempt_id)
@@ -174,6 +181,24 @@ def heartbeat(
             stop.append(attempt_id)  # cancelled, lost, reassigned or unknown: the node must stop it
         else:
             attempt.lease_expires_at = lease_until
+            if attempt.status == AttemptStatus.CHECKPOINT_REQUESTED:
+                remaining_s = (
+                    max(0, int((attempt.checkpoint_deadline_at - now).total_seconds()))
+                    if attempt.checkpoint_deadline_at is not None
+                    else 0
+                )
+                checkpoints.append(
+                    {
+                        "attempt_id": attempt.id,
+                        "grace_seconds": remaining_s,
+                        "deadline_at": (
+                            attempt.checkpoint_deadline_at.isoformat()
+                            if attempt.checkpoint_deadline_at is not None
+                            else None
+                        ),
+                        "reason": attempt.checkpoint_reason or "checkpoint requested",
+                    }
+                )
 
     pending = (
         db.query(Attempt)
@@ -191,6 +216,8 @@ def heartbeat(
     return {
         "assignments": assignments,
         "cancel": stop,
+        "checkpoint": checkpoints,
+        "lifecycle_state": (server.lifecycle_state or NodeLifecycleState.SCHEDULABLE).value,
         "heartbeat_interval_seconds": max(1, settings.lease_seconds // 4),
         # the owner can change it at any time (PUT /servers/{id}); agents size their slots by it
         "tasks_limit": server.tasks_limit,
@@ -313,8 +340,61 @@ def attempt_event(
             service.complete_attempt(db, storage, attempt, now)
         elif event.status == "FAILED":
             service.fail_attempt(db, storage, attempt, now, event.error or "failed on node")
+        elif event.status == "CHECKPOINT_SAVED":
+            service.complete_checkpoint_preemption(db, attempt, now, hard_stop=False)
     except InvalidTransition as exc:
         db.rollback()
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     db.commit()
     return {"accepted": True, "stop": attempt.status not in ATTEMPT_ACTIVE, "status": attempt.status}
+
+
+@router.post("/shutdown")
+def agent_controlled_shutdown(
+    data: AgentShutdownSchema = AgentShutdownSchema(),
+    server: Server = Depends(get_current_server),
+    db: Session = Depends(get_db),
+):
+    """Controlled agent stop (S05): blocks new placements and requests graceful checkpoints instead of
+    immediately failing/restarting all running attempts."""
+    now = datetime.utcnow()
+    reason = data.reason or "controlled agent shutdown"
+    active = (
+        db.query(Attempt)
+        .filter(Attempt.server_id == server.id, Attempt.status.in_(list(ATTEMPT_ACTIVE)))
+        .order_by(Attempt.id)
+        .with_for_update()
+        .all()
+    )
+    checkpoint_ids: list[int] = []
+    for attempt in active:
+        outcome = service.request_graceful_preemption(
+            db, attempt, now, reason, grace_seconds=data.grace_seconds
+        )
+        if outcome in ("checkpoint_requested", "already_requested"):
+            checkpoint_ids.append(attempt.id)
+
+    # Preserve QUARANTINED if already quarantined; otherwise move into DRAINING or MAINTENANCE.
+    current = server.lifecycle_state or NodeLifecycleState.SCHEDULABLE
+    if current != NodeLifecycleState.QUARANTINED:
+        target = NodeLifecycleState.DRAINING if checkpoint_ids else NodeLifecycleState.MAINTENANCE
+        server.lifecycle_state = target
+        server.lifecycle_reason = reason
+        server.lifecycle_updated_at = now
+        server.drain_deadline_at = now + timedelta(seconds=data.grace_seconds) if checkpoint_ids else None
+        emit(
+            db,
+            server_topic(server.id),
+            "server.lifecycle_changed",
+            server_id=server.id,
+            previous_state=current.value,
+            lifecycle_state=target.value,
+            reason=reason,
+        )
+    db.commit()
+    return {
+        "server_id": server.id,
+        "lifecycle_state": (server.lifecycle_state or NodeLifecycleState.SCHEDULABLE).value,
+        "checkpoint_attempt_ids": checkpoint_ids,
+        "grace_seconds": data.grace_seconds,
+    }

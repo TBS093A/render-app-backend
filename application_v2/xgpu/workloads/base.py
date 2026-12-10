@@ -112,6 +112,8 @@ class Workload(ABC):
     chains_from: ClassVar[dict[str, dict[str, str]]] = {}
     # Started by the platform itself (e.g. endpoint replicas), never submitted by users as jobs.
     internal: ClassVar[bool] = False
+    # Grace window (seconds) granted on preemption/drain to flush a durable checkpoint (T04).
+    checkpoint_grace_seconds: ClassVar[int] = 0
 
     def bind(self, previous: Job) -> dict:
         """Params taken from the result of ``previous`` (the step before this one in a pipeline)."""

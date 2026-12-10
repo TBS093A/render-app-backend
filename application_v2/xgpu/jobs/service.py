@@ -288,17 +288,108 @@ def fail_attempt(
     _requeue(db, task, attempt, now)
 
 
-def preempt_attempt(db: Session, attempt: Attempt, now: datetime, reason: str) -> None:
+def preempt_attempt(
+    db: Session,
+    attempt: Attempt,
+    now: datetime,
+    reason: str,
+    *,
+    checkpoint_saved: bool | None = None,
+) -> None:
     """Stop the attempt to make room for other work. The task goes back to the queue and the try
     is not counted; work that keeps checkpoints resumes from them (xgpu.workloads.inputs)."""
     if not _finish_attempt(db, attempt, AttemptStatus.PREEMPTED, now, reason):
         return
     task = attempt.task
-    emit(db, job_topic(task.job_id), "attempt.preempted", task_id=task.id, attempt_id=attempt.id, error=reason)
+    payload: dict = {"task_id": task.id, "attempt_id": attempt.id, "error": reason}
+    if checkpoint_saved is not None:
+        payload["checkpoint_saved"] = checkpoint_saved
+    emit(db, job_topic(task.job_id), "attempt.preempted", **payload)
     if task.status in TASK_TERMINAL:
         return
     for member in [task, *_requeue(db, task, attempt, now)]:
         member.attempts = max(0, member.attempts - 1)
+
+
+def request_graceful_preemption(
+    db: Session,
+    attempt: Attempt,
+    now: datetime,
+    reason: str,
+    *,
+    grace_seconds: int,
+) -> str:
+    """Request a graceful checkpoint save before preemption/drain (T04).
+
+    - If the attempt has not started yet (``ASSIGNED``) or ``grace_seconds <= 0``, preempts
+      immediately and returns ``"preempted"``.
+    - If ``RUNNING``, transitions the attempt (and all ``RUNNING`` gang peers in the same
+      ``TaskGroup``) to ``CHECKPOINT_REQUESTED`` with ``checkpoint_deadline_at = now + grace``
+      while KEEPING all ``DeviceLease`` rows active/fenced until confirmation or deadline expiry.
+      Returns ``"checkpoint_requested"``.
+    - Returns ``"already_requested"`` if already in ``CHECKPOINT_REQUESTED``, or ``"noop"`` if inactive.
+    """
+    from datetime import timedelta
+
+    if attempt.status == AttemptStatus.CHECKPOINT_REQUESTED:
+        return "already_requested"
+    if attempt.status not in ATTEMPT_ACTIVE:
+        return "noop"
+    if grace_seconds <= 0 or attempt.status == AttemptStatus.ASSIGNED:
+        preempt_attempt(db, attempt, now, reason)
+        return "preempted"
+
+    deadline = now + timedelta(seconds=grace_seconds)
+    group = attempt.task.group
+    targets = [attempt]
+    if group.size > 1:
+        targets = [
+            a
+            for t in group.tasks
+            for a in t.attempt_list
+            if a.status in (AttemptStatus.RUNNING, AttemptStatus.ASSIGNED)
+        ]
+
+    for target in targets:
+        if target.status == AttemptStatus.CHECKPOINT_REQUESTED:
+            continue
+        transition(target, AttemptStatus.CHECKPOINT_REQUESTED)
+        target.checkpoint_requested_at = now
+        target.checkpoint_deadline_at = deadline
+        target.checkpoint_reason = reason
+        # Ensure lease stays valid through the checkpoint window while the agent flushes state.
+        if target.lease_expires_at is None or target.lease_expires_at < deadline:
+            target.lease_expires_at = deadline
+        emit(
+            db,
+            job_topic(target.task.job_id),
+            "attempt.checkpoint_requested",
+            task_id=target.task_id,
+            attempt_id=target.id,
+            reason=reason,
+            grace_seconds=grace_seconds,
+            deadline_at=deadline.isoformat(),
+        )
+    return "checkpoint_requested"
+
+
+def complete_checkpoint_preemption(
+    db: Session,
+    attempt: Attempt,
+    now: datetime,
+    *,
+    hard_stop: bool = False,
+) -> bool:
+    """Finalize a ``CHECKPOINT_REQUESTED`` attempt once checkpoint is saved or deadline expires (T04).
+
+    Releases fenced ``DeviceLease`` rows and requeues the task/gang without consuming a retry.
+    """
+    if attempt.status not in (AttemptStatus.CHECKPOINT_REQUESTED, AttemptStatus.RUNNING):
+        return False
+    base_reason = attempt.checkpoint_reason or "preempted"
+    reason = f"{base_reason} (checkpoint deadline expired — hard stop)" if hard_stop else f"{base_reason} (checkpoint saved)"
+    preempt_attempt(db, attempt, now, reason, checkpoint_saved=not hard_stop)
+    return True
 
 
 def _requeue(db: Session, task: Task, attempt: Attempt, now: datetime) -> list[Task]:

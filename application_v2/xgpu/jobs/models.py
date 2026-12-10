@@ -138,12 +138,19 @@ class Attempt(Base):
     allocated_cpu_cores = Column(Float, nullable=False, default=0.0, server_default="0")
     allocated_ram_mb = Column(Integer, nullable=False, default=0, server_default="0")
     allocated_gpu_uuids = Column(JSON, nullable=True)
+    # graceful preemption / drain checkpoint window (T04)
+    checkpoint_requested_at = Column(DateTime, nullable=True)
+    checkpoint_deadline_at = Column(DateTime, nullable=True)
+    checkpoint_reason = Column(Text, nullable=True)
 
     task = relationship("Task", back_populates="attempt_list")
     server = relationship("Server")
     device_leases = relationship("DeviceLease", back_populates="attempt", cascade="all, delete-orphan")
 
-    __table_args__ = (Index("ix_attempts_status_lease", "status", "lease_expires_at"),)
+    __table_args__ = (
+        Index("ix_attempts_status_lease", "status", "lease_expires_at"),
+        Index("ix_attempts_checkpoint_deadline", "status", "checkpoint_deadline_at"),
+    )
 
 
 class DeviceLease(Base):

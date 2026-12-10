@@ -3,6 +3,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from xgpu.compute.lifecycle import NodeLifecycleState
 from xgpu.compute.models import ServerStatus, ServerType, WorkerType
 from xgpu.identity.models import UserRole
 from xgpu.scheduling.selectors import PoolAccessPolicy, PoolWorkloadKind, TaintEffect
@@ -109,6 +110,10 @@ class ServerResponseSchema(BaseModel):
     worker_type: WorkerType | None
     description: str
     status: ServerStatus
+    lifecycle_state: NodeLifecycleState = NodeLifecycleState.SCHEDULABLE
+    lifecycle_reason: str | None = None
+    lifecycle_updated_at: datetime | None = None
+    drain_deadline_at: datetime | None = None
     is_shared: bool
     tasks_limit: int
     site: str
@@ -131,3 +136,23 @@ class ServerWithTokenSchema(ServerResponseSchema):
     """Returned only when a token is issued (creation, rotation): the one time it is visible."""
 
     token: str
+
+
+class NodeLifecycleReasonSchema(BaseModel):
+    reason: str | None = Field(default=None, max_length=500)
+
+
+class NodeDrainRequestSchema(BaseModel):
+    reason: str | None = Field(default=None, max_length=500)
+    grace_seconds: int = Field(default=60, ge=0, le=3600)
+
+
+class NodeQuarantineRequestSchema(BaseModel):
+    reason: str = Field(min_length=1, max_length=500)
+    drain_active: bool = True
+    grace_seconds: int = Field(default=60, ge=0, le=3600)
+
+
+class NodeUnquarantineRequestSchema(BaseModel):
+    reason: str | None = Field(default=None, max_length=500)
+    schedulable: bool = False
