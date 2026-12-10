@@ -40,6 +40,7 @@ concurrency:
 env:
   APP_DIR: application_v2
   IMAGE_NAME: render-app-backend
+  TRIVY_IMAGE: aquasec/trivy:0.75.0
   REGISTRY: ${{ vars.IMAGE_REGISTRY }}
   HELM_CHARTS_REPO: ${{ vars.HELM_CHARTS_REPO || 'TBS093A/render-app-helm-charts' }}
   HELM_CHARTS_BRANCH: ${{ vars.HELM_CHARTS_BRANCH || 'master' }}
@@ -56,7 +57,7 @@ jobs:
     env:
       SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: ${{ env.SHA }}
           fetch-depth: 0
@@ -109,11 +110,40 @@ jobs:
       # The image post-merge built, smoke-tested, scanned and UI-tested - the same bytes, not a rebuild.
       - name: Fetch the tested image (post-merge artifact)
         if: steps.version.outputs.skip == 'false' && github.event_name == 'workflow_run'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: backend-image
           run-id: ${{ github.event.workflow_run.id }}
           github-token: ${{ github.token }}
+
+      - name: Generate CycloneDX SBOM & provenance manifest (SEC05)
+        if: steps.version.outputs.skip == 'false'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          docker run --rm -v "$PWD:/src" "$TRIVY_IMAGE" fs \
+            --format cyclonedx --output /src/sbom.cdx.json "/src/$APP_DIR"
+          sbom_digest="sha256:$(sha256sum sbom.cdx.json | awk '{print $1}')"
+          if [ -f image.tar ]; then
+            art_digest="sha256:$(sha256sum image.tar | awk '{print $1}')"
+          else
+            art_digest="$sbom_digest"
+          fi
+          python3 - <<PY > provenance.json
+          import json
+          print(json.dumps({
+              "schema_version": "1",
+              "artifact_name": "$IMAGE_NAME",
+              "version": "$VERSION",
+              "repository": "$GITHUB_REPOSITORY",
+              "commit_sha": "$SHA",
+              "digest": "$art_digest",
+              "builder_workflow": "$GITHUB_WORKFLOW_REF",
+              "issuer": "https://token.actions.githubusercontent.com",
+              "sbom_digest": "$sbom_digest",
+          }, indent=2))
+          PY
 
       - name: Push image
         if: steps.version.outputs.skip == 'false'
@@ -165,7 +195,7 @@ jobs:
           rc=0
           git tag -a "v$VERSION" -m "Release v$VERSION" "$SHA" \
             && git push origin "refs/tags/v$VERSION" \
-            && gh release create "v$VERSION" --verify-tag --generate-notes --title "v$VERSION" || rc=$?
+            && gh release create "v$VERSION" sbom.cdx.json provenance.json --verify-tag --generate-notes --title "v$VERSION" || rc=$?
           python3 ci-gate.py result tag "$rc" "v$VERSION"
 
       - name: Deploy - bump render-app-helm-charts (ArgoCD)
