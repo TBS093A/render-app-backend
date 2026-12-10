@@ -361,3 +361,142 @@ def host_telemetry_summary(
         "alerts": recent_alerts,
         "logs": recent_logs,
     }
+
+
+def get_k8s_event_collector(request: Request):
+    from xgpu.telemetry.k8s_events import K8sEventCollector
+
+    collector = getattr(request.app.state, "k8s_event_collector", None)
+    if collector is None:
+        collector = K8sEventCollector()
+        request.app.state.k8s_event_collector = collector
+    return collector
+
+
+class K8sEventIngestSchema(BaseModel):
+    cluster_uid: str = Field(min_length=1, max_length=128)
+    event_uid: str = Field(min_length=1, max_length=128)
+    resource_version: str = Field(min_length=1, max_length=64)
+    count: int = Field(default=1, ge=1)
+    project_id: int | None = None
+    namespace: str = Field(min_length=1, max_length=128)
+    involved_kind: str = Field(default="Pod", max_length=64)
+    involved_name: str = Field(min_length=1, max_length=255)
+    reason: str = Field(min_length=1, max_length=128)
+    message: str = Field(min_length=1, max_length=8192)
+    event_type: str = Field(default="Normal", max_length=32)
+    node_name: str | None = Field(default=None, max_length=255)
+    job_id: str | None = Field(default=None, max_length=64)
+    attempt_id: int | None = None
+    operation_id: str | None = Field(default=None, max_length=64)
+    trace_id: str | None = Field(default=None, max_length=64)
+    collector_id: str | None = Field(default=None, max_length=128)
+
+
+@router.post("/ingest/k8s-events", status_code=201)
+def ingest_k8s_event(
+    data: K8sEventIngestSchema,
+    principal: Principal = Depends(require_principal()),
+    db: Session = Depends(get_db),
+    collector=Depends(get_k8s_event_collector),
+):
+    """Ingest Kubernetes events from single active leader with UID/resourceVersion/count deduplication (OBS03)."""
+    from xgpu.telemetry.k8s_events import K8sEventRecord
+
+    project_id = _resolve_authorized_project(db, principal, data.project_id)
+    rec = K8sEventRecord(
+        cluster_uid=data.cluster_uid,
+        event_uid=data.event_uid,
+        resource_version=data.resource_version,
+        count=data.count,
+        project_id=project_id,
+        namespace=data.namespace,
+        involved_kind=data.involved_kind,
+        involved_name=data.involved_name,
+        reason=data.reason,
+        message=data.message,
+        event_type=data.event_type,
+        node_name=data.node_name,
+        job_id=data.job_id,
+        attempt_id=data.attempt_id,
+        operation_id=data.operation_id,
+        trace_id=data.trace_id,
+    )
+    accepted = collector.ingest(rec, collector_id=data.collector_id)
+    return {"accepted": accepted, "event": rec.to_dict()}
+
+
+@router.get("/timeline")
+def correlated_error_timeline(
+    project_id: int | None = None,
+    job_id: str | None = None,
+    attempt_id: int | None = None,
+    operation_id: str | None = None,
+    trace_id: str | None = None,
+    node_name: str | None = None,
+    limit: int = 100,
+    principal: Principal = Depends(require_principal()),
+    db: Session = Depends(get_db),
+    store: InMemoryTelemetryStore = Depends(get_telemetry_store),
+    collector=Depends(get_k8s_event_collector),
+):
+    """Unified correlated Error Timeline separating k8s_events, api_audit, and domain_events (OBS03)."""
+    from xgpu.audit.models import AuditEvent
+
+    auth_project = _resolve_authorized_project(db, principal, project_id)
+    capped = max(1, min(limit, 200))
+
+    k8s_events = collector.query(
+        project_id=auth_project,
+        job_id=job_id,
+        attempt_id=attempt_id,
+        operation_id=operation_id,
+        node_name=node_name,
+        limit=capped,
+    )
+
+    audit_q = db.query(AuditEvent)
+    if auth_project is not None:
+        audit_q = audit_q.filter(AuditEvent.project_id == auth_project)
+    audit_rows = audit_q.order_by(AuditEvent.occurred_at.desc()).limit(capped).all()
+    api_audit = [
+        {
+            "stream": "api_audit",
+            "id": r.id,
+            "action": r.action,
+            "resource_type": r.resource_type,
+            "resource_id": r.resource_id,
+            "actor_type": r.actor_type,
+            "actor_id": r.actor_id,
+            "occurred_at": r.occurred_at.isoformat() if r.occurred_at else None,
+        }
+        for r in audit_rows
+    ]
+
+    domain_alerts = store.list_alerts(project_id=auth_project, limit=capped)
+    logs = store.query_logs(
+        project_id=auth_project,
+        trace_id=trace_id,
+        operation_id=operation_id,
+        limit=capped,
+    )
+    if job_id is not None:
+        logs = [lg for lg in logs if lg.get("job_id") == job_id or (operation_id and lg.get("operation_id") == operation_id)]
+
+    # Distributed trace requires explicit instrumentation — NEVER fabricated from stdout logs (OBS03)
+    spans = store.get_trace(trace_id=trace_id, project_id=auth_project) if trace_id else []
+    return {
+        "project_id": auth_project,
+        "cloud_audit_status": "unavailable",
+        "streams": {
+            "k8s_events": k8s_events,
+            "api_audit": api_audit,
+            "domain_events": domain_alerts,
+        },
+        "logs": logs,
+        "trace": {
+            "trace_id": trace_id,
+            "instrumented": len(spans) > 0,
+            "spans": spans,
+        },
+    }
