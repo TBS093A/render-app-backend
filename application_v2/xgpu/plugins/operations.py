@@ -129,6 +129,27 @@ def submit_operation(
     if effective_project_id is not None:
         require_project_access(db, principal, effective_project_id, write=op.mutating)
 
+    if op.admission_required:
+        from xgpu.admission.service import verify_dispatch_admission
+
+        if effective_project_id is None:
+            raise HTTPException(
+                status_code=403,
+                detail=f"Operation {op.name!r} requires a project_id for digest-pinned admission verification",
+            )
+        digest = artifact_digest or str(input_payload.get("artifact_digest") or "")
+        verify_dispatch_admission(
+            db,
+            project_id=effective_project_id,
+            artifact_digest=digest,
+            commit_sha=input_payload.get("commit_sha") or (target_revision or None),
+            adapter_version=input_payload.get("adapter_version"),
+            runtime_profile=str(input_payload.get("runtime_profile") or "untrusted_workload"),
+            dependency_digest=input_payload.get("dependency_digest"),
+            registry_ref=input_payload.get("registry_ref"),
+            now=now,
+        )
+
     _validate_input_schema(op, input_payload)
 
     # Idempotency check (PLG04): same (project_id, plugin_id, operation_name, idempotency_key) -> single op

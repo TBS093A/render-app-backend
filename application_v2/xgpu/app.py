@@ -192,6 +192,7 @@ def create_app(
         allow_headers=["*"],
     )
 
+    from xgpu.admission.api import router as admission_router
     from xgpu.agent.api import router as agent_router
     from xgpu.audit.api import router as audit_router
     from xgpu.billing.api import router as billing_router
@@ -218,6 +219,7 @@ def create_app(
         tenancy_router,
         secrets_router,
         audit_router,
+        admission_router,
         catalog_router,
         compute_router,
         compute_import_router,

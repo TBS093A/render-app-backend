@@ -65,6 +65,7 @@ def unit_of_work() -> Iterator[Session]:
 
 def import_all_models() -> None:
     """Import every model module so Base.metadata is complete (Alembic, create_all, relationships)."""
+    from xgpu.admission import models as _admission  # noqa: F401
     from xgpu.audit import models as _audit  # noqa: F401
     from xgpu.billing import models as _billing  # noqa: F401
     from xgpu.catalog import models as _catalog  # noqa: F401
