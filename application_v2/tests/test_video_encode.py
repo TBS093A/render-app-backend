@@ -41,7 +41,10 @@ def test_video_encode_end_to_end(api):
     api.schedule()
     assignment = api.heartbeat(node)["assignments"][0]
     assert assignment["workload_type"] == "video-encode"
-    assert assignment["requirements"] == {"gpu": False, "min_gpu_memory_mb": 0}
+    assert assignment["requirements"]["gpu"] is False
+    assert assignment["requirements"]["gpu_count"] == 0
+    assert assignment["requirements"]["min_gpu_memory_mb"] == 0
+    assert assignment["allocation"]["gpu_uuids"] == []
     assert [i["path"] for i in assignment["inputs"]] == [f"/work/in/frames/00000{n}.png" for n in (1, 2, 3)]
     assert assignment["inputs"][0]["url"].endswith("frame_0001.png?signature=fake")
     command = assignment["command"]
