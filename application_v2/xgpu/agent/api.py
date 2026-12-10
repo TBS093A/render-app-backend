@@ -91,7 +91,7 @@ def update_self(
     }
 
 
-def _assignment_payload(db: Session, attempt: Attempt, storage: Storage) -> dict:
+def _build_assignment(db: Session, attempt: Attempt, storage: Storage):
     task = attempt.task
     job = task.job
     workload = get_workload(job.workload_type)
@@ -105,6 +105,12 @@ def _assignment_payload(db: Session, attempt: Attempt, storage: Storage) -> dict
     assignment = workload.build_assignment(
         AssignmentContext(job=job, task=task, attempt=attempt, peers=peers, storage=storage)
     )
+    return job, task, workload, assignment
+
+
+def _assignment_payload(db: Session, attempt: Attempt, storage: Storage) -> dict:
+    job, task, workload, assignment = _build_assignment(db, attempt, storage)
+    settings = get_settings()
     req = workload.requirements(workload.parse(job.params))
     return {
         "protocol_version": 2,
@@ -114,7 +120,8 @@ def _assignment_payload(db: Session, attempt: Attempt, storage: Storage) -> dict
         "workload_type": job.workload_type,
         "rank": task.rank,
         "group_size": task.group.size,
-        "lease_seconds": get_settings().lease_seconds,
+        "lease_seconds": settings.lease_seconds,
+        "presign_expires_in_seconds": settings.presign_seconds,
         # Full declarative requirements (backward-compatible with v1 agents reading gpu / min_gpu_memory_mb)
         "requirements": req.to_wire(),
         # Exact reserved hardware devices and CPU/RAM limits assigned by the scheduler (R02)
@@ -187,6 +194,41 @@ def heartbeat(
         "heartbeat_interval_seconds": max(1, settings.lease_seconds // 4),
         # the owner can change it at any time (PUT /servers/{id}); agents size their slots by it
         "tasks_limit": server.tasks_limit,
+    }
+
+
+@router.post("/attempts/{attempt_id}/transfer-refresh")
+def refresh_transfer_credentials(
+    attempt_id: int,
+    server: Server = Depends(get_current_server),
+    db: Session = Depends(get_db),
+    storage: Storage = Depends(get_storage),
+):
+    """Re-mint short-lived presigned transfer URLs/policies for an active, leased attempt (T01).
+
+    Refuses attempts owned by another node (404), non-active attempts (409), or attempts whose
+    lease has already expired (409).
+    """
+    attempt = service.lock_attempt(db, attempt_id)
+    if attempt is None or attempt.server_id != server.id:
+        raise HTTPException(status_code=404, detail="Attempt not found")
+
+    now = datetime.utcnow()
+    if attempt.status not in ATTEMPT_ACTIVE:
+        raise HTTPException(status_code=409, detail=f"Attempt is no longer active ({attempt.status.value})")
+    if attempt.lease_expires_at is None or attempt.lease_expires_at <= now:
+        raise HTTPException(status_code=409, detail="Attempt lease has expired")
+
+    job, _task, _workload, assignment = _build_assignment(db, attempt, storage)
+    settings = get_settings()
+    _mark_alive(server, now)
+    db.commit()
+    return {
+        "attempt_id": attempt.id,
+        "expires_in_seconds": settings.presign_seconds,
+        "inputs": assignment.inputs,
+        "outputs": assignment.outputs,
+        "log": {"upload": storage.presign_put(service.attempt_log_key(job, attempt.id))},
     }
 
 
