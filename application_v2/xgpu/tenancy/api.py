@@ -278,17 +278,40 @@ def add_or_update_project_member(
     principal: Principal = Depends(require_principal("projects:manage")),
     db: Session = Depends(get_db),
 ):
+    from xgpu.audit.service import record_audit
+
     _require_project_manager(db, principal, project_id)
     if db.get(User, data.user_id) is None:
         raise HTTPException(status_code=404, detail="User not found")
     existing = project_member(db, project_id, data.user_id)
     if existing is not None:
+        prev_role = existing.role.value
         existing.role = data.role
+        record_audit(
+            db,
+            actor=principal,
+            action="project.member.updated",
+            resource_type="project_member",
+            resource_id=existing.id,
+            project_id=project_id,
+            before={"user_id": data.user_id, "role": prev_role},
+            after={"user_id": data.user_id, "role": data.role.value},
+        )
         db.commit()
         db.refresh(existing)
         return ProjectMemberResponseSchema.model_validate(existing)
     member = ProjectMember(project_id=project_id, user_id=data.user_id, role=data.role)
     db.add(member)
+    db.flush()
+    record_audit(
+        db,
+        actor=principal,
+        action="project.member.added",
+        resource_type="project_member",
+        resource_id=member.id,
+        project_id=project_id,
+        after={"user_id": data.user_id, "role": data.role.value},
+    )
     db.commit()
     db.refresh(member)
     return ProjectMemberResponseSchema.model_validate(member)
@@ -302,6 +325,8 @@ def remove_project_member(
     db: Session = Depends(get_db),
 ):
     """Remove a user from a project and immediately revoke their project-scoped access tokens (G01)."""
+    from xgpu.audit.service import record_audit
+
     _require_project_manager(db, principal, project_id)
     member = project_member(db, project_id, user_id)
     if member is None:
@@ -318,8 +343,20 @@ def remove_project_member(
         )
         if other_owners == 0:
             raise HTTPException(status_code=409, detail="Cannot remove the last project owner; transfer ownership first")
+    prev_role = member.role.value
+    member_id = member.id
     db.delete(member)
     revoked_tokens = revoke_user_project_tokens(db, project_id=project_id, user_id=user_id)
+    record_audit(
+        db,
+        actor=principal,
+        action="project.member.removed",
+        resource_type="project_member",
+        resource_id=member_id,
+        project_id=project_id,
+        before={"user_id": user_id, "role": prev_role},
+        after={"revoked_tokens": revoked_tokens},
+    )
     db.commit()
     return {"message": "Member removed", "revoked_tokens": revoked_tokens}
 
@@ -334,6 +371,8 @@ def create_service_account(
     principal: Principal = Depends(require_principal("service_accounts:manage")),
     db: Session = Depends(get_db),
 ):
+    from xgpu.audit.service import record_audit
+
     _require_project_manager(db, principal, project_id)
     sa = ServiceAccount(
         project_id=project_id,
@@ -343,10 +382,20 @@ def create_service_account(
     )
     db.add(sa)
     try:
-        db.commit()
+        db.flush()
     except IntegrityError:
         db.rollback()
         raise HTTPException(status_code=409, detail=f"Service account '{data.name}' already exists in this project")
+    record_audit(
+        db,
+        actor=principal,
+        action="service_account.created",
+        resource_type="service_account",
+        resource_id=sa.id,
+        project_id=project_id,
+        after={"name": sa.name},
+    )
+    db.commit()
     db.refresh(sa)
     return ServiceAccountResponseSchema.model_validate(sa)
 
@@ -376,6 +425,8 @@ def create_service_account_token(
     principal: Principal = Depends(require_principal("service_accounts:manage")),
     db: Session = Depends(get_db),
 ):
+    from xgpu.audit.service import record_audit
+
     _require_project_manager(db, principal, project_id)
     sa = db.query(ServiceAccount).filter(ServiceAccount.id == sa_id, ServiceAccount.project_id == project_id).first()
     if sa is None or not sa.is_active:
@@ -394,6 +445,16 @@ def create_service_account_token(
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
+    record_audit(
+        db,
+        actor=principal,
+        action="token.issued",
+        resource_type="access_token",
+        resource_id=record.id,
+        project_id=project_id,
+        after={"name": record.name, "kind": record.principal_kind.value, "scopes": record.scopes},
+        secret_values=(secret,),
+    )
     db.commit()
     db.refresh(record)
     return AccessTokenWithSecretSchema(**AccessTokenResponseSchema.model_validate(record).model_dump(), token=secret)
@@ -406,6 +467,8 @@ def revoke_service_account(
     principal: Principal = Depends(require_principal("service_accounts:manage")),
     db: Session = Depends(get_db),
 ):
+    from xgpu.audit.service import record_audit
+
     _require_project_manager(db, principal, project_id)
     sa = db.query(ServiceAccount).filter(ServiceAccount.id == sa_id, ServiceAccount.project_id == project_id).first()
     if sa is None:
@@ -416,6 +479,16 @@ def revoke_service_account(
     db.query(AccessToken).filter(
         AccessToken.service_account_id == sa.id, AccessToken.revoked_at.is_(None)
     ).update({"revoked_at": now}, synchronize_session=False)
+    record_audit(
+        db,
+        actor=principal,
+        action="service_account.revoked",
+        resource_type="service_account",
+        resource_id=sa.id,
+        project_id=project_id,
+        before={"name": sa.name, "is_active": True},
+        after={"is_active": False},
+    )
     db.commit()
     return {"message": "Service account revoked"}
 
@@ -429,6 +502,8 @@ def create_personal_access_token(
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
+    from xgpu.audit.service import record_audit
+
     if "admin:users" in data.scopes and not current_user.is_admin:
         raise HTTPException(status_code=403, detail="Only admins may mint tokens with admin:users scope")
     if data.project_id is not None and not current_user.is_admin:
@@ -446,6 +521,16 @@ def create_personal_access_token(
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
+    record_audit(
+        db,
+        actor=current_user,
+        action="token.issued",
+        resource_type="access_token",
+        resource_id=record.id,
+        project_id=data.project_id,
+        after={"name": record.name, "kind": record.principal_kind.value, "scopes": record.scopes},
+        secret_values=(secret,),
+    )
     db.commit()
     db.refresh(record)
     return AccessTokenWithSecretSchema(**AccessTokenResponseSchema.model_validate(record).model_dump(), token=secret)
@@ -472,6 +557,8 @@ def revoke_token_by_id(
     db: Session = Depends(get_db),
 ):
     """Immediately revoke a PAT or ServiceAccount token."""
+    from xgpu.audit.service import record_audit
+
     record = db.get(AccessToken, token_id)
     if record is None:
         raise HTTPException(status_code=404, detail="Access token not found")
@@ -482,5 +569,14 @@ def revoke_token_by_id(
         if not principal.is_admin and record.user_id != principal.user_id:
             raise HTTPException(status_code=403, detail="Not enough permissions")
     revoke_access_token(db, record)
+    record_audit(
+        db,
+        actor=principal,
+        action="token.revoked",
+        resource_type="access_token",
+        resource_id=record.id,
+        project_id=record.project_id,
+        before={"name": record.name, "kind": record.principal_kind.value},
+    )
     db.commit()
     return {"message": "Access token revoked"}
