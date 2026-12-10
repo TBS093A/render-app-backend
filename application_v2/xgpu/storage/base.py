@@ -36,6 +36,15 @@ class Storage(Protocol):
     def read(self, key: str, max_bytes: int) -> bytes:
         """Content of one small object; raises when it is missing or larger than ``max_bytes``."""
 
+    def put_bytes(self, key: str, data: bytes) -> str | None:
+        """Write a small object (e.g. manifest JSON) and return its version/etag if supported."""
+
+    def copy(self, src_key: str, dst_key: str) -> str | None:
+        """Server-side copy ``src_key`` -> ``dst_key`` (for immutable publishing); returns version/etag."""
+
+    def sha256(self, key: str) -> str:
+        """SHA-256 hex digest of the stored object at ``key``."""
+
     def ping(self) -> None:
         """Verify storage reachability without mutating state."""
 
@@ -48,6 +57,7 @@ class FakeStorage:
         self.bucket = bucket
         self.objects: set[str] = set()
         self.contents: dict[str, bytes] = {}
+        self.versions: dict[str, int] = {}
 
     def ensure_bucket(self) -> None:
         pass
@@ -56,6 +66,23 @@ class FakeStorage:
         """Simulate a client upload."""
         self.objects.add(key)
         self.contents[key] = data
+        self.versions[key] = self.versions.get(key, 0) + 1
+
+    def put_bytes(self, key: str, data: bytes) -> str | None:
+        self.put(key, data)
+        return f"v{self.versions[key]}"
+
+    def copy(self, src_key: str, dst_key: str) -> str | None:
+        if src_key not in self.objects:
+            raise FileNotFoundError(src_key)
+        return self.put_bytes(dst_key, self.contents.get(src_key, b""))
+
+    def sha256(self, key: str) -> str:
+        import hashlib
+
+        if key not in self.objects:
+            raise FileNotFoundError(key)
+        return hashlib.sha256(self.contents.get(key, b"")).hexdigest()
 
     def read(self, key: str, max_bytes: int) -> bytes:
         if key not in self.objects:
@@ -81,7 +108,10 @@ class FakeStorage:
         return {key: len(self.contents.get(key, b"")) for key in self.list(prefix)}
 
     def delete_prefix(self, prefix: str) -> None:
-        self.objects = {key for key in self.objects if not key.startswith(prefix)}
+        for key in list(self.objects):
+            if key.startswith(prefix):
+                self.objects.discard(key)
+                self.contents.pop(key, None)
 
     def ping(self) -> None:
         return None
@@ -155,6 +185,31 @@ class MinioStorage:
         finally:
             response.close()
             response.release_conn()
+
+    def put_bytes(self, key: str, data: bytes) -> str | None:
+        import io
+
+        result = self._client.put_object(self._bucket, key, io.BytesIO(data), length=len(data))
+        return getattr(result, "version_id", None) or getattr(result, "etag", None)
+
+    def copy(self, src_key: str, dst_key: str) -> str | None:
+        from minio.commonconfig import CopySource
+
+        result = self._client.copy_object(self._bucket, dst_key, CopySource(self._bucket, src_key))
+        return getattr(result, "version_id", None) or getattr(result, "etag", None)
+
+    def sha256(self, key: str) -> str:
+        import hashlib
+
+        digest = hashlib.sha256()
+        response = self._client.get_object(self._bucket, key)
+        try:
+            for chunk in response.stream(65_536):
+                digest.update(chunk)
+        finally:
+            response.close()
+            response.release_conn()
+        return digest.hexdigest()
 
     def delete_prefix(self, prefix: str) -> None:
         from minio.deleteobjects import DeleteObject

@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 _ORM = {"protected_namespaces": (), "from_attributes": True}
 
@@ -124,6 +124,9 @@ class DatasetResponseSchema(BaseModel):
     name: str
     description: str | None = None
     path: str
+    published_prefix: str | None = None
+    active_version: int = 0
+    manifest_sha256: str | None = None
     is_public: bool
     sealed: bool
     sealed_at: datetime | None = None
@@ -132,5 +135,26 @@ class DatasetResponseSchema(BaseModel):
     job_id: str | None = None
     created_at: datetime
     upload: UploadPolicy | None = None  # only while open, for the owner / project writer
+
+    model_config = _ORM
+
+    @model_validator(mode="after")
+    def _use_published_prefix_as_path(self) -> "DatasetResponseSchema":
+        if self.published_prefix:
+            self.path = self.published_prefix
+        return self
+
+
+class DatasetVersionResponseSchema(BaseModel):
+    id: int
+    dataset_id: int
+    version: int
+    parent_version_id: int | None = None
+    published_prefix: str
+    manifest_sha256: str
+    file_count: int
+    size_bytes: int
+    diff_summary: dict | None = None
+    published_at: datetime
 
     model_config = _ORM

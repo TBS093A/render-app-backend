@@ -34,7 +34,15 @@ from xgpu.workloads.base import (
     permille_progress,
     register,
 )
-from xgpu.workloads.inputs import dataset_files, dataset_inputs, readable_dataset
+from xgpu.workloads.checkpoints import CheckpointPolicy
+from xgpu.workloads.inputs import (
+    CHECKPOINTS,
+    RESUME_DIR,
+    dataset_files,
+    dataset_inputs,
+    readable_dataset,
+    resume_inputs,
+)
 from xgpu.workloads.outputs import METRICS_FILE, stored_metrics
 
 ITEMS_DIR = f"{WORK_IN}/items"
@@ -57,6 +65,32 @@ class LoraFinetuneParams(AiModelParams):
     )
     load_in_4bit: bool = Field(default=False, description="QLoRA: the base model quantised to 4 bits (CUDA only)")
     merge: bool = Field(default=False, description="Save the base model with the adapter merged in")
+    checkpoint_every_steps: int = Field(
+        default=50,
+        ge=0,
+        le=100_000,
+        description="Save a durable checkpoint every N steps (0 saves at each epoch boundary)",
+    )
+    checkpoint_keep_last: int = Field(
+        default=2, ge=1, le=20, description="Retention limit for recent committed checkpoint generations"
+    )
+    checkpoint_keep_best_metric: str | None = Field(
+        default=None,
+        max_length=64,
+        description="Optional eval metric to retain best checkpoint (e.g. eval_loss)",
+    )
+    resume_from_checkpoint: bool = Field(
+        default=True,
+        description="Automatically resume from the latest committed checkpoint generation on retry/preemption",
+    )
+
+    def checkpoint_policy(self) -> CheckpointPolicy:
+        return CheckpointPolicy(
+            save_every_steps=self.checkpoint_every_steps,
+            keep_last=self.checkpoint_keep_last,
+            keep_best_metric=self.checkpoint_keep_best_metric,
+            resume_from_latest=self.resume_from_checkpoint,
+        )
 
 class LoraFinetune(AiModelWorkload):
     name = "lora-finetune"
@@ -89,9 +123,12 @@ class LoraFinetune(AiModelWorkload):
         return f"{job.user_id}/ai_models/jobs/{job.id}/"
 
     def script_args(self, params: LoraFinetuneParams, stored: dict, start: int, end: int) -> dict:
+        policy = params.checkpoint_policy()
         return {
             "items": ITEMS_DIR,
             "out": WORK_OUT,
+            "resume_dir": RESUME_DIR,
+            "checkpoint_policy": policy.to_dict(),
             **params.model_dump(
                 include={
                     "epochs",
@@ -107,12 +144,23 @@ class LoraFinetune(AiModelWorkload):
                     "target_modules",
                     "load_in_4bit",
                     "merge",
+                    "checkpoint_every_steps",
+                    "checkpoint_keep_last",
+                    "checkpoint_keep_best_metric",
+                    "resume_from_checkpoint",
                 }
             ),
         }
 
+    def output_sync_dirs(self, params: LoraFinetuneParams) -> list[str]:
+        return [CHECKPOINTS]
+
     def item_inputs(self, ctx, start: int, end: int) -> list[dict[str, str]]:
-        return dataset_inputs(ctx.storage, ctx.job.params["_inputs"], range(start, end + 1), ITEMS_DIR)
+        params: LoraFinetuneParams = self.parse(ctx.job.params)
+        items = dataset_inputs(ctx.storage, ctx.job.params["_inputs"], range(start, end + 1), ITEMS_DIR)
+        if params.resume_from_checkpoint and not ctx.task.is_check:
+            items += resume_inputs(ctx.storage, self.output_prefix(ctx.job))
+        return items
 
     def progress(self, start: int, end: int) -> dict:
         return permille_progress()
