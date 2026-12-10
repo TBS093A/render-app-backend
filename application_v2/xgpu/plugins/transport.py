@@ -2,10 +2,17 @@
 
 from __future__ import annotations
 
+import json
+import urllib.error
+import urllib.request
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
-import httpx
+
+def _validate_http_url(url: str) -> str:
+    if not (url.startswith("http://") or url.startswith("https://")):
+        raise ValueError(f"Plugin URL must use http:// or https:// scheme: {url!r}")
+    return url
 
 
 @dataclass(frozen=True)
@@ -57,21 +64,23 @@ class PluginTransport(Protocol):
 
 
 class HttpPluginTransport:
-    """Production HTTP adapter for out-of-process plugins (ADR A01)."""
+    """Production zero-dependency HTTP adapter for out-of-process plugins (ADR A01)."""
 
     def health_check(self, base_url: str, *, timeout_seconds: float = 3.0) -> PluginHealthResult:
-        url = base_url.rstrip("/") + "/health"
+        url = _validate_http_url(base_url.rstrip("/") + "/health")
+        req = urllib.request.Request(url, method="GET")  # noqa: S310
         try:
-            resp = httpx.get(url, timeout=timeout_seconds)
-            if resp.status_code == 200:
-                body = resp.json() if resp.content else {}
+            with urllib.request.urlopen(req, timeout=timeout_seconds) as resp:  # noqa: S310
+                raw = resp.read()
+                body = json.loads(raw.decode("utf-8")) if raw else {}
                 return PluginHealthResult(
                     healthy=True,
-                    status_code=200,
+                    status_code=resp.status,
                     detail=body.get("status", "ok"),
                     version=body.get("version"),
                 )
-            return PluginHealthResult(healthy=False, status_code=resp.status_code, detail=resp.text[:300])
+        except urllib.error.HTTPError as exc:
+            return PluginHealthResult(healthy=False, status_code=exc.code, detail=exc.read().decode("utf-8", "replace")[:300])
         except Exception as exc:
             return PluginHealthResult(healthy=False, status_code=None, detail=f"{type(exc).__name__}: {exc}")
 
@@ -86,32 +95,36 @@ class HttpPluginTransport:
         correlation_id: str,
         timeout_seconds: float = 10.0,
     ) -> PluginExecutionResult:
-        url = base_url.rstrip("/") + "/operations/execute"
+        url = _validate_http_url(base_url.rstrip("/") + "/operations/execute")
         headers = {
             "Authorization": f"Bearer {delegation_token}",
             "X-Request-Id": correlation_id,
+            "Content-Type": "application/json",
         }
-        body = {
-            "operation_id": operation_id,
-            "operation_name": operation_name,
-            "input": payload,
-        }
+        body = json.dumps(
+            {
+                "operation_id": operation_id,
+                "operation_name": operation_name,
+                "input": payload,
+            }
+        ).encode("utf-8")
+        req = urllib.request.Request(url, data=body, headers=headers, method="POST")  # noqa: S310
         try:
-            resp = httpx.post(url, json=body, headers=headers, timeout=timeout_seconds)
-            if resp.status_code >= 400:
+            with urllib.request.urlopen(req, timeout=timeout_seconds) as resp:  # noqa: S310
+                data = json.loads(resp.read().decode("utf-8"))
                 return PluginExecutionResult(
-                    status="FAILED",
-                    error=f"Plugin returned HTTP {resp.status_code}: {resp.text[:300]}",
+                    status=str(data.get("status", "RUNNING")),
+                    output=data.get("output"),
+                    error=data.get("error"),
+                    steps=list(data.get("steps") or []),
+                    progress=float(data.get("progress", 0.0)),
+                    logs_url=data.get("logs_url"),
+                    artifacts=list(data.get("artifacts") or []),
                 )
-            data = resp.json()
+        except urllib.error.HTTPError as exc:
             return PluginExecutionResult(
-                status=str(data.get("status", "RUNNING")),
-                output=data.get("output"),
-                error=data.get("error"),
-                steps=list(data.get("steps") or []),
-                progress=float(data.get("progress", 0.0)),
-                logs_url=data.get("logs_url"),
-                artifacts=list(data.get("artifacts") or []),
+                status="FAILED",
+                error=f"Plugin returned HTTP {exc.code}: {exc.read().decode('utf-8', 'replace')[:300]}",
             )
         except Exception as exc:
             return PluginExecutionResult(status="FAILED", error=f"Plugin transport error: {type(exc).__name__}: {exc}")
@@ -126,15 +139,22 @@ class HttpPluginTransport:
         correlation_id: str,
         timeout_seconds: float = 10.0,
     ) -> dict[str, Any]:
-        url = base_url.rstrip("/") + f"/capabilities/{capability_name}"
+        url = _validate_http_url(base_url.rstrip("/") + f"/capabilities/{capability_name}")
         headers = {
             "Authorization": f"Bearer {delegation_token}",
             "X-Request-Id": correlation_id,
+            "Content-Type": "application/json",
         }
-        resp = httpx.post(url, json=payload, headers=headers, timeout=timeout_seconds)
-        if resp.status_code >= 400:
-            raise RuntimeError(f"Plugin capability HTTP {resp.status_code}: {resp.text[:300]}")
-        return resp.json()
+        req = urllib.request.Request(  # noqa: S310
+            url, data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST"
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout_seconds) as resp:  # noqa: S310
+                return json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            raise RuntimeError(
+                f"Plugin capability HTTP {exc.code}: {exc.read().decode('utf-8', 'replace')[:300]}"
+            ) from exc
 
 
 class FakePluginTransport:
