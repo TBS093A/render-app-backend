@@ -66,16 +66,23 @@ def submit_job(
     priority: int = 0,
     idempotency_key: str | None = None,
     *,
+    placement: dict | None = None,
     pipeline_id: str | None = None,
     pipeline_step: int | None = None,
     sweep_id: str | None = None,
     sweep_trial: int | None = None,
     endpoint_id: str | None = None,
 ) -> Job:
+    from xgpu.scheduling.selectors import PlacementConstraints
+
     workload = get_workload(workload_type)
     if workload.internal and endpoint_id is None:
         raise WorkloadError(f"{workload_type} is started by the platform, not submitted as a job")
     check_priority(user, priority)
+    try:
+        parsed_placement = PlacementConstraints.from_dict(placement)
+    except ValueError as exc:
+        raise WorkloadError(f"Invalid placement constraints: {exc}") from exc
     params = workload.validate(db, user, raw_params or {})
     try:
         workload.requirements(params)
@@ -91,6 +98,7 @@ def submit_job(
         priority=priority,
         status=JobStatus.PENDING,
         idempotency_key=idempotency_key,
+        placement=parsed_placement.to_dict() if not parsed_placement.is_empty else None,
         pipeline_id=pipeline_id,
         pipeline_step=pipeline_step,
         sweep_id=sweep_id,

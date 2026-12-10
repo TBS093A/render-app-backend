@@ -52,6 +52,8 @@ class Job(Base):
     sweep_trial = Column(Integer, nullable=True)
     # Set for the replicas of an inference endpoint.
     endpoint_id = Column(String(36), ForeignKey("inference_endpoints.id", ondelete="SET NULL"), nullable=True, index=True)
+    # Declarative compute pool / selector / toleration constraints (S03)
+    placement = Column(JSON, nullable=True)
 
     __table_args__ = (UniqueConstraint("user_id", "idempotency_key", name="uq_jobs_user_idempotency_key"),)
 
@@ -74,6 +76,11 @@ class TaskGroup(Base):
         Enum(TaskStatus, name="task_group_status"), nullable=False, default=TaskStatus.PENDING, index=True
     )
     site = Column(String, nullable=True)  # site the gang was placed on
+    # Structured pending diagnosis persisted by the reconciler (S04)
+    pending_reason = Column(String(64), nullable=True)
+    pending_detail = Column(String(500), nullable=True)
+    pending_histogram = Column(JSON, nullable=True)
+    last_schedule_attempt_at = Column(DateTime, nullable=True)
 
     job = relationship("Job", back_populates="groups")
     tasks = relationship("Task", back_populates="group", order_by="Task.rank")
