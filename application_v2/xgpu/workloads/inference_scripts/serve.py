@@ -52,9 +52,8 @@ def image(data):
 def answer(run, data):
     task = args["task"]
     if task == "text-generation":
-        tokens = max(1, min(int(data.get("max_new_tokens", 128)), MAX_NEW_TOKENS))
         generated = run(
-            str(data["prompt"]), max_new_tokens=tokens, return_full_text=False
+            _text_input(run, data), max_new_tokens=_max_new_tokens(data), return_full_text=False
         )
         return {"text": generated[0]["generated_text"]}
     if task == "embeddings":
@@ -108,11 +107,33 @@ def _extract_prompt(data):
     return prompt
 
 
+def _max_new_tokens(data):
+    return max(1, min(int(data.get("max_new_tokens") or data.get("max_tokens") or 128), MAX_NEW_TOKENS))
+
+
+def _messages(data):
+    if isinstance(data.get("messages"), list) and data["messages"]:
+        return [
+            {"role": str(m.get("role", "user")), "content": str(m.get("content", ""))}
+            for m in data["messages"]
+        ]
+    return [{"role": "user", "content": str(data.get("prompt") or "")}]
+
+
+def _text_input(run, data):
+    """What the model reads: a chat model gets its chat template (an instruct model given bare
+    text often answers with its end token at once: an empty reply); any other the plain prompt."""
+    tokenizer = getattr(run, "tokenizer", None)
+    if tokenizer is not None and getattr(tokenizer, "chat_template", None):
+        return tokenizer.apply_chat_template(_messages(data), tokenize=False, add_generation_prompt=True)
+    return _extract_prompt(data)
+
+
 def _answer_transformers_stream(run, data, name):
     from transformers import TextIteratorStreamer
 
-    prompt = _extract_prompt(data)
-    tokens = max(1, min(int(data.get("max_new_tokens") or data.get("max_tokens") or 128), MAX_NEW_TOKENS))
+    prompt = _text_input(run, data)
+    tokens = _max_new_tokens(data)
     tokenizer = getattr(run, "tokenizer", None)
     if tokenizer is None:
         out = answer(run, data)
