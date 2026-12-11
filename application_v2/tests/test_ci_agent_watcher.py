@@ -616,6 +616,48 @@ def test_fetch_resolved_comment_ids_paginates_review_threads():
     assert client._fetch_resolved_comment_ids("TBS093A/xgpu-backend", 84) == {101, 201}
 
 
+def test_failed_resume_releases_claim_for_retry_within_budget(tmp_path: pathlib.Path):
+    spec = _base_spec(tmp_path, max_attempts=3)
+    store = watcher.WatcherStateStore(spec.resolved_state_dir())
+    failed_snap = watcher.RunSnapshot(
+        run_id=999111,
+        status="completed",
+        conclusion="failure",
+        head_sha=spec.commit_sha,
+        url="https://github.com/TBS093A/xgpu-backend/actions/runs/999111",
+    )
+    gh = _FakeGitHub([failed_snap], pr_head_sha=spec.commit_sha, local_head_sha=spec.commit_sha)
+
+    # First delivery exits non-zero -> resume_error, claim released
+    d1 = watcher.evaluate_and_act(
+        spec, failed_snap, gh, store, trigger_mode="full_gate", exec_fn=lambda *a, **kw: _FakeProc(1)
+    )
+    assert d1.action == "resume_error"
+    assert store.attempts_used(spec) == 1
+
+    # Second delivery raises launch exception -> resume_error, claim released
+    def _boom(*a, **kw):
+        raise OSError("claude binary not found")
+
+    d2 = watcher.evaluate_and_act(spec, failed_snap, gh, store, trigger_mode="full_gate", exec_fn=_boom)
+    assert d2.action == "resume_error"
+    assert store.attempts_used(spec) == 2
+
+    # Third delivery succeeds within budget (3/3) -> resumed, claim permanently held
+    d3 = watcher.evaluate_and_act(
+        spec, failed_snap, gh, store, trigger_mode="full_gate", exec_fn=lambda *a, **kw: _FakeProc(0)
+    )
+    assert d3.action == "resumed"
+    assert store.attempts_used(spec) == 3
+
+    # Fourth delivery hits budget limit
+    d4 = watcher.evaluate_and_act(
+        spec, failed_snap, gh, store, trigger_mode="full_gate", exec_fn=lambda *a, **kw: _FakeProc(0)
+    )
+    assert d4.action == "skipped_budget"
+
+
+
 
 
 

@@ -610,11 +610,14 @@ class WatcherStateStore:
     def _key(self, spec: WatchSpec) -> str:
         return f"{spec.repo}#pr-{spec.pr_number}:{spec.session_id}"
 
+    def _claim_path(self, claim_key: str) -> pathlib.Path:
+        safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", claim_key)
+        return self.claims_dir / f"{safe}.claim"
+
     def try_claim(self, claim_key: str) -> bool:
         """Atomically claim a callback key via O_CREAT|O_EXCL so duplicates never double-resume."""
         self.claims_dir.mkdir(parents=True, exist_ok=True)
-        safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", claim_key)
-        claim_path = self.claims_dir / f"{safe}.claim"
+        claim_path = self._claim_path(claim_key)
         try:
             fd = os.open(str(claim_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
         except FileExistsError:
@@ -625,6 +628,11 @@ class WatcherStateStore:
         finally:
             os.close(fd)
         return True
+
+    def release_claim(self, claim_key: str) -> None:
+        """Release a callback claim when resume execution fails so retries within budget can proceed."""
+        with contextlib.suppress(FileNotFoundError):
+            self._claim_path(claim_key).unlink()
 
     @contextlib.contextmanager
     def worktree_lock(self) -> Iterator[bool]:
@@ -840,17 +848,38 @@ def _execute_resume(
             increment_attempt=True,
         )
         runner = exec_fn or subprocess.run
-        proc = runner(cmd, cwd=spec.workdir, check=False)
-        rc = getattr(proc, "returncode", 0)
+        try:
+            proc = runner(cmd, cwd=spec.workdir, check=False)
+            rc = int(getattr(proc, "returncode", 0))
+        except Exception as exc:
+            store.release_claim(claim_key)
+            detail = f"{adapter.name} attempt {attempt_no} launch error: {exc}"
+            store.record_outcome(spec, status="resume_error", detail=detail, report_path=str(report_path))
+            return WatchDecision(
+                action="resume_error",
+                detail=detail,
+                report_path=str(report_path),
+                command=tuple(cmd),
+            )
+        if rc != 0:
+            store.release_claim(claim_key)
+            detail = f"{adapter.name} attempt {attempt_no} exited with code {rc}"
+            store.record_outcome(spec, status="resume_error", detail=detail, report_path=str(report_path))
+            return WatchDecision(
+                action="resume_error",
+                detail=detail,
+                report_path=str(report_path),
+                command=tuple(cmd),
+            )
         store.record_outcome(
             spec,
-            status="resumed" if rc == 0 else "resume_error",
-            detail=f"{adapter.name} attempt {attempt_no} exited with code {rc}",
+            status="resumed",
+            detail=f"{adapter.name} attempt {attempt_no} exited with code 0",
             report_path=str(report_path),
         )
         return WatchDecision(
             action="resumed",
-            detail=f"Resumed {adapter.name} session {spec.session_id} (attempt {attempt_no}, exit {rc})",
+            detail=f"Resumed {adapter.name} session {spec.session_id} (attempt {attempt_no}, exit 0)",
             report_path=str(report_path),
             command=tuple(cmd),
         )
