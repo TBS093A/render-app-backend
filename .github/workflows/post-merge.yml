@@ -1,7 +1,7 @@
 # POST-MERGE = release qualification of the merged develop commit:
 #
 #   gate:    the full PRE-MERGE gate again (the merge result is not the PR head); keeps the image
-#   ui-e2e:  the UI tests of render-app-frontend (its reusable ui-e2e.yml) against THIS backend
+#   ui-e2e:  the UI tests of xgpu-frontend (its reusable ui-e2e.yml) against THIS backend
 #            image and the latest frontend release - an API change that breaks the UI stops here,
 #            before a release, instead of surfacing in the next frontend PR
 #
@@ -28,7 +28,7 @@ jobs:
 
   ui-e2e:
     needs: [gate]
-    uses: TBS093A/render-app-frontend/.github/workflows/ui-e2e.yml@develop
+    uses: TBS093A/xgpu-frontend/.github/workflows/ui-e2e.yml@develop
     with:
-      backend_image: render-app-backend:${{ github.sha }}
+      backend_image: xgpu-backend:${{ github.sha }}
       backend_image_artifact: backend-image

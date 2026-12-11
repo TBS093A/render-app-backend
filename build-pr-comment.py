@@ -7,7 +7,7 @@ Env: COMMIT_SHA, CI_MODE ("gate" on pre-merge/post-merge, "delivery" on the merg
 release), BUILD_RESULT, BUILD_NUMBER, BUILD_URL. A row missing from gate-results.json is
 "not run": an earlier job failed, or the step was skipped.
 
-Same file in render-app-backend and render-app-frontend - keep them in sync."""
+Same file in xgpu-backend and xgpu-frontend - keep them in sync."""
 import json
 import os
 

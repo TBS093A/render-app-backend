@@ -14,7 +14,7 @@ The config is a credential: it is stored apart from the job's params (``_jit_con
 API) and reaches only the node running the attempt. The runner image is the operator's
 (``XGPU_CI_RUNNER_IMAGE``). Unlike the other workloads it needs the internet (GitHub, packages),
 a writable root and its image's own user, so nodes run it only when their agent lists the
-``ci-runner`` capability and allows internet access (render-app-scripts: ``XGPU_ALLOW_INTERNET``).
+``ci-runner`` capability and allows internet access (xgpu-agent: ``XGPU_ALLOW_INTERNET``).
 """
 
 from __future__ import annotations

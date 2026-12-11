@@ -5,7 +5,7 @@ boundaries, and state ownership model for XGPU.
 
 ## 1. Architectural Principles
 
-- **Small Core, Independent Plugins (A01):** `xgpu-core` (`TBS093A/render-app-backend`) owns
+- **Small Core, Independent Plugins (A01):** `xgpu-core` (`TBS093A/xgpu-backend`) owns
   identity/authz, resource inventory, job scheduling/execution, async operations, audit trail,
   and the unified MCP catalog. Integration plugins run as **separate out-of-process services**
   in their own repositories; the API server never hot-loads arbitrary third-party code.
@@ -29,12 +29,12 @@ boundaries, and state ownership model for XGPU.
 
 | Repository | Responsibility | Primary Data Owner | Core Integration |
 | --- | --- | --- | --- |
-| `TBS093A/render-app-backend` (`xgpu-core`) | Identity/authz, compute inventory, scheduler, jobs, billing, audit, plugin registry, MCP gateway | `core_pg` (PostgreSQL), `object_storage` (artifacts) | Authoritative API & event outbox |
-| `TBS093A/render-app-scripts` | Go node agent (`xgpu-agent`) & workload container images | Ephemeral attempt workspaces on worker host | Agent heartbeat/assignment protocol |
-| `TBS093A/render-app-frontend` | Compiled web console (dashboard, plugin & operation views) | Stateless client | Core REST & WebSocket APIs |
-| `TBS093A/render-app-helm-charts` | Kubernetes deployment manifests for control plane | Declarative Helm values | Cluster deployment |
-| `TBS093A/xgpu-infra` | Host import (local-lab), Terraform/Ansible runners, K8s connector, collector profiles | `git` (intent), `terraform_backend` (tfstate/locks), `plugin_db` (workflow state) | Syncs inventory projections via versioned Core API; never writes core DB tables directly |
-| `TBS093A/xgpu-harness` | Governed AI agent/bot deployments, pluggable engine adapters, sessions & tool policy | `plugin_db` (bot definitions, policies, session history) | Calls `xgpu-infra` capabilities via Core; exports `harness.*` operations to MCP |
+| `TBS093A/xgpu-backend` (`xgpu-core`) | Identity/authz, compute inventory, scheduler, jobs, billing, audit, plugin registry, MCP gateway | `core_pg` (PostgreSQL), `object_storage` (artifacts) | Authoritative API & event outbox |
+| `TBS093A/xgpu-agent` | Go node agent (`xgpu-agent`) & workload container images | Ephemeral attempt workspaces on worker host | Agent heartbeat/assignment protocol |
+| `TBS093A/xgpu-frontend` | Compiled web console (dashboard, plugin & operation views) | Stateless client | Core REST & WebSocket APIs |
+| `TBS093A/xgpu-helm-charts` | Kubernetes deployment manifests for control plane | Declarative Helm values | Cluster deployment |
+| `TBS093A/xgpu-plugin-infra` | Host import (local-lab), Terraform/Ansible runners, K8s connector, collector profiles | `git` (intent), `terraform_backend` (tfstate/locks), `plugin_db` (workflow state) | Syncs inventory projections via versioned Core API; never writes core DB tables directly |
+| `TBS093A/xgpu-plugin-harness` | Governed AI agent/bot deployments, pluggable engine adapters, sessions & tool policy | `plugin_db` (bot definitions, policies, session history) | Calls `xgpu-infra` capabilities via Core; exports `harness.*` operations to MCP |
 
 ## 3. Manifest v1 Schema (`schema_version = "1"`)
 

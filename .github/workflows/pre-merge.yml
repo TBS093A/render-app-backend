@@ -7,7 +7,7 @@
 #
 # Runs once per PR to develop (pull_request only: a push to a PR branch no longer runs it twice),
 # or by hand on any branch. post-merge.yml calls this same workflow on develop, then runs the UI
-# tests of render-app-frontend against the candidate image; release.yml starts only after
+# tests of xgpu-frontend against the candidate image; release.yml starts only after
 # post-merge is green. UI tests are not part of PR checks (pipeline split, see README "CI").
 #
 # Make "pre-merge / pre-merge gate" a required status check on develop (branch protection),
@@ -247,7 +247,7 @@ jobs:
           docker build \
             --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.revision=$SHA" \
-            -t "render-app-backend:$SHA" "$APP_DIR"
+            -t "xgpu-backend:$SHA" "$APP_DIR"
       - name: smoke test - startup hooks (Alembic migrations, super admin) + /openapi.json + /metrics
         env:
           SHA: ${{ github.sha }}
@@ -260,7 +260,7 @@ jobs:
             -e REDIS_URL=redis://localhost:6379 \
             -e XGPU_SUPER_ADMIN_USERNAME=admin -e XGPU_SUPER_ADMIN_PASSWORD=admin \
             -e XGPU_SUPER_ADMIN_EMAIL=admin@example.com \
-            "render-app-backend:$SHA"
+            "xgpu-backend:$SHA"
           rc=1
           for _ in $(seq 1 30); do
             if curl -fsS -o /dev/null http://localhost:9090/openapi.json; then rc=0; break; fi
@@ -277,7 +277,7 @@ jobs:
           SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          docker save -o image.tar "render-app-backend:$SHA"
+          docker save -o image.tar "xgpu-backend:$SHA"
           docker run --rm -v "$PWD:/out" "$TRIVY_IMAGE" image \
             --input /out/image.tar \
             --format json --output /out/trivy-image-report.json \
@@ -292,7 +292,7 @@ jobs:
             gate-results.json
             trivy-image-report.json
           if-no-files-found: ignore
-      # the release candidate, for the UI tests of post-merge (render-app-frontend ui-e2e.yml)
+      # the release candidate, for the UI tests of post-merge (xgpu-frontend ui-e2e.yml)
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: ${{ inputs.keep_image }}
         with:

@@ -71,7 +71,7 @@ def build_echo_test_manifest() -> PluginManifest:
         name="XGPU Echo Test Plugin",
         version="1.0.0",
         kind=PluginKind.INTEGRATION,
-        repository="TBS093A/render-app-backend",
+        repository="TBS093A/xgpu-backend",
         core_api_range=">=2.0.0,<3.0.0",
         tool_namespace="echo",
         scopes=("echo:read", "echo:run"),
