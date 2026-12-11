@@ -94,7 +94,7 @@ def test_ranks_start_together_with_the_master_address_of_rank_0(api):
     # rank 0 writes the output and syncs its checkpoints while running; the others write apart
     assert first["outputs"]["sync_dirs"] == ["checkpoints"]
     assert first["outputs"]["prefix"].endswith(f"/datasets/{job_id}/")
-    assert second["outputs"]["prefix"].endswith(f"/datasets/{job_id}/ranks/1/") and "sync_dirs" not in second["outputs"]
+    assert second["outputs"]["prefix"].endswith(f"/datasets/{job_id}/ranks/1/attempts/{second['attempt_id']}/") and "sync_dirs" not in second["outputs"]
 
 
 def test_a_single_node_keeps_the_sandbox_without_network(api):

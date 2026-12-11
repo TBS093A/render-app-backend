@@ -85,6 +85,25 @@ def dataset_files(storage, dataset: Dataset, extensions: frozenset[str] | None =
                 )
             return keys
 
+    if dataset.job_id:
+        from xgpu.workloads.outputs import read_published_manifest_by_ids
+
+        published = read_published_manifest_by_ids(storage, dataset.user_id, dataset.job_id)
+        if published and published["files"]:
+            keys = sorted(
+                entry["key"]
+                for entry in published["files"]
+                if extensions is None or extension(entry["key"]) in extensions
+            )
+            if not keys:
+                wanted = f" ({', '.join(sorted(extensions))})" if extensions else ""
+                raise WorkloadError(f"Dataset {dataset.name!r} has no input files{wanted}")
+            if len(keys) > MAX_INPUT_FILES:
+                raise WorkloadError(
+                    f"Dataset {dataset.name!r} has {len(keys)} files; a job takes at most {MAX_INPUT_FILES}"
+                )
+            return keys
+
     keys = [key for key in storage.list(dataset.storage_prefix) if extensions is None or extension(key) in extensions]
     if not keys:
         wanted = f" ({', '.join(sorted(extensions))})" if extensions else ""

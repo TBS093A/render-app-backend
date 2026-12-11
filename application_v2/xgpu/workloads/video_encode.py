@@ -105,8 +105,22 @@ class VideoEncode(Workload):
         return render
 
     def resolve(self, db, params: VideoEncodeParams, storage) -> dict:
-        prefix = self._render(db, params).storage_prefix
-        frames = render_frames(storage.list(prefix), prefix)
+        from xgpu.workloads.outputs import read_published_manifest_by_ids
+
+        render = self._render(db, params)
+        prefix = render.storage_prefix
+        frames: list[str] = []
+        if render.job_id:
+            manifest = read_published_manifest_by_ids(storage, render.user_id, render.job_id)
+            if manifest and manifest["files"]:
+                frames = sorted(
+                    entry["key"]
+                    for entry in manifest["files"]
+                    if "/" not in entry["name"]
+                    and posixpath.splitext(entry["name"])[1].lstrip(".").lower() in FRAME_EXTENSIONS
+                )
+        if not frames:
+            frames = render_frames(storage.list(prefix), prefix)
         if not frames:
             raise WorkloadError("The render has no frames to encode")
         if len(frames) > MAX_FRAMES:
@@ -157,10 +171,18 @@ class VideoEncode(Workload):
         return job.params["_output_prefix"]  # the render's video/ folder, fixed at submission
 
     def finalize(self, db, storage, job) -> dict:
+        from xgpu.workloads.outputs import resolve_task_output_key
+
         params: VideoEncodeParams = self.parse(job.params)
+        work_task = next((t for t in job.tasks if not t.is_check), None)
+        video_key = (
+            resolve_task_output_key(storage, self.output_prefix(job), work_task, self.output_file(params))
+            if work_task is not None
+            else self.output_prefix(job) + self.output_file(params)
+        )
         return {
             "render_id": params.render_id,
-            "video": self.output_prefix(job) + self.output_file(params),
+            "video": video_key,
             "frames": len(job.params["_frames"]),
         }
 

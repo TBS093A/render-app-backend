@@ -26,6 +26,14 @@ BLEND = frozenset({"blend"})
 class RenderEngine(str, enum.Enum):
     CYCLES = "CYCLES"
     BLENDER_EEVEE = "BLENDER_EEVEE"
+    BLENDER_EEVEE_NEXT = "BLENDER_EEVEE_NEXT"
+
+    @property
+    def blender_cli_name(self) -> str:
+        # Blender 4.2+ renamed BLENDER_EEVEE -> BLENDER_EEVEE_NEXT; accept both in API, emit 4.2-valid engine name.
+        if self == RenderEngine.BLENDER_EEVEE:
+            return RenderEngine.BLENDER_EEVEE_NEXT.value
+        return self.value
 
 
 class RenderDevice(str, enum.Enum):
@@ -65,11 +73,15 @@ def scene_settings(params: BlenderSceneParams) -> list[str]:
 
 
 def blender_command(params: BlenderSceneParams, python: str | None, args: list[str]) -> list[str]:
-    """``blender -b <scene> [--python-expr python] <args>`` plus the Cycles device."""
-    command = ["blender", "-b", SCENE_PATH]
+    """``blender -b <scene> -E <engine> [--python-expr python] <args>`` plus Cycles device.
+
+    Blender evaluates CLI arguments strictly left-to-right, so ``-E <engine>`` MUST precede
+    ``--python-expr`` (which may invoke ``bpy.ops.render.render()``) and render flags (``-a``).
+    """
+    command = ["blender", "-b", SCENE_PATH, "-E", params.engine.blender_cli_name]
     if python:
         command += ["--python-expr", python]
-    command += ["-E", params.engine.value, *args]
+    command += [*args]
     if params.engine == RenderEngine.CYCLES:
         command += ["--", "--cycles-device", params.device.value]
     return command

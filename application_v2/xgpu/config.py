@@ -93,6 +93,7 @@ class Settings:
     # and below min_reputation a node gets no more work from other users.
     verify_rate: float = field(default_factory=lambda: _float("XGPU_VERIFY_RATE", 0.1))
     verify_probation: int = field(default_factory=lambda: _int("XGPU_VERIFY_PROBATION", 5))
+    verify_deadline_seconds: int = field(default_factory=lambda: _int("XGPU_VERIFY_DEADLINE_SECONDS", 300))
     min_reputation: float = field(default_factory=lambda: _float("XGPU_MIN_REPUTATION", 0.3))
 
     # GPU-hour credits (xgpu.billing). Off: usage is still metered, nothing is refused.

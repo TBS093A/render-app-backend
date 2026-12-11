@@ -132,7 +132,7 @@ def test_dataset_job_through_the_api(api, storage):
     api.schedule()
     (assignment,) = api.heartbeat(node)["assignments"]
     prefix = f"{job['user_id']}/datasets/{job['id']}/"
-    assert assignment["outputs"]["prefix"] == prefix
+    assert assignment["outputs"]["prefix"] == f"{prefix}attempts/{assignment['attempt_id']}/"
     assert assignment["progress"]["pattern"] == r"Synth:(\d+)"
     assert assignment["inputs"][0]["path"] == "/work/in/scene.blend"
     api.event(node, assignment["attempt_id"], status="RUNNING")

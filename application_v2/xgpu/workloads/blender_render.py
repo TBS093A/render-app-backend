@@ -110,9 +110,12 @@ class BlenderRender(BlenderWorkload):
         return {"frame_start": frame, "frame_end": frame}
 
     def compare(self, storage, job, task, check) -> str | None:
+        from xgpu.workloads.outputs import resolve_task_output_key
+
         params: BlenderRenderParams = self.parse(job.params)
         name = frame_file(check.spec["frame_start"], params.output_format)
-        return compare_stored_frames(storage, self.output_prefix(job) + name, check_prefix(job, check) + name)
+        original_key = resolve_task_output_key(storage, self.output_prefix(job), task, name)
+        return compare_stored_frames(storage, original_key, check_prefix(job, check) + name)
 
     def finalize(self, db, storage, job) -> dict:
         params: BlenderRenderParams = self.parse(job.params)

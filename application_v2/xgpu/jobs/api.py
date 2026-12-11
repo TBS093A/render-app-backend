@@ -341,6 +341,62 @@ def refresh_job_transfer_links(
     }
 
 
+@router.get("/jobs/{job_id}/logs")
+def job_logs(
+    job_id: str,
+    principal: Principal = Depends(require_principal("jobs:read")),
+    db: Session = Depends(get_db),
+    storage: Storage = Depends(get_storage),
+):
+    """Structured log summary across job attempts (tail + presigned full log URL when uploaded)."""
+    job = load_readable(db, principal, JOBS, job_id)
+    attempts = sorted(
+        (attempt for task in job.tasks for attempt in task.attempt_list),
+        key=lambda a: a.id,
+    )
+    items = []
+    for attempt in attempts:
+        key = service.attempt_log_key(job, attempt.id)
+        log_url = storage.presign_get(key) if key in storage.list(key) else None
+        items.append(
+            {
+                "attempt_id": attempt.id,
+                "task_id": attempt.task_id,
+                "status": attempt.status.value,
+                "log_tail": list(attempt.log_tail or []),
+                "log_url": log_url,
+            }
+        )
+    latest_tail = items[-1]["log_tail"] if items else []
+    return {"job_id": job.id, "status": job.status.value, "attempts": items, "log_tail": latest_tail}
+
+
+@router.get("/jobs/{job_id}/outputs/manifest")
+def job_outputs_manifest(
+    job_id: str,
+    principal: Principal = Depends(require_principal("jobs:read")),
+    db: Session = Depends(get_db),
+    storage: Storage = Depends(get_storage),
+):
+    """Published manifest of accepted output files per task attempt (immune to stale/late retries)."""
+    from xgpu.workloads.outputs import read_published_manifest
+
+    job = load_readable(db, principal, JOBS, job_id)
+    prefix = get_workload(job.workload_type).output_prefix(job)
+    if prefix is None:
+        raise HTTPException(status_code=404, detail="This workload stores no output files")
+    manifest = read_published_manifest(storage, job)
+    if manifest is None:
+        raise HTTPException(status_code=404, detail="Output manifest has not been published yet")
+    return {
+        **manifest,
+        "files": [
+            {**entry, "url": storage.presign_get(entry["key"])}
+            for entry in manifest["files"]
+        ],
+    }
+
+
 @router.get("/jobs/{job_id}/outputs", response_model=Page[FileSchema])
 def job_outputs(
     job_id: str,
@@ -351,11 +407,22 @@ def job_outputs(
     storage: Storage = Depends(get_storage),
 ):
     """Files the job produced (all of them, or those in ``folder``, e.g. ``labels/``), in name
-    order, each with a presigned download link."""
+    order, each with a presigned download link. When an accepted manifest is published, only
+    files from accepted attempts are returned (late uploads from lost retries are ignored)."""
+    from xgpu.pagination import page_of
+    from xgpu.workloads.outputs import read_published_manifest
+
     job = load_readable(db, principal, JOBS, job_id)
     prefix = get_workload(job.workload_type).output_prefix(job)
     if prefix is None:
         raise HTTPException(status_code=404, detail="This workload stores no output files")
+    manifest = read_published_manifest(storage, job)
+    if manifest is not None and manifest["files"]:
+        matched = sorted(
+            (entry for entry in manifest["files"] if not folder or entry["name"].startswith(folder)),
+            key=lambda e: e["name"],
+        )
+        return page_of(matched, params, lambda e: {"name": e["name"], "url": storage.presign_get(e["key"])})
     return file_page(storage, prefix, folder, params)
 
 

@@ -147,10 +147,18 @@ class Photogrammetry(Workload):
         )
 
     def finalize(self, db, storage, job) -> dict:
+        from xgpu.workloads.outputs import resolve_task_output_key
+
         params: PhotogrammetryParams = self.parse(job.params)
         prefix = self.output_prefix(job)
-        path = prefix + MODEL_FILE
-        size_mb = storage.sizes(prefix).get(path, 0) / 2**20
+        work_task = next((t for t in job.tasks if not t.is_check), None)
+        path = (
+            resolve_task_output_key(storage, prefix, work_task, MODEL_FILE)
+            if work_task is not None
+            else prefix + MODEL_FILE
+        )
+        size_prefix = path.rsplit("/", 1)[0] + "/"
+        size_mb = storage.sizes(size_prefix).get(path, 0) / 2**20
         model = ThreeDModel(
             user_id=job.user_id,
             name=params.name or f"{params.method.value} {job.id[:8]}",

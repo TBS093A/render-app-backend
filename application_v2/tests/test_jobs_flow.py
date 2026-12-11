@@ -43,7 +43,7 @@ def test_blender_render_end_to_end(api):
     assert len(first["allocation"]["gpu_uuids"]) == 1
     assert first["command"][:3] == ["blender", "-b", "/work/in/scene.blend"]
     assert first["inputs"][0]["url"].endswith(model["path"] + "?signature=fake")
-    assert first["outputs"]["prefix"] == f"{job['user_id']}/renders/{job['id']}/"
+    assert first["outputs"]["prefix"] == f"{job['user_id']}/renders/{job['id']}/attempts/{first['attempt_id']}/"
     assert first["progress"]["pattern"] == r"Fra:(\d+)"
 
     # Already-delivered attempts are not delivered again while the agent reports them as running.

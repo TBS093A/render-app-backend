@@ -248,6 +248,27 @@ def query_run_metric_series(
     )
 
 
+@router.get("/experiments/v1/runs/{run_id}/manifest")
+def export_run_manifest(
+    run_id: str,
+    principal: Principal = Depends(require_principal()),
+    db: Session = Depends(get_db),
+):
+    """Export the immutable RunManifest for reproducible re-execution / CLI export-manifest (M04 + X01)."""
+    run = db.get(ExperimentRun, run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="Run not found")
+    require_project_access(db, principal, run.project_id, write=False)
+    if not run.manifest:
+        raise HTTPException(status_code=404, detail="Run does not have a recorded RunManifest")
+    return {
+        "run_id": run.id,
+        "experiment_id": run.experiment_id,
+        "project_id": run.project_id,
+        "manifest": run.manifest,
+    }
+
+
 @router.post("/experiments/v1/runs/{run_id}/clone")
 def clone_run_reproducible(
     run_id: str,

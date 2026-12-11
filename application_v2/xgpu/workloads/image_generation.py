@@ -96,10 +96,11 @@ class ImageGeneration(AiModelWorkload):
     # --- result verification: one random image of the chunk, generated again elsewhere --------
 
     def compare(self, storage, job, task, check) -> str | None:
+        from xgpu.workloads.outputs import resolve_task_output_key
+
         name = image_file(check.spec["start"])
-        return compare_stored_frames(
-            storage, self.output_prefix(job) + name, check_prefix(job, check) + name, tolerance=TOLERANCE
-        )
+        original_key = resolve_task_output_key(storage, self.output_prefix(job), task, name)
+        return compare_stored_frames(storage, original_key, check_prefix(job, check) + name, tolerance=TOLERANCE)
 
     def finalize(self, db, storage, job) -> dict:
         params: ImageGenerationParams = self.parse(job.params)

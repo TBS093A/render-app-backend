@@ -83,3 +83,103 @@ def stored_metrics(storage, key: str) -> dict[str, float]:
     }
 
 
+# --- Retry-safe per-attempt output isolation & published manifest (Review #2) --------------------
+
+MANIFEST_FILE = "_accepted_manifest.json"
+MAX_MANIFEST_BYTES = 2 * 1024 * 1024
+
+
+def attempt_output_prefix(base_prefix: str, attempt_id: int) -> str:
+    """Isolated storage prefix for a single attempt so stale/late retries never overwrite accepted results."""
+    base = base_prefix.rstrip("/") + "/"
+    return f"{base}attempts/{attempt_id}/"
+
+
+def published_manifest_key_for(user_id: int, job_id: str) -> str:
+    return f"{user_id}/manifests/{job_id}/{MANIFEST_FILE}"
+
+
+def published_manifest_key(job) -> str:
+    return published_manifest_key_for(job.user_id, job.id)
+
+
+def resolve_task_output_key(storage, base_prefix: str, task, rel_name: str) -> str:
+    """Resolve a task's output key, preferring the winning attempt's isolated attempt prefix."""
+    from xgpu.jobs.domain import AttemptStatus
+
+    attempts = getattr(task, "attempt_list", None) or ()
+    winner = next((a for a in reversed(attempts) if a.status == AttemptStatus.SUCCEEDED), None)
+    if winner is not None:
+        iso_prefix = attempt_output_prefix(base_prefix, winner.id)
+        iso_key = iso_prefix + rel_name
+        if iso_key in storage.list(iso_prefix):
+            return iso_key
+    return base_prefix.rstrip("/") + "/" + rel_name
+
+
+def publish_accepted_outputs(storage, job, base_prefix: str) -> dict:
+    """Publish an immutable manifest of files produced strictly by each task's SUCCEEDED attempt."""
+    from xgpu.jobs.domain import AttemptStatus
+
+    base = base_prefix.rstrip("/") + "/"
+    accepted_attempts: dict[str, int] = {}
+    files: list[dict] = []
+
+    work_tasks = sorted((t for t in job.tasks if not t.is_check), key=lambda t: t.index)
+    for task in work_tasks:
+        winner = next((a for a in reversed(task.attempt_list) if a.status == AttemptStatus.SUCCEEDED), None)
+        if winner is None:
+            continue
+        accepted_attempts[str(task.id)] = winner.id
+        iso_prefix = attempt_output_prefix(base, winner.id)
+        for key in sorted(storage.list(iso_prefix)):
+            rel = key.removeprefix(iso_prefix)
+            if not rel:
+                continue
+            files.append({"name": rel, "key": key, "attempt_id": winner.id, "task_id": task.id})
+
+    # Legacy compatibility: if tests/workloads wrote directly into base_prefix outside attempts/<id>/,
+    # include those root files ONLY when no isolated attempt files exist.
+    if not files:
+        attempts_root = f"{base}attempts/"
+        for key in sorted(storage.list(base)):
+            if key.startswith(attempts_root):
+                continue
+            rel = key.removeprefix(base)
+            if rel:
+                files.append({"name": rel, "key": key, "attempt_id": None, "task_id": None})
+
+    manifest = {
+        "version": 1,
+        "job_id": job.id,
+        "prefix": base,
+        "accepted_attempts": accepted_attempts,
+        "files": files,
+    }
+    storage.put(published_manifest_key(job), json.dumps(manifest, sort_keys=True).encode("utf-8"))
+    return manifest
+
+
+def read_published_manifest_by_ids(storage, user_id: int, job_id: str) -> dict | None:
+    """Read the published accepted-outputs manifest for ``(user_id, job_id)`` if present."""
+    key = published_manifest_key_for(user_id, job_id)
+    try:
+        raw = storage.read(key, MAX_MANIFEST_BYTES)
+    except Exception:
+        return None
+    try:
+        parsed = json.loads(raw)
+    except Exception:
+        return None
+    if not isinstance(parsed, dict) or not isinstance(parsed.get("files"), list):
+        return None
+    return parsed
+
+
+def read_published_manifest(storage, job) -> dict | None:
+    """Read the published accepted-outputs manifest if present; None if not yet published."""
+    return read_published_manifest_by_ids(storage, job.user_id, job.id)
+
+
+
+
