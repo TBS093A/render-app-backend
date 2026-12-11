@@ -619,21 +619,51 @@ class WatcherStateStore:
 
     @contextlib.contextmanager
     def worktree_lock(self) -> Iterator[bool]:
-        """Acquire a non-blocking atomic worktree lock so two agents never run simultaneously in one workdir."""
+        """Acquire an OS-managed non-blocking exclusive worktree lock (auto-released by kernel on crash/SIGTERM)."""
         self.state_dir.mkdir(parents=True, exist_ok=True)
         lock_path = self.state_dir / "active-resume.lock"
+        fh = open(lock_path, "a+b")
+        acquired = False
         try:
-            fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
-        except FileExistsError:
-            yield False
-            return
-        try:
-            os.write(fd, str(os.getpid()).encode("utf-8"))
-            os.close(fd)
+            if os.name == "nt":
+                import msvcrt
+
+                try:
+                    fh.seek(0)
+                    msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+                    acquired = True
+                except OSError:
+                    acquired = False
+            else:
+                import fcntl
+
+                try:
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    acquired = True
+                except BlockingIOError:
+                    acquired = False
+            if not acquired:
+                yield False
+                return
+            fh.seek(0)
+            fh.truncate()
+            fh.write(f"{os.getpid()}\n".encode("utf-8"))
+            fh.flush()
             yield True
         finally:
-            with contextlib.suppress(FileNotFoundError):
-                lock_path.unlink()
+            if acquired:
+                if os.name == "nt":
+                    import msvcrt
+
+                    with contextlib.suppress(OSError):
+                        fh.seek(0)
+                        msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+                else:
+                    import fcntl
+
+                    with contextlib.suppress(OSError):
+                        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+            fh.close()
 
     def record_watch_started(self, spec: WatchSpec) -> None:
         data = self._load()

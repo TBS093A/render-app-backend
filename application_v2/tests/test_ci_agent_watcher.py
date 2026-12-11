@@ -533,4 +533,41 @@ def test_cli_github_client_fails_closed_when_review_comments_fetch_fails():
     assert state.is_completed is False
 
 
+def test_worktree_lock_auto_recovers_after_owner_sigkill(tmp_path: pathlib.Path):
+    import subprocess
+
+    state_dir = tmp_path / ".xgpu-ci-watcher"
+    child_code = (
+        f"import importlib.util, pathlib, sys, time; "
+        f"spec = importlib.util.spec_from_file_location('w', {str(_SCRIPT_PATH)!r}); "
+        f"w = importlib.util.module_from_spec(spec); sys.modules['w'] = w; spec.loader.exec_module(w); "
+        f"store = w.WatcherStateStore(pathlib.Path({str(state_dir)!r})); "
+        f"ctx = store.worktree_lock(); locked = ctx.__enter__(); "
+        f"print('LOCKED' if locked else 'FAILED', flush=True); time.sleep(60)"
+    )
+    proc = subprocess.Popen(
+        [sys.executable, "-c", child_code],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert proc.stdout is not None
+        assert proc.stdout.readline().strip() == "LOCKED"
+        store = watcher.WatcherStateStore(state_dir)
+        # While child is alive, lock is held
+        with store.worktree_lock() as held_while_alive:
+            assert held_while_alive is False
+        # Hard-kill child (finally never runs) -> kernel releases lock immediately
+        proc.kill()
+        proc.wait(timeout=5)
+        with store.worktree_lock() as recovered:
+            assert recovered is True
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
+
+
+
 
