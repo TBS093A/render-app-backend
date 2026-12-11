@@ -116,6 +116,35 @@ services:
       - "${XGPU_PORT:-8080}:8080"
     restart: unless-stopped
 
+  # --- plugin services (opt in: COMPOSE_PROFILES=plugins, or docker compose --profile plugins) ----
+  # Install each in the UI (Plugins -> Available on GitHub) with its service URL, e.g.
+  # http://xgpu-plugin-infra:8000. They share the backend's delegation key (falls back to
+  # SECRET_KEY like the backend does outside production).
+  xgpu-plugin-infra:
+    image: ghcr.io/tbs093a/xgpu-plugin-infra:${XGPU_PLUGIN_INFRA_TAG:-latest}
+    profiles: [plugins]
+    environment: &plugin-env
+      XGPU_ENV: ${XGPU_ENV:-development}
+      XGPU_DELEGATION_SECRET: ${XGPU_DELEGATION_SECRET:-${SECRET_KEY}}
+    volumes:
+      - plugin-infra:/data
+    restart: unless-stopped
+
+  xgpu-plugin-harness:
+    image: ghcr.io/tbs093a/xgpu-plugin-harness:${XGPU_PLUGIN_HARNESS_TAG:-latest}
+    profiles: [plugins]
+    environment: *plugin-env
+    restart: unless-stopped
+
+  xgpu-plugin-artex:
+    image: ghcr.io/tbs093a/xgpu-plugin-artex:${XGPU_PLUGIN_ARTEX_TAG:-latest}
+    profiles: [plugins]
+    environment:
+      <<: *plugin-env
+      XGPU_ARTEX_EMITTER_SECRET: ${XGPU_ARTEX_EMITTER_SECRET:-}  # required: openssl rand -hex 32
+    restart: unless-stopped
+
 volumes:
   postgres:
   minio:
+  plugin-infra:
