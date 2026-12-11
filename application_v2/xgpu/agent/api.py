@@ -43,6 +43,9 @@ class AgentSelfSchema(BaseModel):
     labels: dict[str, str] | None = None
     # how the other nodes of the site reach this one (an overlay IP or host name); gangs need it
     address: str | None = Field(default=None, max_length=255, pattern=r"^[A-Za-z0-9][A-Za-z0-9.:-]*$")
+    # the agent's build (release version or commit) and runner; older agents send neither
+    agent_version: str | None = Field(default=None, max_length=64)
+    runner: str | None = Field(default=None, max_length=16)
 
 
 class HeartbeatSchema(BaseModel):
@@ -87,6 +90,9 @@ def update_self(
         server.address = data.address
     if data.labels is not None:
         server.labels = data.labels
+    # set every registration: an agent too old to say stays visibly unknown, not a stale version
+    server.agent_version = data.agent_version
+    server.agent_runner = data.runner
     _mark_alive(server, datetime.utcnow())
     emit(db, server_topic(server.id), "server.online", server_id=server.id)
     db.commit()
