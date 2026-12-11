@@ -155,6 +155,8 @@ class CodexReviewState:
         return self.status == "completed"
 
     def blocking_findings(self, min_severity: str = DEFAULT_CODEX_MIN_SEVERITY) -> tuple[CodexFinding, ...]:
+        if self.is_completed and not self.has_unresolved_findings and not self.security_has_unresolved:
+            return ()
         return tuple(f for f in self.findings if f.meets_threshold(min_severity))
 
 
@@ -162,8 +164,10 @@ def parse_codex_state_from_comments(
     issue_comments: list[dict[str, Any]],
     review_comments: list[dict[str, Any]],
     commit_sha: str,
+    *,
+    resolved_comment_ids: set[int] | frozenset[int] = frozenset(),
 ) -> CodexReviewState:
-    """Parse ``chatgpt-codex-connector[bot]`` state metadata and inline findings for ``commit_sha``."""
+    """Parse ``chatgpt-codex-connector[bot]`` state metadata and unresolved inline findings for ``commit_sha``."""
     state_payload: dict[str, Any] | None = None
     for comment in reversed(issue_comments):
         login = ((comment.get("user") or {}).get("login") or "").lower()
@@ -183,6 +187,9 @@ def parse_codex_state_from_comments(
         login = ((rc.get("user") or {}).get("login") or "").lower()
         if login not in CODEX_BOT_LOGINS:
             continue
+        comment_id = int(rc.get("id") or 0)
+        if comment_id and comment_id in resolved_comment_ids:
+            continue
         body = rc.get("body") or ""
         if "codex-code-review-finding" not in body and "codex-security-review-finding" not in body:
             continue
@@ -195,7 +202,7 @@ def parse_codex_state_from_comments(
         title = title_match.group(1).strip() if title_match else body.splitlines()[0].strip()[:120]
         findings.append(
             CodexFinding(
-                comment_id=int(rc.get("id") or 0),
+                comment_id=comment_id,
                 severity=severity,
                 path=str(rc.get("path") or ""),
                 line=rc.get("line") or rc.get("original_line"),
@@ -217,13 +224,18 @@ def parse_codex_state_from_comments(
         # Summary comment still reflects an older commit; treat current SHA as pending.
         return CodexReviewState(commit_sha=commit_sha, status="pending", findings=tuple(findings))
 
+    has_unresolved = bool(code_rev.get("has_unresolved_findings"))
+    sec_unresolved = bool(sec_rev.get("has_unresolved_findings"))
+    if code_rev.get("status") == "completed" and not has_unresolved and not sec_unresolved:
+        findings = []
+
     return CodexReviewState(
         commit_sha=rev_sha or commit_sha,
         status=str(code_rev.get("status") or "pending"),
         has_any_findings=bool(code_rev.get("has_any_findings")),
-        has_unresolved_findings=bool(code_rev.get("has_unresolved_findings")),
+        has_unresolved_findings=has_unresolved,
         security_status=sec_rev.get("status"),
-        security_has_unresolved=bool(sec_rev.get("has_unresolved_findings")),
+        security_has_unresolved=sec_unresolved,
         findings=tuple(findings),
     )
 
@@ -463,6 +475,52 @@ class CliGitHubClient:
                 chunks.append(proc.stdout)
         return _truncate_log_tail("\n".join(chunks))
 
+    def _fetch_resolved_comment_ids(self, repo: str, pr_number: int) -> set[int]:
+        if "/" not in repo:
+            return set()
+        owner, name = repo.split("/", 1)
+        query = (
+            "query($owner:String!,$name:String!,$pr:Int!){"
+            "repository(owner:$owner,name:$name){pullRequest(number:$pr){"
+            "reviewThreads(first:100){nodes{isResolved comments(first:50){nodes{databaseId}}}}"
+            "}}}"
+        )
+        proc = self._run(
+            [
+                "gh",
+                "api",
+                "graphql",
+                "-f",
+                f"query={query}",
+                "-f",
+                f"owner={owner}",
+                "-f",
+                f"name={name}",
+                "-F",
+                f"pr={pr_number}",
+            ],
+            check=False,
+        )
+        if proc.returncode != 0 or not proc.stdout.strip():
+            return set()
+        try:
+            payload = json.loads(proc.stdout)
+            threads = (
+                (((payload.get("data") or {}).get("repository") or {}).get("pullRequest") or {})
+                .get("reviewThreads")
+                or {}
+            ).get("nodes") or []
+        except Exception:
+            return set()
+        resolved: set[int] = set()
+        for thread in threads:
+            if not thread or not thread.get("isResolved"):
+                continue
+            for c in ((thread.get("comments") or {}).get("nodes") or []):
+                if c and c.get("databaseId") is not None:
+                    resolved.add(int(c["databaseId"]))
+        return resolved
+
     def get_codex_review_state(self, repo: str, pr_number: int, commit_sha: str) -> CodexReviewState:
         issue_proc = self._run(["gh", "api", "--paginate", f"repos/{repo}/issues/{pr_number}/comments"], check=False)
         review_proc = self._run(["gh", "api", "--paginate", f"repos/{repo}/pulls/{pr_number}/comments"], check=False)
@@ -470,7 +528,13 @@ class CliGitHubClient:
         review_comments = (
             json.loads(review_proc.stdout) if review_proc.returncode == 0 and review_proc.stdout.strip() else []
         )
-        return parse_codex_state_from_comments(issue_comments, review_comments, commit_sha)
+        resolved_ids = self._fetch_resolved_comment_ids(repo, pr_number) if review_comments else set()
+        return parse_codex_state_from_comments(
+            issue_comments,
+            review_comments,
+            commit_sha,
+            resolved_comment_ids=resolved_ids,
+        )
 
 
 class WatcherStateStore:
@@ -633,7 +697,9 @@ def _check_freshness_guards(spec: WatchSpec, snapshot: RunSnapshot, gh: GitHubCl
 
 def _execute_resume(
     spec: WatchSpec,
+    snapshot: RunSnapshot,
     report: FailureReport,
+    gh: GitHubClient,
     store: WatcherStateStore,
     *,
     claim_key: str,
@@ -645,6 +711,10 @@ def _execute_resume(
         detail = f"retry budget exhausted ({used}/{spec.max_attempts}) for PR #{spec.pr_number}"
         store.record_outcome(spec, status="skipped_budget", detail=detail)
         return WatchDecision(action="skipped_budget", detail=detail)
+
+    guard = _check_freshness_guards(spec, snapshot, gh, store)
+    if guard is not None:
+        return guard
 
     if not dry_run and not store.try_claim(claim_key):
         detail = f"callback already claimed ({claim_key})"
@@ -676,6 +746,10 @@ def _execute_resume(
             detail = f"another agent resume is already running in {spec.workdir}"
             store.record_outcome(spec, status="skipped_busy", detail=detail, report_path=str(report_path))
             return WatchDecision(action="skipped_busy", detail=detail, report_path=str(report_path))
+        # Final freshness check inside the worktree lock immediately before launching the agent.
+        locked_guard = _check_freshness_guards(spec, snapshot, gh, store)
+        if locked_guard is not None:
+            return locked_guard
         attempt_no = store.record_outcome(
             spec,
             status="resuming",
@@ -711,9 +785,7 @@ def wait_for_codex_review(
     deadline = clock_fn() + max(0, spec.codex_wait_seconds)
     while True:
         state = gh.get_codex_review_state(spec.repo, spec.pr_number, spec.commit_sha)
-        if state.is_completed or state.status == "none" and clock_fn() >= deadline:
-            return state
-        if clock_fn() >= deadline:
+        if state.is_completed or clock_fn() >= deadline:
             return state
         sleep_fn(spec.poll_interval_seconds)
 
@@ -747,6 +819,10 @@ def evaluate_and_act(
     if snapshot.is_success:
         if spec.respect_codex_review:
             codex_state = wait_for_codex_review(spec, gh, sleep_fn=sleep_fn, clock_fn=clock_fn)
+            # Re-verify freshness after waiting for Codex Review so superseded commits never trigger edits.
+            post_wait_guard = _check_freshness_guards(spec, snapshot, gh, store)
+            if post_wait_guard is not None:
+                return post_wait_guard
             blocking = codex_state.blocking_findings(spec.codex_min_severity)
             if blocking:
                 report = FailureReport(
@@ -763,12 +839,18 @@ def evaluate_and_act(
                 )
                 return _execute_resume(
                     spec,
+                    snapshot,
                     report,
+                    gh,
                     store,
                     claim_key=f"pr-{spec.pr_number}-codex-{spec.commit_sha[:12]}",
                     dry_run=dry_run,
                     exec_fn=exec_fn,
                 )
+            if not codex_state.is_completed:
+                detail = f"CI run {snapshot.run_id} succeeded, but Codex Review is still {codex_state.status} for {spec.commit_sha[:12]}"
+                store.record_outcome(spec, status="codex_pending", detail=detail)
+                return WatchDecision(action="codex_pending", detail=detail)
         store.record_outcome(spec, status="success", detail=f"run {snapshot.run_id} passed on {spec.commit_sha}")
         return WatchDecision(action="success", detail=f"Run {snapshot.run_id} succeeded (Codex clean); agent stays idle")
 
@@ -797,7 +879,9 @@ def evaluate_and_act(
     )
     return _execute_resume(
         spec,
+        snapshot,
         report,
+        gh,
         store,
         claim_key=f"pr-{spec.pr_number}-run-{snapshot.run_id}-{spec.commit_sha[:12]}",
         dry_run=dry_run,
@@ -1144,12 +1228,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "watch":
         decision = watch_run(spec, gh, store, dry_run=args.dry_run)
         print(json.dumps(asdict(decision), indent=2))
-        return 0
+        return 2 if decision.action == "codex_pending" else 0
 
     raw_text = sys.stdin.read() if args.event_file == "-" else pathlib.Path(args.event_file).read_text(encoding="utf-8")
     decision = dispatch_webhook_event(spec, json.loads(raw_text), gh, store, dry_run=args.dry_run)
     print(json.dumps(asdict(decision), indent=2))
-    return 0
+    return 2 if decision.action == "codex_pending" else 0
 
 
 if __name__ == "__main__":

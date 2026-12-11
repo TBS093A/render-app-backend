@@ -333,3 +333,123 @@ def test_stale_pr_sha_or_dirty_local_head_skips_resume(tmp_path: pathlib.Path):
 
     gh_stale_local = _FakeGitHub([failed_snap], pr_head_sha=spec.commit_sha, local_head_sha="c" * 40)
     assert watcher.evaluate_and_act(spec, failed_snap, gh_stale_local, store, trigger_mode="full_gate").action == "skipped_stale"
+
+
+def test_resolved_codex_threads_and_clean_summary_are_filtered_out():
+    sha = "d" * 40
+    issue_resolved = [
+        {
+            "user": {"login": "chatgpt-codex-connector[bot]"},
+            "body": (
+                f'<!-- codex-review-state:v1 {{"code_review":{{"commit_sha":"{sha}","has_any_findings":true,'
+                '"has_unresolved_findings":false,"status":"completed"}} -->'
+            ),
+        }
+    ]
+    issue_partial = [
+        {
+            "user": {"login": "chatgpt-codex-connector[bot]"},
+            "body": (
+                f'<!-- codex-review-state:v1 {{"code_review":{{"commit_sha":"{sha}","has_any_findings":true,'
+                '"has_unresolved_findings":true,"status":"completed"}} -->'
+            ),
+        }
+    ]
+    review_comments = [
+        {
+            "id": 1001,
+            "user": {"login": "chatgpt-codex-connector[bot]"},
+            "path": "a.py",
+            "line": 10,
+            "original_commit_id": sha,
+            "body": "**<sub><sub>![P1 Badge](x)</sub></sub>  Resolved bug**\n\n<!-- codex-code-review-finding:v1 -->",
+        },
+        {
+            "id": 1002,
+            "user": {"login": "chatgpt-codex-connector[bot]"},
+            "path": "b.py",
+            "line": 20,
+            "original_commit_id": sha,
+            "body": "**<sub><sub>![P2 Badge](x)</sub></sub>  Open bug**\n\n<!-- codex-code-review-finding:v1 -->",
+        },
+    ]
+
+    # When summary explicitly says has_unresolved_findings=false, zero blocking findings remain
+    clean_state = watcher.parse_codex_state_from_comments(issue_resolved, review_comments, sha)
+    assert clean_state.blocking_findings("P2") == ()
+
+    # When partially resolved, resolved_comment_ids filters out thread 1001 and keeps 1002
+    partial_state = watcher.parse_codex_state_from_comments(
+        issue_partial, review_comments, sha, resolved_comment_ids={1001}
+    )
+    blocking = partial_state.blocking_findings("P2")
+    assert [f.comment_id for f in blocking] == [1002]
+
+
+def test_codex_pending_timeout_does_not_report_success(tmp_path: pathlib.Path):
+    spec = _base_spec(tmp_path, codex_wait_seconds=0)
+    store = watcher.WatcherStateStore(spec.resolved_state_dir())
+    green_snap = watcher.RunSnapshot(
+        run_id=999111,
+        status="completed",
+        conclusion="success",
+        head_sha=spec.commit_sha,
+        url="https://github.com/TBS093A/xgpu-backend/actions/runs/999111",
+    )
+    gh = _FakeGitHub(
+        [green_snap],
+        pr_head_sha=spec.commit_sha,
+        local_head_sha=spec.commit_sha,
+        codex_state=watcher.CodexReviewState(commit_sha=spec.commit_sha, status="pending"),
+    )
+    decision = watcher.evaluate_and_act(spec, green_snap, gh, store, trigger_mode="full_gate", sleep_fn=lambda _: None)
+    assert decision.action == "codex_pending"
+    assert store.attempts_used(spec) == 0
+
+
+def test_freshness_rechecked_after_codex_wait_prevents_stale_resume(tmp_path: pathlib.Path):
+    spec = _base_spec(tmp_path, codex_wait_seconds=1)
+    store = watcher.WatcherStateStore(spec.resolved_state_dir())
+    green_snap = watcher.RunSnapshot(
+        run_id=999111,
+        status="completed",
+        conclusion="success",
+        head_sha=spec.commit_sha,
+        url="https://github.com/TBS093A/xgpu-backend/actions/runs/999111",
+    )
+    finding = watcher.CodexFinding(
+        comment_id=501,
+        severity="P1",
+        path="x.py",
+        line=5,
+        title="Important issue",
+        body="Fix this",
+        commit_id=spec.commit_sha,
+    )
+
+    class _MovingPRGitHub(_FakeGitHub):
+        def get_codex_review_state(self, repo: str, pr_number: int, commit_sha: str):
+            # Simulate PR advancing to a new commit while polling Codex Review
+            self.pr_head_sha = "f" * 40
+            return watcher.CodexReviewState(
+                commit_sha=commit_sha,
+                status="completed",
+                has_any_findings=True,
+                has_unresolved_findings=True,
+                findings=(finding,),
+            )
+
+    gh = _MovingPRGitHub([green_snap], pr_head_sha=spec.commit_sha, local_head_sha=spec.commit_sha)
+    executed: list = []
+    decision = watcher.evaluate_and_act(
+        spec,
+        green_snap,
+        gh,
+        store,
+        trigger_mode="full_gate",
+        sleep_fn=lambda _: None,
+        exec_fn=lambda *a, **kw: executed.append(a),
+    )
+    assert decision.action == "skipped_stale"
+    assert executed == []
+
