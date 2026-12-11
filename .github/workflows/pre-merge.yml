@@ -328,6 +328,13 @@ jobs:
           if [ "${#files[@]}" -gt 0 ]; then jq -s 'add' "${files[@]}" > gate-results.json; else echo '{}' > gate-results.json; fi
           python3 build-pr-comment.py > comment.json
           jq -r .body comment.json | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: ${{ always() }}
+        with:
+          name: pre-merge-gate-results
+          path: gate-results.json
+          retention-days: 3
+          if-no-files-found: ignore
       - name: Sticky PR comment
         if: github.event_name == 'pull_request'
         continue-on-error: true      # fork PRs get a read-only token
