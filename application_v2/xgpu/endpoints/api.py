@@ -22,7 +22,8 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy.orm import Session
 
-from xgpu.auth.deps import get_current_active_user, get_current_server
+from xgpu.auth.deps import get_current_server, principal_user, require_principal
+from xgpu.auth.principal import Principal
 from xgpu.authz.guards import load_editable, load_readable
 from xgpu.authz.policy import ENDPOINTS, visible
 from xgpu.compute.models import Server
@@ -31,13 +32,13 @@ from xgpu.db import SessionLocal, get_db
 from xgpu.endpoints import service
 from xgpu.endpoints.models import REQUEST_OPEN, EndpointRequest, EndpointRevision, InferenceEndpoint, RequestStatus
 from xgpu.endpoints.runtimes import format_embeddings_response
-from xgpu.identity.models import User
 from xgpu.jobs import service as jobs
 from xgpu.jobs.domain import ATTEMPT_ACTIVE
 from xgpu.observability import inference_request_duration_seconds, inference_ttft_seconds
 from xgpu.pagination import Page, PageParams, paginate
 from xgpu.storage.base import Storage
 from xgpu.storage.deps import get_storage
+from xgpu.tenancy.service import resolve_target_project
 from xgpu.workloads.base import WorkloadError
 
 router = APIRouter(tags=["endpoints"])
@@ -46,6 +47,11 @@ agent_router = APIRouter(prefix="/agent/v1", tags=["agent"])
 MAX_BODY_BYTES = 4 * 1024 * 1024  # a request or an answer (base64 images fit)
 POLL_SECONDS = 0.05
 MAX_CLAIM_WAIT = 25  # below the agent's HTTP timeout
+
+# Humans have every scope; PATs and project service accounts need these (machine clients of the
+# OpenAI-compatible API use inference:invoke). Tenant isolation comes from authz.policy.
+_invoker = require_principal("inference:invoke")
+_manager = require_principal("endpoints:manage")
 
 
 def _small(value: Any, what: str) -> Any:
@@ -56,6 +62,9 @@ def _small(value: Any, what: str) -> Any:
 
 class EndpointCreateSchema(BaseModel):
     name: str = Field(min_length=1, max_length=200)
+    project_id: int | None = Field(
+        default=None, description="Owning project (defaults to the service account's project); members share it"
+    )
     params: dict[str, Any] = Field(
         description="inference-server params: ai_model_id, task, device, runtime, tensor_parallel_size"
     )
@@ -113,6 +122,7 @@ class RollbackSchema(BaseModel):
 class EndpointSchema(BaseModel):
     id: str
     user_id: int
+    project_id: int | None = None
     name: str
     params: dict
     min_replicas: int
@@ -188,6 +198,7 @@ def _present(db: Session, endpoint: InferenceEndpoint) -> EndpointSchema:
     return EndpointSchema(
         id=endpoint.id,
         user_id=endpoint.user_id,
+        project_id=endpoint.project_id,
         name=endpoint.name,
         params=endpoint.params,
         min_replicas=endpoint.min_replicas,
@@ -202,12 +213,12 @@ def _present(db: Session, endpoint: InferenceEndpoint) -> EndpointSchema:
     )
 
 
-def _resolve_endpoint_by_model(db: Session, current_user: User, model: str) -> InferenceEndpoint:
+def _resolve_endpoint_by_model(db: Session, actor: Principal, model: str) -> InferenceEndpoint:
     by_id = db.get(InferenceEndpoint, model)
     if by_id is not None:
-        return load_readable(db, current_user, ENDPOINTS, by_id.id)
+        return load_readable(db, actor, ENDPOINTS, by_id.id)
     found = (
-        visible(db, current_user, ENDPOINTS)
+        visible(db, actor, ENDPOINTS)
         .filter(InferenceEndpoint.name == model)
         .order_by(InferenceEndpoint.created_at.desc())
         .first()
@@ -220,14 +231,15 @@ def _resolve_endpoint_by_model(db: Session, current_user: User, model: str) -> I
 @router.post("/endpoints", response_model=EndpointSchema, status_code=201)
 def create_endpoint(
     data: EndpointCreateSchema,
-    current_user: User = Depends(get_current_active_user),
+    actor: Principal = Depends(_manager),
     db: Session = Depends(get_db),
     storage: Storage = Depends(get_storage),
 ):
-    scaling = data.model_dump(exclude={"name", "params"})
+    project_id = resolve_target_project(db, actor, data.project_id)
+    scaling = data.model_dump(exclude={"name", "params", "project_id"})
     try:
         endpoint = service.create_endpoint(
-            db, storage, current_user, data.name, data.params, **scaling
+            db, storage, principal_user(actor), data.name, data.params, project_id=project_id, **scaling
         )
     except WorkloadError as exc:
         db.rollback()
@@ -239,10 +251,10 @@ def create_endpoint(
 @router.get("/endpoints", response_model=Page[EndpointSchema])
 def list_endpoints(
     params: PageParams = Depends(),
-    current_user: User = Depends(get_current_active_user),
+    actor: Principal = Depends(_invoker),
     db: Session = Depends(get_db),
 ):
-    query = visible(db, current_user, ENDPOINTS)
+    query = visible(db, actor, ENDPOINTS)
     return paginate(
         query, params, InferenceEndpoint.created_at.desc(), lambda e: _present(db, e)
     )
@@ -251,20 +263,20 @@ def list_endpoints(
 @router.get("/endpoints/{endpoint_id}", response_model=EndpointSchema)
 def get_endpoint(
     endpoint_id: str,
-    current_user: User = Depends(get_current_active_user),
+    actor: Principal = Depends(_invoker),
     db: Session = Depends(get_db),
 ):
-    return _present(db, load_readable(db, current_user, ENDPOINTS, endpoint_id))
+    return _present(db, load_readable(db, actor, ENDPOINTS, endpoint_id))
 
 
 @router.delete("/endpoints/{endpoint_id}", status_code=204)
 def delete_endpoint(
     endpoint_id: str,
-    current_user: User = Depends(get_current_active_user),
+    actor: Principal = Depends(_manager),
     db: Session = Depends(get_db),
 ):
     """Stops the replicas; open requests go with the endpoint."""
-    endpoint = load_editable(db, current_user, ENDPOINTS, endpoint_id, for_update=True)
+    endpoint = load_editable(db, actor, ENDPOINTS, endpoint_id, for_update=True)
     service.delete_endpoint(db, endpoint, datetime.utcnow())
     db.commit()
     return Response(status_code=204)
@@ -276,10 +288,10 @@ def delete_endpoint(
 @router.get("/endpoints/{endpoint_id}/revisions", response_model=list[EndpointRevisionSchema])
 def list_revisions(
     endpoint_id: str,
-    current_user: User = Depends(get_current_active_user),
+    actor: Principal = Depends(_invoker),
     db: Session = Depends(get_db),
 ):
-    endpoint = load_readable(db, current_user, ENDPOINTS, endpoint_id)
+    endpoint = load_readable(db, actor, ENDPOINTS, endpoint_id)
     return [_present_revision(endpoint, r) for r in endpoint.revisions]
 
 
@@ -287,13 +299,13 @@ def list_revisions(
 def create_revision(
     endpoint_id: str,
     data: EndpointRevisionCreateSchema,
-    current_user: User = Depends(get_current_active_user),
+    actor: Principal = Depends(_manager),
     db: Session = Depends(get_db),
     storage: Storage = Depends(get_storage),
 ):
-    endpoint = load_editable(db, current_user, ENDPOINTS, endpoint_id, for_update=True)
+    endpoint = load_editable(db, actor, ENDPOINTS, endpoint_id, for_update=True)
     try:
-        rev = service.create_revision(db, storage, current_user, endpoint, data.params)
+        rev = service.create_revision(db, storage, principal_user(actor), endpoint, data.params)
     except WorkloadError as exc:
         db.rollback()
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
@@ -305,10 +317,10 @@ def create_revision(
 def mark_revision_ready(
     endpoint_id: str,
     revision_id: str,
-    current_user: User = Depends(get_current_active_user),
+    actor: Principal = Depends(_manager),
     db: Session = Depends(get_db),
 ):
-    endpoint = load_editable(db, current_user, ENDPOINTS, endpoint_id, for_update=True)
+    endpoint = load_editable(db, actor, ENDPOINTS, endpoint_id, for_update=True)
     try:
         rev = service.mark_revision_ready(db, endpoint, revision_id, datetime.utcnow())
     except WorkloadError as exc:
@@ -322,10 +334,10 @@ def mark_revision_ready(
 def set_traffic_weights(
     endpoint_id: str,
     data: TrafficWeightsSchema,
-    current_user: User = Depends(get_current_active_user),
+    actor: Principal = Depends(_manager),
     db: Session = Depends(get_db),
 ):
-    endpoint = load_editable(db, current_user, ENDPOINTS, endpoint_id, for_update=True)
+    endpoint = load_editable(db, actor, ENDPOINTS, endpoint_id, for_update=True)
     try:
         revs = service.set_traffic_weights(db, endpoint, data.weights)
     except WorkloadError as exc:
@@ -339,10 +351,10 @@ def set_traffic_weights(
 def rollback_endpoint(
     endpoint_id: str,
     data: RollbackSchema,
-    current_user: User = Depends(get_current_active_user),
+    actor: Principal = Depends(_manager),
     db: Session = Depends(get_db),
 ):
-    endpoint = load_editable(db, current_user, ENDPOINTS, endpoint_id, for_update=True)
+    endpoint = load_editable(db, actor, ENDPOINTS, endpoint_id, for_update=True)
     try:
         rev = service.rollback_endpoint(db, endpoint, data.target_revision_id, datetime.utcnow())
     except WorkloadError as exc:
@@ -371,11 +383,11 @@ def invoke(
     endpoint_id: str,
     data: InvokeSchema,
     response: Response,
-    current_user: User = Depends(get_current_active_user),
+    actor: Principal = Depends(_invoker),
     db: Session = Depends(get_db),
 ):
     started_at = time.perf_counter()
-    endpoint = load_readable(db, current_user, ENDPOINTS, endpoint_id)
+    endpoint = load_readable(db, actor, ENDPOINTS, endpoint_id)
     request = service.submit_request(
         db, endpoint, data.input, datetime.utcnow(), routing_key=data.routing_key
     )
@@ -398,10 +410,10 @@ def invoke(
 def get_request(
     endpoint_id: str,
     request_id: str,
-    current_user: User = Depends(get_current_active_user),
+    actor: Principal = Depends(_invoker),
     db: Session = Depends(get_db),
 ):
-    load_readable(db, current_user, ENDPOINTS, endpoint_id)
+    load_readable(db, actor, ENDPOINTS, endpoint_id)
     request = db.get(EndpointRequest, request_id)
     if request is None or request.endpoint_id != endpoint_id:
         raise HTTPException(status_code=404, detail="Request not found")
@@ -438,12 +450,12 @@ async def chat_completions(
     data: ChatCompletionCreateSchema,
     http_request: Request,
     response: Response,
-    current_user: User = Depends(get_current_active_user),
+    actor: Principal = Depends(_invoker),
     db: Session = Depends(get_db),
 ):
     """OpenAI-compatible chat completions with live token-by-token SSE streaming (I02 + I03)."""
     started_at = time.perf_counter()
-    endpoint = _resolve_endpoint_by_model(db, current_user, data.model)
+    endpoint = _resolve_endpoint_by_model(db, actor, data.model)
     prompt = "\n".join(f"{m.role}: {m.content}" for m in data.messages)
     req_payload = {
         "prompt": prompt,
@@ -550,7 +562,8 @@ async def chat_completions(
                     _cancel_on_disconnect()
                 raise
 
-        headers = {"Cache-Control": "no-cache"}
+        # X-Accel-Buffering: nginx (frontend proxy, ingress-nginx) must not hold back SSE tokens
+        headers = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
         if revision_id:
             headers["X-XGPU-Revision-Id"] = revision_id
         return StreamingResponse(_sse_generator(), media_type="text/event-stream", headers=headers)
@@ -591,10 +604,10 @@ async def chat_completions(
 def create_embeddings(
     data: EmbeddingsCreateSchema,
     response: Response,
-    current_user: User = Depends(get_current_active_user),
+    actor: Principal = Depends(_invoker),
     db: Session = Depends(get_db),
 ):
-    endpoint = _resolve_endpoint_by_model(db, current_user, data.model)
+    endpoint = _resolve_endpoint_by_model(db, actor, data.model)
     texts = [data.input] if isinstance(data.input, str) else list(data.input)
     ep_req = service.submit_request(
         db,

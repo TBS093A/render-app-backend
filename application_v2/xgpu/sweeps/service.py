@@ -200,6 +200,7 @@ def create_sweep(
     name: str | None = None,
     priority: int = 0,
     idempotency_key: str | None = None,
+    project_id: int | None = None,
 ) -> Sweep:
     workload = get_workload(workload_type)
     check_objective(objective)
@@ -248,6 +249,7 @@ def create_sweep(
         }
         sweep = Sweep(
             user_id=user.id,
+            project_id=project_id,
             name=name,
             workload_type=workload.name,
             trials=[],
@@ -280,6 +282,7 @@ def create_sweep(
             raise WorkloadError(f"trial {index + 1} {trial['overrides']}: {exc}", exc.status_code) from exc
     sweep = Sweep(
         user_id=user.id,
+        project_id=project_id,
         name=name,
         workload_type=workload.name,
         trials=expanded,
@@ -309,6 +312,7 @@ def _submit_trial(db: Session, storage: Storage, sweep: Sweep, index: int) -> No
                 sweep.priority,
                 sweep_id=sweep.id,
                 sweep_trial=index,
+                project_id=sweep.project_id,
             )
     except WorkloadError as exc:  # e.g. an input deleted since the sweep was created
         result = dict(sweep.result or {})

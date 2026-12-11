@@ -99,6 +99,17 @@ def require_project_access(
     return project
 
 
+def resolve_target_project(db: Session, principal: Principal, requested: int | None) -> int | None:
+    """Project a new resource lands in: the requested one, else the credential's own project.
+
+    Checks write access, so every create path (jobs, endpoints, pipelines, sweeps) applies the same
+    tenant rule; ``None`` means a personal resource of a human user.
+    """
+    target = requested if requested is not None else principal.project_id
+    require_project_access(db, principal, target, write=True)
+    return target
+
+
 def _installed_plugin_scopes(db: Session) -> frozenset[str]:
     from xgpu.plugins.models import PluginInstallation
 
