@@ -26,6 +26,7 @@ if TYPE_CHECKING:
 
 # Container paths every workload uses: inputs are downloaded under WORK_IN, everything the
 # command writes to WORK_OUT is uploaded to the assignment's output prefix.
+WORK_ROOT = "/work"  # the attempt folder as the container sees it (the agent's ContainerWorkRoot)
 WORK_IN = "/work/in"
 WORK_OUT = "/work/out"
 

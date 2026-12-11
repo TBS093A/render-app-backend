@@ -17,6 +17,7 @@ from xgpu.workloads.checkpoints import (
     generation_prefix,
     latest_committed_generation,
 )
+from xgpu.workloads.ai import command_args
 from xgpu.workloads.inputs import CHECKPOINTS, RESUME_DIR, resume_inputs
 from xgpu.workloads.lora_finetune import LoraFinetune
 
@@ -26,8 +27,7 @@ def _sha256(data: bytes) -> str:
 
 
 def _script_args(assignment: dict) -> dict:
-    line = assignment["command"][2].splitlines()[1]
-    return json.loads(eval(line.split("json.loads(", 1)[1][:-1]))  # noqa: S307
+    return command_args(assignment["command"])
 
 
 # --- D01: Immutable DatasetVersion & ArtifactManifest ------------------------------------------

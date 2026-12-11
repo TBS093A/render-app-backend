@@ -23,6 +23,7 @@ from xgpu.catalog.models import AiModel
 from xgpu.config import get_settings
 from xgpu.workloads.base import (
     WORK_IN,
+    WORK_ROOT,
     Assignment,
     AssignmentContext,
     Requirements,
@@ -54,9 +55,40 @@ class AiModelParams(BaseModel):
     min_gpu_memory_mb: int = Field(default=0, ge=0)
 
 
+# Run in front of every script: a native agent (no container) has the attempt folder elsewhere
+# than /work and says where in XGPU_WORK_ROOT, so container paths inside ARGS are rebased onto it.
+_ARGS_PREAMBLE = f"""import json, os
+def _xgpu_rebase(value, root=os.environ.get("XGPU_WORK_ROOT") or {WORK_ROOT!r}):
+    if isinstance(value, dict):
+        return {{key: _xgpu_rebase(item, root) for key, item in value.items()}}
+    if isinstance(value, list):
+        return [_xgpu_rebase(item, root) for item in value]
+    if not isinstance(value, str) or root == {WORK_ROOT!r}:
+        return value
+    if value == {WORK_ROOT!r}:
+        return root
+    if value.startswith({WORK_ROOT + "/"!r}):
+        return os.path.join(root, *value[{len(WORK_ROOT) + 1}:].split("/"))
+    return value
+"""
+
+
 def python_command(script: str, args: dict) -> list[str]:
-    """``python -c`` with ``ARGS`` defined in front of ``script``."""
-    return ["python", "-c", f"import json\nARGS = json.loads({json.dumps(args)!r})\n{script}"]
+    """``python -c`` with ``ARGS`` defined in front of ``script`` (paths rebased for native agents)."""
+    return [
+        "python",
+        "-c",
+        f"{_ARGS_PREAMBLE}ARGS = _xgpu_rebase(json.loads({json.dumps(args)!r}))\n{script}",
+    ]
+
+
+def command_args(command: list[str]) -> dict:
+    """The ARGS a ``python_command`` carries (the inverse, for tests and diagnostics)."""
+    import ast
+
+    line = next(x for x in command[2].splitlines() if x.startswith("ARGS = "))
+    literal = line.split("json.loads(", 1)[1][: -len("))")]
+    return json.loads(ast.literal_eval(literal))
 
 
 class AiModelWorkload(Workload):
