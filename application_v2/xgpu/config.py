@@ -48,6 +48,12 @@ class Settings:
     # development | production; production enforces explicit, distinct keys (xgpu.security.keys)
     environment: str = field(default_factory=lambda: (os.getenv("XGPU_ENV") or "development").strip().lower())
     secret_key: str = field(default_factory=lambda: os.getenv("SECRET_KEY") or "")
+    # Plugin discovery: GitHub owners whose xgpu-plugin-* repositories are offered for install;
+    # the token (optional) lifts the anonymous API rate limit and reads private repositories.
+    plugin_github_owners: tuple[str, ...] = field(
+        default_factory=lambda: _list("XGPU_PLUGIN_GITHUB_OWNERS") or ("TBS093A",)
+    )
+    github_token: str | None = field(default_factory=lambda: os.getenv("XGPU_GITHUB_TOKEN") or None)
     secret_encryption_key: str | None = field(default_factory=lambda: os.getenv("XGPU_SECRET_ENCRYPTION_KEY"))
     # signs plugin delegation tokens; the same value goes to every plugin as XGPU_DELEGATION_SECRET
     delegation_secret: str | None = field(default_factory=lambda: os.getenv("XGPU_DELEGATION_SECRET"))

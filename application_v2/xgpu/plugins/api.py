@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from xgpu.auth.deps import require_principal
 from xgpu.auth.principal import Principal
+from xgpu.config import get_settings
 from xgpu.db import get_db
 from xgpu.plugins.contract import PluginManifest
 from xgpu.plugins.delegation import DelegationError, verify_delegation_token
@@ -31,8 +32,10 @@ from xgpu.plugins.registry import (
     plugin_catalog_version,
     register_plugin,
 )
+from xgpu.plugins.sources import GitHubPluginSource, PluginRelease, PluginSource, PluginSourceError
 from xgpu.plugins.transport import HttpPluginTransport, PluginTransport
 from xgpu.security.policy_broker import ToolPolicyBroker
+from xgpu.tenancy.models import PrincipalKind
 from xgpu.tenancy.service import require_project_access
 
 router = APIRouter(prefix="/plugins", tags=["plugins"])
@@ -54,14 +57,32 @@ def get_policy_broker(request: Request) -> ToolPolicyBroker:
     return broker
 
 
+def get_plugin_source(request: Request) -> PluginSource:
+    source = getattr(request.app.state, "plugin_source", None)
+    if source is None:
+        settings = get_settings()
+        source = GitHubPluginSource(settings.plugin_github_owners, token=settings.github_token)
+        request.app.state.plugin_source = source
+    return source
+
+
 def _require_admin(principal: Principal) -> None:
-    if not (principal.is_admin or principal.has_scope("plugins:admin")):
+    # A signed-in user carries every scope ("*"): only a token explicitly granted plugins:admin
+    # (a PAT or service account) may manage plugins without being an admin.
+    explicit_grant = principal.kind != PrincipalKind.USER and "plugins:admin" in principal.scopes
+    if not (principal.is_admin or explicit_grant):
         raise HTTPException(status_code=403, detail="Admin or plugins:admin scope required")
 
 
 class PluginRegisterSchema(BaseModel):
     manifest: dict[str, Any]
     base_url: str | None = Field(default=None, max_length=512)
+
+
+class PluginInstallSchema(BaseModel):
+    repo: str = Field(max_length=200, description="owner/xgpu-plugin-name on GitHub")
+    ref: str | None = Field(default=None, max_length=200, description="Tag or branch; default the latest release")
+    base_url: str | None = Field(default=None, max_length=512, description="Where the plugin service runs")
 
 
 class PluginDisableSchema(BaseModel):
@@ -193,6 +214,67 @@ def list_plugins(
         "catalog_version": plugin_catalog_version(db),
         "items": [_to_plugin_response(db, row) for row in rows],
     }
+
+
+def _available_entry(release: PluginRelease, installed: dict[str, PluginInstallation]) -> dict[str, Any]:
+    manifest = release.manifest
+    plugin_id = str(manifest.get("id", ""))
+    row = installed.get(plugin_id)
+    version = str(manifest.get("version", ""))
+    return {
+        "repo": release.repo,
+        "ref": release.ref,
+        "is_release": release.is_release,
+        "url": release.url,
+        "plugin_id": plugin_id,
+        "name": manifest.get("name", plugin_id),
+        "version": version,
+        "kind": manifest.get("kind"),
+        "description": manifest.get("description"),
+        "installed_version": row.version if row else None,
+        "state": row.state if row else None,
+        "update_available": bool(row and row.version != version),
+    }
+
+
+@router.get("/available")
+def api_available_plugins(
+    principal: Principal = Depends(require_principal()),
+    db: Session = Depends(get_db),
+    source: PluginSource = Depends(get_plugin_source),
+):
+    """Plugins offered for install: the newest release of each GitHub ``xgpu-plugin-*`` repository."""
+    _require_admin(principal)
+    try:
+        releases = source.releases()
+    except PluginSourceError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    installed = {row.plugin_id: row for row in db.query(PluginInstallation).all()}
+    return {"items": [_available_entry(release, installed) for release in releases]}
+
+
+@router.post("/install", response_model=PluginInstallationResponse, status_code=201)
+def api_install_plugin(
+    data: PluginInstallSchema,
+    principal: Principal = Depends(require_principal()),
+    db: Session = Depends(get_db),
+    source: PluginSource = Depends(get_plugin_source),
+):
+    """Register (or upgrade to) the manifest of an offered GitHub plugin release."""
+    _require_admin(principal)
+    try:
+        release = source.release(data.repo, data.ref)
+    except PluginSourceError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    row = register_plugin(
+        db,
+        release.manifest,
+        base_url=data.base_url,
+        actor=(principal.kind.value, str(principal.actor_id)),
+    )
+    db.commit()
+    db.refresh(row)
+    return _to_plugin_response(db, row)
 
 
 @router.post("/register", response_model=PluginInstallationResponse, status_code=201)
