@@ -26,6 +26,7 @@ from xgpu.storage.deps import get_storage
 from xgpu.storage.files import FileSchema, file_page, folder_query
 from xgpu.tenancy.service import require_project_access
 from xgpu.workloads.base import all_workloads, get_workload
+from xgpu.workloads.python_runtime import with_python_choices
 
 router = APIRouter(tags=["jobs"])
 
@@ -178,7 +179,7 @@ def list_workloads(principal: Principal = Depends(get_current_principal)):
         {
             "name": w.name,
             "description": w.description,
-            "params_schema": w.params_model.model_json_schema(),
+            "params_schema": with_python_choices(w.params_model.model_json_schema()),
             "chains_from": w.chains_from,
         }
         for w in all_workloads()

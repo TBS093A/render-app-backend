@@ -35,6 +35,7 @@ from xgpu.workloads.base import (
 )
 from xgpu.workloads.inputs import folder_files, folder_inputs
 from xgpu.workloads.outputs import dataset_prefix
+from xgpu.workloads.python_runtime import check_python_version, python_runtime
 
 MODEL_DIR = f"{WORK_IN}/model"
 # The agent downloads everything the container needs: nothing may try the network.
@@ -53,6 +54,11 @@ class AiModelParams(BaseModel):
     name: str | None = Field(default=None, max_length=200, description="Name of the result dataset")
     device: AiDevice = AiDevice.CUDA
     min_gpu_memory_mb: int = Field(default=0, ge=0)
+    python: str | None = Field(
+        default=None,
+        max_length=16,
+        description="Python version on a native node (no Docker); a Docker node uses the inference image",
+    )
 
 
 # Run in front of every script: a native agent (no container) has the attempt folder elsewhere
@@ -100,6 +106,7 @@ class AiModelWorkload(Workload):
 
     def validate(self, db, user, raw_params):
         params: AiModelParams = super().validate(db, user, raw_params)
+        check_python_version(params.python)
         model = db.get(AiModel, params.ai_model_id)
         if model is None:
             raise WorkloadError("AI model not found", status_code=404)
@@ -155,6 +162,7 @@ class AiModelWorkload(Workload):
             + self.item_inputs(ctx, start, end),
             outputs=outputs,
             progress=self.progress(start, end),
+            python=python_runtime(params.python),
         )
 
     def check_spec(self, params, spec: dict, rng) -> dict | None:

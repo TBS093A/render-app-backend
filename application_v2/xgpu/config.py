@@ -138,6 +138,11 @@ class Settings:
     # Python with torch, transformers, Pillow and ffmpeg; the command starts with "python"
     # (xgpu-agent images/inference)
     inference_image: str = field(default_factory=lambda: os.getenv("XGPU_INFERENCE_IMAGE", "xgpu-inference:3"))
+    # Python versions an AI job may ask a native node (no Docker) for; the first is the default.
+    # The node's agent builds a venv per version with uv (xgpu.workloads.python_runtime).
+    python_versions: tuple[str, ...] = field(
+        default_factory=lambda: _list("XGPU_PYTHON_VERSIONS") or ("3.12", "3.11", "3.10")
+    )
     # Images users may run with container-batch (simulations, Monte Carlo, CFD), besides the
     # inference image: "repo:tag" exactly, or "repo" for any of its tags / digests
     container_images: tuple[str, ...] = field(default_factory=lambda: _list("XGPU_CONTAINER_IMAGES"))
