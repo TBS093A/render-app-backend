@@ -3,19 +3,19 @@
 #   next semver from conventional commits since the last v* tag
 #     (BREAKING CHANGE / "type!:" -> major, feat -> minor, anything else -> patch)
 #   -> promote: fast-forward master to the released develop commit
-#   -> push <IMAGE_REGISTRY>/render-app-backend:<version> and :sha-<short>: the image post-merge
+#   -> push <IMAGE_REGISTRY>/xgpu-backend:<version> and :sha-<short>: the image post-merge
 #      built and tested (artifact backend-image of that run); rebuilt only when run by hand
 #   -> tag v<version> + GitHub Release
-#   -> deploy: bump images.<key>.repository/tag in render-app-helm-charts values.yaml (ArgoCD syncs it)
+#   -> deploy: bump images.<key>.repository/tag in xgpu-helm-charts values.yaml (ArgoCD syncs it)
 #   -> result table in the run summary and on the merged PR.
 #
 # Configuration (Settings -> Secrets and variables -> Actions):
 #   vars.IMAGE_REGISTRY      e.g. ghcr.io/tbs093a. Unset = no image push and no helm bump (promote
 #                            and tag still happen). ghcr.io logs in with GITHUB_TOKEN; any other
 #                            registry needs secrets.REGISTRY_USERNAME / secrets.REGISTRY_PASSWORD.
-#   secrets.HELM_CHARTS_TOKEN  fine-grained PAT, contents:write on render-app-helm-charts only.
+#   secrets.HELM_CHARTS_TOKEN  fine-grained PAT, contents:write on xgpu-helm-charts only.
 #                            Unset = helm bump skipped.
-#   vars.HELM_CHARTS_REPO    default TBS093A/render-app-helm-charts
+#   vars.HELM_CHARTS_REPO    default TBS093A/xgpu-helm-charts
 #   vars.HELM_CHARTS_BRANCH  default master (the branch ArgoCD tracks)
 #   vars.HELM_IMAGE_KEYS     keys under .images in values.yaml, default "backend"
 name: release
@@ -39,10 +39,10 @@ concurrency:
 
 env:
   APP_DIR: application_v2
-  IMAGE_NAME: render-app-backend
+  IMAGE_NAME: xgpu-backend
   TRIVY_IMAGE: aquasec/trivy:0.75.0
   REGISTRY: ${{ vars.IMAGE_REGISTRY }}
-  HELM_CHARTS_REPO: ${{ vars.HELM_CHARTS_REPO || 'TBS093A/render-app-helm-charts' }}
+  HELM_CHARTS_REPO: ${{ vars.HELM_CHARTS_REPO || 'TBS093A/xgpu-helm-charts' }}
   HELM_CHARTS_BRANCH: ${{ vars.HELM_CHARTS_BRANCH || 'master' }}
   HELM_IMAGE_KEYS: ${{ vars.HELM_IMAGE_KEYS || 'backend' }}
 
@@ -170,8 +170,8 @@ jobs:
             fi
           } && if [ -f image.tar ]; then
                  docker load -i image.tar && rm image.tar \
-                   && docker tag "render-app-backend:$SHA" "$image:$VERSION" \
-                   && docker tag "render-app-backend:$SHA" "$image:sha-${SHA:0:7}"
+                   && docker tag "xgpu-backend:$SHA" "$image:$VERSION" \
+                   && docker tag "xgpu-backend:$SHA" "$image:sha-${SHA:0:7}"
                else  # by hand (workflow_dispatch): no tested artifact, build it here
                  docker build \
                    --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
@@ -198,7 +198,7 @@ jobs:
             && gh release create "v$VERSION" sbom.cdx.json provenance.json --verify-tag --generate-notes --title "v$VERSION" || rc=$?
           python3 ci-gate.py result tag "$rc" "v$VERSION"
 
-      - name: Deploy - bump render-app-helm-charts (ArgoCD)
+      - name: Deploy - bump xgpu-helm-charts (ArgoCD)
         if: steps.version.outputs.skip == 'false'
         env:
           VERSION: ${{ steps.version.outputs.version }}

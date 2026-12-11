@@ -1,6 +1,6 @@
 """glTF previews: turntable thumbnails and product shots of a .glb/.gltf model, next to Blender.
 
-One task runs the wgpu renderer of ``XGPU_GLTF_PREVIEW_IMAGE`` (render-app-scripts
+One task runs the wgpu renderer of ``XGPU_GLTF_PREVIEW_IMAGE`` (xgpu-agent
 images/gltf-preview):
 
     gltf-preview --input /work/in/model.glb --output-dir /work/out --views 8 --width 1024 ...

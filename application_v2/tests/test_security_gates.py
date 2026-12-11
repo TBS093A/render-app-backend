@@ -234,19 +234,19 @@ def test_sec05_provenance_verification_passes_valid_and_rejects_tampering(tmp_pa
     policy = TrustedReleasePolicy(
         allowed_issuers=frozenset({"https://token.actions.githubusercontent.com"}),
         allowed_workflows=frozenset(
-            {"TBS093A/render-app-backend/.github/workflows/release.yml@refs/heads/develop"}
+            {"TBS093A/xgpu-backend/.github/workflows/release.yml@refs/heads/develop"}
         ),
-        allowed_repositories=frozenset({"TBS093A/render-app-backend"}),
+        allowed_repositories=frozenset({"TBS093A/xgpu-backend"}),
     )
 
     valid = ArtifactProvenance(
         schema_version="1",
-        artifact_name="render-app-backend",
+        artifact_name="xgpu-backend",
         version="2.1.0",
-        repository="TBS093A/render-app-backend",
+        repository="TBS093A/xgpu-backend",
         commit_sha=commit_sha,
         digest=actual_digest,
-        builder_workflow="TBS093A/render-app-backend/.github/workflows/release.yml@refs/heads/develop",
+        builder_workflow="TBS093A/xgpu-backend/.github/workflows/release.yml@refs/heads/develop",
         issuer="https://token.actions.githubusercontent.com",
         sbom_digest=sbom_digest,
     )

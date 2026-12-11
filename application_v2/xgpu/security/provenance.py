@@ -60,7 +60,7 @@ class ArtifactProvenance:
     repository: str
     commit_sha: str
     digest: str  # "sha256:<64 hex>"
-    builder_workflow: str  # e.g. "TBS093A/render-app-backend/.github/workflows/release.yml@refs/heads/develop"
+    builder_workflow: str  # e.g. "TBS093A/xgpu-backend/.github/workflows/release.yml@refs/heads/develop"
     issuer: str  # e.g. "https://token.actions.githubusercontent.com"
     sbom_digest: str  # "sha256:<64 hex>"
 

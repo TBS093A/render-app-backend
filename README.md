@@ -9,7 +9,7 @@ cp compose.env.example .env   # set the four secrets
 docker compose up -d          # UI on http://localhost:8080
 ```
 
-GPU nodes run the agent from `render-app-scripts` next to Docker, with the node token from the
+GPU nodes run the agent from `xgpu-agent` next to Docker, with the node token from the
 UI and `http://<this host>:8080/api` as the backend. Presigned file URLs use
 `XGPU_PUBLIC_STORAGE` (default `localhost:9000`): set it to an address nodes and browsers reach.
 Code lives in `application_v2/` (`xgpu` package); the plan is in `ROADMAP.md`.
@@ -25,7 +25,7 @@ Code lives in `application_v2/` (`xgpu` package); the plan is in `ROADMAP.md`.
     `elevation` and `fov` in degrees.
   - Renders on the CPU too (Mesa lavapipe, about a second for a small model), so `gpu` defaults
     to false; `gpu: true` keeps it on GPU nodes for heavy models and large images.
-  - Image: `XGPU_GLTF_PREVIEW_IMAGE` (render-app-scripts `images/gltf-preview`). Runs in the
+  - Image: `XGPU_GLTF_PREVIEW_IMAGE` (xgpu-agent `images/gltf-preview`). Runs in the
     sandbox without network; nodes need the `gltf-preview` capability.
 - **`blender-synthetic`:** synthetic training data from a .blend scene.
   - Each image gets a random camera (distance, elevation, lens) and sun, drawn from the job seed
@@ -67,7 +67,7 @@ Code lives in `application_v2/` (`xgpu` package); the plan is in `ROADMAP.md`.
     camera pose (camera-to-world), its intrinsics and the sun.
 - **`video-encode`:** the frames of a render become an MP4 (ffmpeg, NVENC or CPU).
 - **`batch-inference`:** an AI model of the catalog applied to every file of a sealed dataset,
-  with `transformers` pipelines in `XGPU_INFERENCE_IMAGE` (render-app-scripts `images/inference`).
+  with `transformers` pipelines in `XGPU_INFERENCE_IMAGE` (xgpu-agent `images/inference`).
   - The AI model is a Hugging Face snapshot folder (config, weights, tokenizer; upload it as a
     folder in the UI). Its files keep their names in `/work/in/model/`, so every path segment
     must be plain; hidden files such as `.cache/` are left out.
@@ -273,7 +273,7 @@ The work is split into loops by what each one catches. UI tests run only where t
 | Loop | When | What |
 |---|---|---|
 | `pre-merge` | every PR to develop (once per push), or by hand | secret scan, ruff, pytest, Semgrep, Trivy fs, image build + smoke test + Trivy image |
-| `post-merge` | every merge to develop | the same gate on the merged commit, then the frontend's UI tests (`render-app-frontend` `ui-e2e.yml`) against this backend image and the latest frontend release |
+| `post-merge` | every merge to develop | the same gate on the merged commit, then the frontend's UI tests (`xgpu-frontend` `ui-e2e.yml`) against this backend image and the latest frontend release |
 | `release` | post-merge green | semver tag, master fast-forward, pushes **the image post-merge tested** (no rebuild), helm chart bump |
 
 The frontend runs its own UI tests on PRs only with the `e2e` label, and always after a merge,

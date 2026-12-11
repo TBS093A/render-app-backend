@@ -18,7 +18,7 @@ change (pytest on real PostgreSQL), migrations through Alembic only.
 - Pull-based agent protocol `/agent/v1`, transactional outbox + Redis Streams, job events over
   WebSocket, `/metrics`.
 - Workload plugin registry with `blender-render` (frame splitting).
-- Node agent `xgpu_agent` in Python (render-app-scripts, `feat/node-agent`); replaced by the Go agent in stage 7.
+- Node agent `xgpu_agent` in Python (xgpu-agent, `feat/node-agent`); replaced by the Go agent in stage 7.
 
 ## Stage 1: a real render
 
@@ -64,12 +64,12 @@ change (pytest on real PostgreSQL), migrations through Alembic only.
 
 - [x] Job form (from the workload `params_schema`), live progress over WebSocket, cancel,
   node list with one-time token and rotation, render gallery, 3D/AI models, groups
-  (render-app-frontend `feat/api-v2`).
+  (xgpu-frontend `feat/api-v2`).
 - [x] `/api` proxy in nginx (container) and `gatsby develop`; verified end to end through nginx
   against the backend image, PostgreSQL, Redis and MinIO.
 - [x] Click-through of every view in headless Chromium, with a simulated agent driving a job to
   SUCCEEDED (live progress, render created).
-- [x] Automated UI tests in CI: Playwright in render-app-frontend `e2e/`, run on the image under test
+- [x] Automated UI tests in CI: Playwright in xgpu-frontend `e2e/`, run on the image under test
   with the released backend (`e2e/compose.yml`) and fake agents. Scenarios: auth, the render path
   (upload, node, live job, render), result verification (confirm, reject, reputation).
   `pre-merge` job `ui-e2e`.
@@ -159,10 +159,10 @@ to the pipeline saga then.
 
 ## Stage 7: Rust and Go
 
-- [x] Node agent rewritten in Go as a single static binary (render-app-scripts `agent/`, stdlib only;
+- [x] Node agent rewritten in Go as a single static binary (xgpu-agent `agent/`, stdlib only;
   the protocol is one package). The Python agent is removed.
 - [x] `gltf-preview` workload in Rust (wgpu): thumbnails and product renders next to Blender
-  (render-app-scripts `images/gltf-preview`; renders on GPU nodes or on the CPU via lavapipe).
+  (xgpu-agent `images/gltf-preview`; renders on GPU nodes or on the CPU via lavapipe).
 
 ## Stage 8: product
 

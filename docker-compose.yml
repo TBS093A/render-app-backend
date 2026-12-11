@@ -4,7 +4,7 @@
 #   docker compose up -d
 #   open http://localhost:8080        # sign up, add a GPU node, run jobs
 #
-# GPU nodes run the agent next to Docker (render-app-scripts: deploy/install.sh or the venv),
+# GPU nodes run the agent next to Docker (xgpu-agent: deploy/install.sh or the venv),
 # pointing at http://<this host>:8080/api with the node token from the UI. Presigned storage URLs
 # carry XGPU_PUBLIC_STORAGE, so browsers and nodes must reach MinIO there (default: localhost:9000,
 # i.e. a node on this machine; use the LAN address for nodes elsewhere).
@@ -55,7 +55,7 @@ services:
     restart: unless-stopped
 
   backend:
-    image: ghcr.io/tbs093a/render-app-backend:${XGPU_BACKEND_TAG:-0.41.0}
+    image: ghcr.io/tbs093a/xgpu-backend:${XGPU_BACKEND_TAG:-0.41.1}
     depends_on:
       postgres: { condition: service_healthy }
       redis: { condition: service_healthy }
@@ -101,7 +101,7 @@ services:
     restart: unless-stopped
 
   frontend:
-    image: ghcr.io/tbs093a/render-app-frontend:${XGPU_FRONTEND_TAG:-0.13.0}
+    image: ghcr.io/tbs093a/xgpu-frontend:${XGPU_FRONTEND_TAG:-0.13.2}
     depends_on: [backend]
     environment:
       XGPU_BACKEND_UPSTREAM: http://backend:9090

@@ -113,14 +113,14 @@ class Settings:
     token_cleanup_interval_seconds: int = field(default_factory=lambda: _int("XGPU_TOKEN_CLEANUP_INTERVAL", 3 * 3600))
 
     blender_image: str = field(default_factory=lambda: os.getenv("XGPU_BLENDER_IMAGE", "linuxserver/blender:4.2.3"))
-    # headless wgpu turntable renderer of glTF models (render-app-scripts images/gltf-preview)
+    # headless wgpu turntable renderer of glTF models (xgpu-agent images/gltf-preview)
     gltf_preview_image: str = field(
         default_factory=lambda: os.getenv("XGPU_GLTF_PREVIEW_IMAGE", "xgpu-gltf-preview:0.1.0")
     )
-    # ffmpeg with no entrypoint (the command starts with "ffmpeg"); render-app-scripts images/ffmpeg
+    # ffmpeg with no entrypoint (the command starts with "ffmpeg"); xgpu-agent images/ffmpeg
     ffmpeg_image: str = field(default_factory=lambda: os.getenv("XGPU_FFMPEG_IMAGE", "xgpu-ffmpeg:6.1"))
     # Python with torch, transformers, Pillow and ffmpeg; the command starts with "python"
-    # (render-app-scripts images/inference)
+    # (xgpu-agent images/inference)
     inference_image: str = field(default_factory=lambda: os.getenv("XGPU_INFERENCE_IMAGE", "xgpu-inference:3"))
     # Images users may run with container-batch (simulations, Monte Carlo, CFD), besides the
     # inference image: "repo:tag" exactly, or "repo" for any of its tags / digests
