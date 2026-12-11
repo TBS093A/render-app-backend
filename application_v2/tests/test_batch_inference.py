@@ -1,10 +1,9 @@
 """batch-inference: an AI model of the catalog over the files of a sealed dataset."""
 
-import json
-
 import pytest
 
 from xgpu.verification.records import disagreement, record
+from xgpu.workloads.ai import command_args
 from xgpu.workloads.batch_inference import BatchInference, item_chunks
 from xgpu.workloads.inputs import local_path
 
@@ -29,9 +28,7 @@ def infer(api, headers, model, data, **params):
 
 
 def script_args(assignment) -> dict:
-    python = assignment["command"][2]
-    line = python.splitlines()[1]  # ARGS = json.loads('...')
-    return json.loads(eval(line.split("json.loads(", 1)[1][:-1]))  # noqa: S307 - our own repr
+    return command_args(assignment["command"])
 
 
 def test_inputs_must_be_readable_and_match_the_task(api, storage):

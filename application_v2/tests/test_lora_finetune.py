@@ -4,6 +4,7 @@ import json
 
 import pytest
 
+from xgpu.workloads.ai import command_args
 from xgpu.workloads.lora_finetune import LoraFinetune
 from xgpu.workloads.outputs import stored_metrics
 
@@ -18,8 +19,7 @@ def finetune(api, headers, model, data, **params):
 
 
 def script_args(assignment) -> dict:
-    line = assignment["command"][2].splitlines()[1]  # ARGS = json.loads('...')
-    return json.loads(eval(line.split("json.loads(", 1)[1][:-1]))  # noqa: S307 - our own repr
+    return command_args(assignment["command"])
 
 
 @pytest.mark.parametrize(

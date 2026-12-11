@@ -1,11 +1,11 @@
 """image-generation: a diffusers model of the AI catalog renders images from prompts."""
 
 import io
-import json
 
 import pytest
 from PIL import Image
 
+from xgpu.workloads.ai import command_args
 from xgpu.workloads.image_generation import ImageGeneration, image_seed
 
 
@@ -20,8 +20,7 @@ def generate(api, headers, model, **params):
 
 
 def script_args(assignment) -> dict:
-    line = assignment["command"][2].splitlines()[1]  # ARGS = json.loads('...')
-    return json.loads(eval(line.split("json.loads(", 1)[1][:-1]))  # noqa: S307 - our own repr
+    return command_args(assignment["command"])
 
 
 def png(colour) -> bytes:
