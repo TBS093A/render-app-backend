@@ -31,8 +31,8 @@ def test_review_1_compose_and_env_example_default_tags_are_updated() -> None:
     env_example = (repo_root / "compose.env.example").read_text(encoding="utf-8")
     assert "0.10.0" not in compose and "0.6.0" not in compose
     assert "0.10.0" not in env_example and "0.6.0" not in env_example
-    assert "XGPU_BACKEND_TAG:-0.41.1" in compose
-    assert "XGPU_FRONTEND_TAG:-0.13.2" in compose
+    assert "XGPU_BACKEND_TAG:-0.42.1" in compose
+    assert "XGPU_FRONTEND_TAG:-0.13.3" in compose
 
 
 # ---------------------------------------------------------------------------
@@ -103,7 +103,11 @@ def test_review_2_publish_accepted_outputs_works_with_minio_storage_adapter() ->
     from types import SimpleNamespace
 
     from xgpu.storage.base import MinioStorage
-    from xgpu.workloads.outputs import publish_accepted_outputs, read_published_manifest
+    from xgpu.workloads.outputs import (
+        append_published_manifest_entry,
+        publish_accepted_outputs,
+        read_published_manifest,
+    )
 
     assert not hasattr(MinioStorage, "put"), "MinioStorage must expose put_bytes(), not put()"
 
@@ -172,6 +176,21 @@ def test_review_2_publish_accepted_outputs_works_with_minio_storage_adapter() ->
 
     loaded = read_published_manifest(storage, job)
     assert loaded == manifest
+
+    updated = append_published_manifest_entry(
+        storage,
+        job.user_id,
+        job.id,
+        name="video/video.mp4",
+        key=base_prefix + "video/video.mp4",
+        attempt_id=99,
+        task_id=20,
+    )
+    assert updated is not None
+    assert [f["name"] for f in read_published_manifest(storage, job)["files"]] == [
+        "frame_0001.png",
+        "video/video.mp4",
+    ]
 
 
 # ---------------------------------------------------------------------------

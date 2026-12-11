@@ -181,5 +181,30 @@ def read_published_manifest(storage, job) -> dict | None:
     return read_published_manifest_by_ids(storage, job.user_id, job.id)
 
 
+def append_published_manifest_entry(
+    storage,
+    user_id: int,
+    job_id: str,
+    *,
+    name: str,
+    key: str,
+    attempt_id: int | None = None,
+    task_id: int | None = None,
+) -> dict | None:
+    """Atomically add or update a chained accepted output (e.g. ``video/video.mp4``) in a parent manifest."""
+    manifest = read_published_manifest_by_ids(storage, user_id, job_id)
+    if manifest is None:
+        return None
+    files = [entry for entry in manifest["files"] if entry.get("name") != name]
+    files.append({"name": name, "key": key, "attempt_id": attempt_id, "task_id": task_id})
+    files.sort(key=lambda e: e["name"])
+    manifest["files"] = files
+    storage.put_bytes(
+        published_manifest_key_for(user_id, job_id),
+        json.dumps(manifest, sort_keys=True).encode("utf-8"),
+    )
+    return manifest
+
+
 
 
