@@ -135,6 +135,9 @@ class Settings:
     # Images users may run with container-batch (simulations, Monte Carlo, CFD), besides the
     # inference image: "repo:tag" exactly, or "repo" for any of its tags / digests
     container_images: tuple[str, ...] = field(default_factory=lambda: _list("XGPU_CONTAINER_IMAGES"))
+    # SEC08 at dispatch (xgpu.admission.images): off | digest (every image @sha256-pinned) |
+    # enforce (digest + an approved, unrevoked project AdmissionDecision for user-chosen images)
+    image_admission: str = field(default_factory=lambda: (os.getenv("XGPU_IMAGE_ADMISSION") or "off").strip().lower())
     # GitHub Actions runner of the ci-runner workload (its entrypoint: /home/runner/run.sh)
     ci_runner_image: str = field(
         default_factory=lambda: os.getenv("XGPU_CI_RUNNER_IMAGE", "ghcr.io/actions/actions-runner:latest")

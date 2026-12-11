@@ -33,6 +33,7 @@ from xgpu.observability import (
     scheduler_lost,
     scheduler_passes,
 )
+from xgpu.admission.images import ImageAdmissionMode
 from xgpu.plugins.contract import CORE_API_VERSION
 from xgpu.security.keys import validate_production_keys
 from xgpu.storage.base import FakeStorage, Storage, build_storage
@@ -107,6 +108,7 @@ def create_app(
 ) -> FastAPI:
     settings = settings or get_settings()
     validate_production_keys(settings)  # fail fast: missing, weak or reused keys in production
+    ImageAdmissionMode.parse(settings.image_admission)  # a typo in XGPU_IMAGE_ADMISSION fails startup
     import_all_models()
     loop_tracker = LoopTracker(stale_multiplier=settings.loop_stale_multiplier)
     startup_done = False

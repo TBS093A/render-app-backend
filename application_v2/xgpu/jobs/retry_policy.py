@@ -83,7 +83,17 @@ def classify_failure(error: str | None, attempt_status: str = "FAILED") -> Failu
         return FailureReason.TRANSFER
     if any(k in msg for k in ("xid", "ecc", "gpu fell off", "nvml", "hardware fault", "lease expired")):
         return FailureReason.HARDWARE
-    if any(k in msg for k in ("validationerror", "invalid params", "invalid config", "invalid configuration", "schema validation")):
+    if any(
+        k in msg
+        for k in (
+            "validationerror",
+            "invalid params",
+            "invalid config",
+            "invalid configuration",
+            "schema validation",
+            "admission denied",  # SEC08: retrying the same unadmitted image never helps
+        )
+    ):
         return FailureReason.VALIDATION_ERROR
     if any(
         k in msg
