@@ -180,3 +180,29 @@ def test_active_workloads_on_server_agent_status_and_job_executors(api):
     assert done_job["status"] == "SUCCEEDED"
     assert done_job["executors"][0]["server_name"] == "workstation-4090"
     assert done_job["executors"][0]["active"] is False
+
+
+def test_heartbeat_succeeds_when_telemetry_store_fails(api):
+    alice = api.user("alice")
+    node = api.server(alice, name="resilient-node")
+
+    class FailingTelemetryStore:
+        def record_gpu_samples(self, **kwargs):
+            raise RuntimeError("telemetry database unavailable")
+
+    api.client.app.state.telemetry_store = FailingTelemetryStore()
+    resp = api.client.post(
+        "/agent/v1/heartbeat",
+        headers=_agent_headers(node),
+        json={
+            "running_attempt_ids": [],
+            "metrics": {
+                "cpu_percent": 12.0,
+                "gpus": [{"index": 0, "uuid": "GPU-FAIL-000", "utilization": 50, "memory_used": 1000}],
+            },
+        },
+    )
+    assert resp.status_code == 200
+    srv = api.client.get(f"/servers/{node['id']}", headers=alice).json()
+    assert srv["status"] == "ONLINE"
+    assert srv["last_metrics"]["cpu_percent"] == 12.0

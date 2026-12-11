@@ -189,21 +189,16 @@ def heartbeat(
     db: Session = Depends(get_db),
     storage: Storage = Depends(get_storage),
 ):
+    import logging
+
     settings = get_settings()
     now = datetime.utcnow()
     _mark_alive(server, now)
+    gpu_samples = []
     if data.metrics is not None:
         server.last_metrics = data.metrics
         emit(db, server_topic(server.id), "server.metrics", server_id=server.id, metrics=data.metrics)
-        telemetry_store = getattr(request.app.state, "telemetry_store", None)
-        if telemetry_store is not None:
-            gpu_samples = extract_gpu_samples_from_metrics(server, data.metrics, sampled_at=now)
-            if gpu_samples:
-                telemetry_store.record_gpu_samples(
-                    server_id=server.id,
-                    project_id=server.project_id,
-                    samples=gpu_samples,
-                )
+        gpu_samples = extract_gpu_samples_from_metrics(server, data.metrics, sampled_at=now)
 
     running_ids = set(data.running_attempt_ids)
     reported, busy = {}, set()
@@ -261,15 +256,35 @@ def heartbeat(
             continue
         attempt.lease_expires_at = lease_until
         assignments.append(_assignment_payload(db, attempt, storage))
+    server_id = server.id
+    project_id = server.project_id
+    lifecycle_value = (server.lifecycle_state or NodeLifecycleState.SCHEDULABLE).value
+    tasks_limit = server.tasks_limit
     db.commit()
+
+    # Best-effort telemetry persistence AFTER lease commit so observability issues never break heartbeats.
+    if gpu_samples:
+        telemetry_store = getattr(request.app.state, "telemetry_store", None)
+        if telemetry_store is not None:
+            try:
+                telemetry_store.record_gpu_samples(
+                    server_id=server_id,
+                    project_id=project_id,
+                    samples=gpu_samples,
+                )
+            except Exception:
+                logging.getLogger(__name__).warning(
+                    "Failed to record heartbeat GPU telemetry for server %s", server_id, exc_info=True
+                )
+
     return {
         "assignments": assignments,
         "cancel": stop,
         "checkpoint": checkpoints,
-        "lifecycle_state": (server.lifecycle_state or NodeLifecycleState.SCHEDULABLE).value,
+        "lifecycle_state": lifecycle_value,
         "heartbeat_interval_seconds": max(1, settings.lease_seconds // 4),
         # the owner can change it at any time (PUT /servers/{id}); agents size their slots by it
-        "tasks_limit": server.tasks_limit,
+        "tasks_limit": tasks_limit,
     }
 
 
