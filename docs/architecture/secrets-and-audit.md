@@ -6,6 +6,11 @@
   from storage backends. The default `EncryptedDatabaseSecretStore` uses `EnvelopeCipher`
   (per-secret random nonce, HKDF-SHA256 subkeys, Encrypt-then-MAC HMAC-SHA256 with AAD binding
   `project_id + name + version`), and can be swapped for Vault / KMS / External Secrets Operator.
+- **Key separation** (`xgpu/security/keys.py`): the store's master key is
+  `XGPU_SECRET_ENCRYPTION_KEY`, plugin delegation tokens are signed with `XGPU_DELEGATION_SECRET`
+  and `SECRET_KEY` stays Core-only. With `XGPU_ENV=production` all three must be set, at least 32
+  characters and different, or `create_app` refuses to start. Outside production a missing
+  delegation/vault key falls back to `SECRET_KEY`; there is no hard-coded fallback key.
 - **Write-only User API**: `/projects/{project_id}/secrets` creates, lists metadata, rotates
   (monotonically incrementing `current_version`), and revokes `SecretRef` handles without ever
   echoing plaintext values.

@@ -45,8 +45,12 @@ def _database_url() -> str:
 
 @dataclass(frozen=True)
 class Settings:
+    # development | production; production enforces explicit, distinct keys (xgpu.security.keys)
+    environment: str = field(default_factory=lambda: (os.getenv("XGPU_ENV") or "development").strip().lower())
     secret_key: str = field(default_factory=lambda: os.getenv("SECRET_KEY") or "")
     secret_encryption_key: str | None = field(default_factory=lambda: os.getenv("XGPU_SECRET_ENCRYPTION_KEY"))
+    # signs plugin delegation tokens; the same value goes to every plugin as XGPU_DELEGATION_SECRET
+    delegation_secret: str | None = field(default_factory=lambda: os.getenv("XGPU_DELEGATION_SECRET"))
     secret_key_algorithm: str = field(default_factory=lambda: os.getenv("SECRET_KEY_ALGORITHM", "HS256"))
     user_token_hours: int = field(default_factory=lambda: _int("XGPU_USER_TOKEN_HOURS", 3))
 
@@ -140,6 +144,10 @@ class Settings:
     splat_image: str = field(
         default_factory=lambda: os.getenv("XGPU_SPLAT_IMAGE", "ghcr.io/nerfstudio-project/nerfstudio:latest")
     )
+
+    @property
+    def is_production(self) -> bool:
+        return self.environment in {"prod", "production"}
 
 
 @lru_cache

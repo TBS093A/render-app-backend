@@ -63,6 +63,10 @@ services:
     environment:
       <<: *db-env
       SECRET_KEY: ${SECRET_KEY:?set SECRET_KEY in .env}
+      # separate keys (xgpu.security.keys); required and distinct when XGPU_ENV=production
+      XGPU_ENV: ${XGPU_ENV:-development}
+      XGPU_DELEGATION_SECRET: ${XGPU_DELEGATION_SECRET:-}
+      XGPU_SECRET_ENCRYPTION_KEY: ${XGPU_SECRET_ENCRYPTION_KEY:-}
       REDIS_URL: redis://redis:6379
       MINIO_URL: minio:9000
       MINIO_SECURE: "false"

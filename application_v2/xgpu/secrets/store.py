@@ -16,7 +16,8 @@ from typing import Protocol
 
 from sqlalchemy.orm import Session
 
-from xgpu.config import get_settings
+from xgpu.config import Settings, get_settings
+from xgpu.security.keys import KeyPurpose, resolve_key
 from xgpu.secrets.models import SecretKind, SecretRef, SecretVersion
 
 _ENVELOPE_VERSION = b"v1"
@@ -246,7 +247,6 @@ class EncryptedDatabaseSecretStore:
         ).update({"revoked_at": now}, synchronize_session=False)
 
 
-def build_secret_store() -> EncryptedDatabaseSecretStore:
-    settings = get_settings()
-    master = settings.secret_encryption_key or settings.secret_key or "xgpu-dev-fallback-key"
+def build_secret_store(settings: Settings | None = None) -> EncryptedDatabaseSecretStore:
+    master = resolve_key(settings or get_settings(), KeyPurpose.VAULT)
     return EncryptedDatabaseSecretStore(EnvelopeCipher(master))
