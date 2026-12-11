@@ -56,10 +56,50 @@ Implemented in `application_v2/xgpu/plugins/contract.py` and validated by
 - `operations`: typed `OperationDeclaration` list with JSON Schema `type: "object"` input/output
   contracts. Duplicate operation names within a plugin or across plugins are rejected.
 - `data_ownership`: explicit declaration of state ownership and sync mechanism (A05).
+- `ui` (optional, core API ≥ 2.1.0): the plugin's own section of the XGPU dashboard, see §3.1.
+
+### 3.1 Dashboard section (`ui`)
+
+Implemented in `application_v2/xgpu/plugins/ui.py`, returned by `GET /plugins` (`items[].ui`) and
+rendered by the dashboard (xgpu-frontend `src/components/dashboard/plugins`). It is **data, never
+code**: no plugin JavaScript runs in the browser (A01). Every node names one of the dashboard's own
+components, and every operation a page can run must be declared by the same manifest
+(`UNDECLARED_UI_OPERATION` otherwise), so pages inherit the operations' scopes, approvals and audit.
+
+```json
+"ui": {
+  "accent": "#8e44d6",
+  "icon": "fa-server",
+  "sections": [{
+    "label": "Infrastructure",
+    "pages": [{
+      "id": "machines", "label": "Machines", "icon": "fa-server", "lead": "Hosts discovered per site.",
+      "layout": [
+        {"type": "operation_table", "props": {
+          "operation": "infra.list_machines", "items": "items",
+          "columns": [{"key": "name"}, {"key": "site"}, {"key": "online", "format": "bool"}],
+          "row_actions": [{"operation": "infra.destroy_machine", "label": "Destroy",
+                           "input": {"external_uid": "{{row.external_uid}}"}, "confirm": true}]}}
+      ]
+    }]
+  }]
+}
+```
+
+- `accent`: `#rrggbb`; the dashboard draws the plugin's navigation, headers, buttons and focus in it
+  (core pages stay XGPU green).
+- `icon`, page `icon`: Font Awesome names (`fa-*`).
+- `sections` (1–3) of `pages` (1–12 each); page `id`s are unique slugs and become dashboard views
+  `plugin:<plugin id>:<page id>`.
+- Node `type` is one of: `stack`, `grid`, `text`, `markdown`, `callout`, `stat`, `operation_table`,
+  `operation_result`, `operation_form`, `operation_button`, `operation_history`. Unknown types are
+  rejected. At most 200 nodes, 6 levels deep, 8 KiB of props per node.
+- Templates in `input` (`{{row.<key>}}`, `{{project_id}}`) are substituted by the dashboard; they are
+  plain string replacements, not expressions.
 
 ## 4. API Compatibility Policy
 
-- Core exposes `CORE_API_VERSION` (currently `2.0.0`).
+- Core exposes `CORE_API_VERSION` (currently `2.1.0`).
 - **MAJOR** bump: breaking changes to manifest schema, capability RPC envelope, or core API.
 - **MINOR** bump: backward-compatible additions (new optional fields, new core endpoints).
 - **PATCH** bump: bug fixes without contract changes.

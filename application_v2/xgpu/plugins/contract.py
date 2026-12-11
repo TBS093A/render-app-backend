@@ -18,9 +18,11 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from xgpu.plugins.semver import SemVer, VersionRange
+from xgpu.plugins.ui import PluginUi
 
 MANIFEST_SCHEMA_VERSION = "1"
-CORE_API_VERSION = "2.0.0"
+# 2.1.0: optional manifest `ui` (a plugin's declarative dashboard section).
+CORE_API_VERSION = "2.1.0"
 
 _SLUG_RE = re.compile(r"^[a-z][a-z0-9-]{1,47}$")
 _NAMESPACE_RE = re.compile(r"^[a-z][a-z0-9_]{1,31}$")
@@ -193,6 +195,8 @@ class PluginManifest(BaseModel):
     scopes: tuple[str, ...] = ()
     operations: tuple[OperationDeclaration, ...] = ()
     data_ownership: tuple[DataOwnershipRule, ...] = ()
+    # Optional dashboard section of the plugin (declarative, see xgpu.plugins.ui).
+    ui: PluginUi | None = None
 
     @field_validator("id")
     @classmethod

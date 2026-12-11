@@ -35,6 +35,7 @@ class IssueCode(str, enum.Enum):
     INCOMPATIBLE_DEPENDENCY = "INCOMPATIBLE_DEPENDENCY"
     MISSING_CAPABILITY = "MISSING_CAPABILITY"
     DEPENDENCY_CYCLE = "DEPENDENCY_CYCLE"
+    UNDECLARED_UI_OPERATION = "UNDECLARED_UI_OPERATION"
 
 
 @dataclass(frozen=True)
@@ -210,6 +211,18 @@ def validate_manifest(
                 )
             )
         seen_deps.add(dep.plugin_id)
+
+    # A dashboard page may only run the plugin's own declared operations.
+    if manifest.ui is not None:
+        for ref in sorted(manifest.ui.operation_refs() - seen_ops):
+            issues.append(
+                ValidationIssue(
+                    code=IssueCode.UNDECLARED_UI_OPERATION,
+                    plugin_id=manifest.id,
+                    field="ui",
+                    message=f"ui of plugin {manifest.id!r} references operation {ref!r}, which it does not declare",
+                )
+            )
 
     return issues
 
