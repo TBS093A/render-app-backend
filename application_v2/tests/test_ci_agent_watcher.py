@@ -453,3 +453,51 @@ def test_freshness_rechecked_after_codex_wait_prevents_stale_resume(tmp_path: pa
     assert decision.action == "skipped_stale"
     assert executed == []
 
+
+def test_parse_paginated_json_array_handles_concatenated_and_slurped_pages():
+    concatenated = '[{"id": 1}, {"id": 2}]\n[{"id": 3}]'
+    assert [x["id"] for x in watcher._parse_paginated_json_array(concatenated)] == [1, 2, 3]
+    slurped = '[[{"id": 10}], [{"id": 20}, {"id": 30}]]'
+    assert [x["id"] for x in watcher._parse_paginated_json_array(slurped)] == [10, 20, 30]
+
+
+def test_busy_worktree_lock_does_not_leak_permanent_claim(tmp_path: pathlib.Path):
+    spec = _base_spec(tmp_path, fast_fail=True, max_attempts=2)
+    store = watcher.WatcherStateStore(spec.resolved_state_dir())
+    failed_snap = watcher.RunSnapshot(
+        run_id=999111,
+        status="completed",
+        conclusion="failure",
+        head_sha=spec.commit_sha,
+        url="https://github.com/TBS093A/xgpu-backend/actions/runs/999111",
+    )
+    gh = _FakeGitHub([failed_snap], pr_head_sha=spec.commit_sha, local_head_sha=spec.commit_sha)
+    executed: list = []
+
+    # Simulate another agent holding the worktree lock -> must return skipped_busy without claiming
+    with store.worktree_lock() as held:
+        assert held is True
+        d_busy = watcher.evaluate_and_act(
+            spec,
+            failed_snap,
+            gh,
+            store,
+            trigger_mode="full_gate",
+            exec_fn=lambda *a, **kw: executed.append(a) or _FakeProc(0),
+        )
+        assert d_busy.action == "skipped_busy"
+        assert store.attempts_used(spec) == 0
+
+    # Once lock is released, subsequent delivery MUST succeed (not skipped_duplicate!)
+    d_ok = watcher.evaluate_and_act(
+        spec,
+        failed_snap,
+        gh,
+        store,
+        trigger_mode="full_gate",
+        exec_fn=lambda *a, **kw: executed.append(a) or _FakeProc(0),
+    )
+    assert d_ok.action == "resumed"
+    assert len(executed) == 1
+
+

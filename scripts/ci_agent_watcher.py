@@ -522,11 +522,21 @@ class CliGitHubClient:
         return resolved
 
     def get_codex_review_state(self, repo: str, pr_number: int, commit_sha: str) -> CodexReviewState:
-        issue_proc = self._run(["gh", "api", "--paginate", f"repos/{repo}/issues/{pr_number}/comments"], check=False)
-        review_proc = self._run(["gh", "api", "--paginate", f"repos/{repo}/pulls/{pr_number}/comments"], check=False)
-        issue_comments = json.loads(issue_proc.stdout) if issue_proc.returncode == 0 and issue_proc.stdout.strip() else []
+        issue_proc = self._run(
+            ["gh", "api", "--paginate", "--slurp", f"repos/{repo}/issues/{pr_number}/comments"], check=False
+        )
+        review_proc = self._run(
+            ["gh", "api", "--paginate", "--slurp", f"repos/{repo}/pulls/{pr_number}/comments"], check=False
+        )
+        issue_comments = (
+            _parse_paginated_json_array(issue_proc.stdout)
+            if issue_proc.returncode == 0 and issue_proc.stdout.strip()
+            else []
+        )
         review_comments = (
-            json.loads(review_proc.stdout) if review_proc.returncode == 0 and review_proc.stdout.strip() else []
+            _parse_paginated_json_array(review_proc.stdout)
+            if review_proc.returncode == 0 and review_proc.stdout.strip()
+            else []
         )
         resolved_ids = self._fetch_resolved_comment_ids(repo, pr_number) if review_comments else set()
         return parse_codex_state_from_comments(
@@ -535,6 +545,29 @@ class CliGitHubClient:
             commit_sha,
             resolved_comment_ids=resolved_ids,
         )
+
+
+def _parse_paginated_json_array(raw: str) -> list[dict[str, Any]]:
+    """Decode single, slurped, or concatenated multi-page JSON arrays emitted by ``gh api --paginate``."""
+    decoder = json.JSONDecoder()
+    items: list[dict[str, Any]] = []
+    idx = 0
+    length = len(raw)
+    while idx < length:
+        while idx < length and raw[idx].isspace():
+            idx += 1
+        if idx >= length:
+            break
+        chunk, idx = decoder.raw_decode(raw, idx)
+        if isinstance(chunk, list):
+            for el in chunk:
+                if isinstance(el, list):
+                    items.extend(x for x in el if isinstance(x, dict))
+                elif isinstance(el, dict):
+                    items.append(el)
+        elif isinstance(chunk, dict):
+            items.append(chunk)
+    return items
 
 
 class WatcherStateStore:
@@ -706,20 +739,9 @@ def _execute_resume(
     dry_run: bool = False,
     exec_fn=None,
 ) -> WatchDecision:
-    used = store.attempts_used(spec)
-    if used >= spec.max_attempts:
-        detail = f"retry budget exhausted ({used}/{spec.max_attempts}) for PR #{spec.pr_number}"
-        store.record_outcome(spec, status="skipped_budget", detail=detail)
-        return WatchDecision(action="skipped_budget", detail=detail)
-
     guard = _check_freshness_guards(spec, snapshot, gh, store)
     if guard is not None:
         return guard
-
-    if not dry_run and not store.try_claim(claim_key):
-        detail = f"callback already claimed ({claim_key})"
-        store.record_outcome(spec, status="skipped_duplicate", detail=detail)
-        return WatchDecision(action="skipped_duplicate", detail=detail)
 
     reports_dir = spec.resolved_state_dir() / "reports"
     reports_dir.mkdir(parents=True, exist_ok=True)
@@ -731,6 +753,11 @@ def _execute_resume(
     cmd = adapter.build_command(spec, prompt)
 
     if dry_run:
+        used = store.attempts_used(spec)
+        if used >= spec.max_attempts:
+            detail = f"retry budget exhausted ({used}/{spec.max_attempts}) for PR #{spec.pr_number}"
+            store.record_outcome(spec, status="skipped_budget", detail=detail)
+            return WatchDecision(action="skipped_budget", detail=detail)
         store.record_outcome(
             spec, status="dry_run", detail=f"would run: {shlex.join(cmd)}", report_path=str(report_path)
         )
@@ -741,15 +768,25 @@ def _execute_resume(
             command=tuple(cmd),
         )
 
+    # Acquire worktree lock BEFORE creating a permanent callback claim so lock contention
+    # returns skipped_busy without poisoning future deliveries as skipped_duplicate.
     with store.worktree_lock() as locked:
         if not locked:
             detail = f"another agent resume is already running in {spec.workdir}"
             store.record_outcome(spec, status="skipped_busy", detail=detail, report_path=str(report_path))
             return WatchDecision(action="skipped_busy", detail=detail, report_path=str(report_path))
-        # Final freshness check inside the worktree lock immediately before launching the agent.
         locked_guard = _check_freshness_guards(spec, snapshot, gh, store)
         if locked_guard is not None:
             return locked_guard
+        used = store.attempts_used(spec)
+        if used >= spec.max_attempts:
+            detail = f"retry budget exhausted ({used}/{spec.max_attempts}) for PR #{spec.pr_number}"
+            store.record_outcome(spec, status="skipped_budget", detail=detail)
+            return WatchDecision(action="skipped_budget", detail=detail)
+        if not store.try_claim(claim_key):
+            detail = f"callback already claimed ({claim_key})"
+            store.record_outcome(spec, status="skipped_duplicate", detail=detail)
+            return WatchDecision(action="skipped_duplicate", detail=detail)
         attempt_no = store.record_outcome(
             spec,
             status="resuming",
