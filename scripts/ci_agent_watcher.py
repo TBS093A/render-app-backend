@@ -488,13 +488,17 @@ class CliGitHubClient:
             return set()
         owner, name = repo.split("/", 1)
         query = (
-            "query($owner:String!,$name:String!,$pr:Int!){"
+            "query($owner:String!,$name:String!,$pr:Int!,$after:String){"
             "repository(owner:$owner,name:$name){pullRequest(number:$pr){"
-            "reviewThreads(first:100){nodes{isResolved comments(first:50){nodes{databaseId}}}}"
-            "}}}"
+            "reviewThreads(first:100,after:$after){"
+            "pageInfo{hasNextPage endCursor}"
+            "nodes{isResolved comments(first:50){nodes{databaseId}}}"
+            "}}}}"
         )
-        proc = self._run(
-            [
+        resolved: set[int] = set()
+        cursor: str | None = None
+        while True:
+            cmd = [
                 "gh",
                 "api",
                 "graphql",
@@ -506,27 +510,32 @@ class CliGitHubClient:
                 f"name={name}",
                 "-F",
                 f"pr={pr_number}",
-            ],
-            check=False,
-        )
-        if proc.returncode != 0 or not proc.stdout.strip():
-            return set()
-        try:
-            payload = json.loads(proc.stdout)
-            threads = (
-                (((payload.get("data") or {}).get("repository") or {}).get("pullRequest") or {})
-                .get("reviewThreads")
-                or {}
-            ).get("nodes") or []
-        except Exception:
-            return set()
-        resolved: set[int] = set()
-        for thread in threads:
-            if not thread or not thread.get("isResolved"):
-                continue
-            for c in ((thread.get("comments") or {}).get("nodes") or []):
-                if c and c.get("databaseId") is not None:
-                    resolved.add(int(c["databaseId"]))
+            ]
+            if cursor is not None:
+                cmd.extend(["-f", f"after={cursor}"])
+            proc = self._run(cmd, check=False)
+            if proc.returncode != 0 or not proc.stdout.strip():
+                return resolved
+            try:
+                payload = json.loads(proc.stdout)
+                review_threads = (
+                    (((payload.get("data") or {}).get("repository") or {}).get("pullRequest") or {})
+                    .get("reviewThreads")
+                    or {}
+                )
+            except Exception:
+                return resolved
+            for thread in review_threads.get("nodes") or []:
+                if not thread or not thread.get("isResolved"):
+                    continue
+                for c in ((thread.get("comments") or {}).get("nodes") or []):
+                    if c and c.get("databaseId") is not None:
+                        resolved.add(int(c["databaseId"]))
+            page_info = review_threads.get("pageInfo") or {}
+            next_cursor = page_info.get("endCursor")
+            if not page_info.get("hasNextPage") or not next_cursor or next_cursor == cursor:
+                break
+            cursor = str(next_cursor)
         return resolved
 
     def get_codex_review_state(self, repo: str, pr_number: int, commit_sha: str) -> CodexReviewState:

@@ -569,5 +569,53 @@ def test_worktree_lock_auto_recovers_after_owner_sigkill(tmp_path: pathlib.Path)
             proc.wait(timeout=5)
 
 
+def test_fetch_resolved_comment_ids_paginates_review_threads():
+    import json
+
+    pages = {
+        None: {
+            "data": {
+                "repository": {
+                    "pullRequest": {
+                        "reviewThreads": {
+                            "pageInfo": {"hasNextPage": True, "endCursor": "cursor-page-2"},
+                            "nodes": [
+                                {"isResolved": True, "comments": {"nodes": [{"databaseId": 101}]}},
+                                {"isResolved": False, "comments": {"nodes": [{"databaseId": 102}]}},
+                            ],
+                        }
+                    }
+                }
+            }
+        },
+        "cursor-page-2": {
+            "data": {
+                "repository": {
+                    "pullRequest": {
+                        "reviewThreads": {
+                            "pageInfo": {"hasNextPage": False, "endCursor": None},
+                            "nodes": [
+                                {"isResolved": True, "comments": {"nodes": [{"databaseId": 201}]}},
+                            ],
+                        }
+                    }
+                }
+            }
+        },
+    }
+
+    class _PagedGraphQLClient(watcher.CliGitHubClient):
+        def _run(self, cmd, *, cwd=None, check=True):
+            after = None
+            for arg in cmd:
+                if arg.startswith("after="):
+                    after = arg.split("=", 1)[1]
+            return type("P", (), {"returncode": 0, "stdout": json.dumps(pages[after]), "stderr": ""})()
+
+    client = _PagedGraphQLClient()
+    assert client._fetch_resolved_comment_ids("TBS093A/xgpu-backend", 84) == {101, 201}
+
+
+
 
 
