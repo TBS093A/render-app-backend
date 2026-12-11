@@ -14,6 +14,7 @@ from xgpu.auth.deps import get_current_active_user
 from xgpu.authz.guards import load_editable, load_readable, load_removable
 from xgpu.authz.policy import SERVERS, visible
 from xgpu.compute.lifecycle import LifecycleTransitionError, NodeLifecycleState, validate_lifecycle_transition
+from xgpu.compute.live import present_server, present_servers
 from xgpu.compute.models import ComputePool, Server, ServerStatus, ServerType
 from xgpu.compute.pools import can_manage_pool
 from xgpu.compute.schemas import (
@@ -181,12 +182,14 @@ def get_servers(
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
-    return paginate(visible(db, current_user, SERVERS), params, Server.id, ServerResponseSchema.model_validate)
+    page = paginate(visible(db, current_user, SERVERS), params, Server.id)
+    page["items"] = present_servers(db, page["items"])
+    return page
 
 
 @router.get("/servers/{server_id}", response_model=ServerResponseSchema)
 def get_server(server_id: int, current_user: User = Depends(get_current_active_user), db: Session = Depends(get_db)):
-    return ServerResponseSchema.model_validate(load_readable(db, current_user, SERVERS, server_id))
+    return present_server(db, load_readable(db, current_user, SERVERS, server_id))
 
 
 # --- Node Lifecycle Operations (S05) ------------------------------------------------------------

@@ -99,6 +99,20 @@ class ServerUpdateSchema(BaseModel):
     taints: list[TaintSchema] | None = None
 
 
+class ActiveWorkloadSchema(BaseModel):
+    """An attempt the node holds now (assigned, running or checkpointing)."""
+
+    attempt_id: int
+    job_id: str
+    task_index: int
+    workload_type: str
+    status: str
+    progress: float = 0.0
+    allocated_gpu_uuids: list[str] = Field(default_factory=list)
+    allocated_cpu_cores: float = 0.0
+    allocated_ram_mb: int = 0
+
+
 class ServerResponseSchema(BaseModel):
     id: int
     user_id: int
@@ -126,6 +140,10 @@ class ServerResponseSchema(BaseModel):
     last_heartbeat_at: datetime | None = None
     agent_version: str | None = None
     agent_runner: str | None = None
+    # live: the agent's latest heartbeat sample (cpu_percent, ram_percent, gpus[] with
+    # utilization, memory_used, temperature_c) and the attempts the node holds now
+    last_metrics: dict | None = None
+    active_workloads: list[ActiveWorkloadSchema] = Field(default_factory=list)
     # result verification record: checks of this node's output on other nodes
     checks_passed: int = 0
     checks_failed: int = 0

@@ -26,6 +26,7 @@ from xgpu.auth.principal import Principal
 from xgpu.authz.guards import load_readable
 from xgpu.authz.policy import SERVERS
 from xgpu.compute.lifecycle import NodeLifecycleState
+from xgpu.compute.live import active_workloads
 from xgpu.compute.models import Server
 from xgpu.db import get_db
 from xgpu.events.outbox import emit, server_topic
@@ -401,6 +402,22 @@ def query_alerts(
     return {"project_id": auth_project, "items": items}
 
 
+def _heartbeat_gpu_sample(gpu: dict[str, Any]) -> dict[str, Any]:
+    """One GPU of an agent heartbeat in the shape of a stored device-health sample."""
+    return {
+        "device_uuid": gpu.get("uuid") or f"gpu-{gpu.get('index', 0)}",
+        "device_name": gpu.get("name"),
+        "gpu_util_pct": gpu.get("utilization"),
+        "memory_used_mb": gpu.get("memory_used"),
+        "memory_total_mb": gpu.get("memory_total"),
+        "temperature_c": gpu.get("temperature_c"),
+        "power_watts": gpu.get("power_watts"),
+        "xid_errors": [],
+        "ecc_uncorrected": 0,
+        "source": "heartbeat",
+    }
+
+
 @router.get("/hosts/{server_id}/summary")
 def host_telemetry_summary(
     server_id: int,
@@ -415,6 +432,9 @@ def host_telemetry_summary(
     metrics = server.last_metrics or {}
     has_gpu = bool(server.gpu)
     gpu_samples = store.query_gpu_history(project_id=server.project_id, server_id=server.id, limit=20)
+    if not gpu_samples:
+        # no OTLP collector feeds the store: the agent's heartbeat sample is the live reading
+        gpu_samples = [_heartbeat_gpu_sample(gpu) for gpu in metrics.get("gpus") or []]
     recent_logs = store.query_logs(project_id=server.project_id, server_id=server.id, limit=25)
     recent_alerts = store.list_alerts(project_id=server.project_id, server_id=server.id, limit=25)
     return {
@@ -429,6 +449,7 @@ def host_telemetry_summary(
             "ram_percent": metrics.get("ram_percent", "unsupported"),
             "gpu": gpu_samples if has_gpu else "unsupported",
         },
+        "active_workloads": [w.model_dump() for w in active_workloads(db, [server.id])[server.id]],
         "alerts": recent_alerts,
         "logs": recent_logs,
     }
