@@ -13,3 +13,4 @@ volume/
 
 # others
 .env
+.xgpu-ci-watcher/
