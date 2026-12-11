@@ -24,6 +24,8 @@ class Sweep(Base):
     name = Column(String(200), nullable=True)
     workload_type = Column(String, nullable=False)
     trials = Column(JSON, nullable=False)
+    search_config = Column(JSON, nullable=True)
+    hpo_state = Column(JSON, nullable=True)
     objective = Column(JSON, nullable=True)
     max_parallel = Column(Integer, nullable=False, default=4)
     submitted = Column(Integer, nullable=False, default=0)  # trials 0..submitted-1 have a job

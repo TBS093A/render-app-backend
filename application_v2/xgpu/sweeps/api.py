@@ -1,11 +1,11 @@
-"""User-facing sweep API: one workload over a grid (or list) of params, list, inspect, cancel."""
+"""User-facing sweep & adaptive HPO API: grid, explicit list, or adaptive TPE/Random + ASHA."""
 
 from __future__ import annotations
 
 from datetime import datetime
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, Header, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -22,6 +22,7 @@ from xgpu.storage.base import Storage
 from xgpu.storage.deps import get_storage
 from xgpu.sweeps import service
 from xgpu.sweeps.models import Sweep
+from xgpu.workloads.base import WorkloadError
 
 router = APIRouter(tags=["sweeps"])
 
@@ -33,15 +34,44 @@ class ObjectiveSchema(BaseModel):
     goal: Literal["min", "max"]
 
 
+class ParamDimSchema(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    kind: Literal["float", "log_float", "int", "categorical"]
+    low: float | None = None
+    high: float | None = None
+    choices: list[Any] = Field(default_factory=list)
+    when_param: str | None = None
+    when_value: Any = None
+
+
+class AshaPrunerConfigSchema(BaseModel):
+    min_step: int = Field(default=1, ge=1)
+    reduction_factor: int = Field(default=2, ge=2, le=8)
+    min_trials_at_rung: int = Field(default=3, ge=2, le=50)
+
+
 class SweepCreateSchema(BaseModel):
     name: str | None = Field(default=None, max_length=200)
     workload_type: str
     params: dict[str, Any] = Field(default_factory=dict, description="Params every trial shares")
     grid: dict[str, list[Any]] | None = Field(default=None, description="Values per param: every combination is a trial")
     trials: list[dict[str, Any]] | None = Field(default=None, description="Explicit overrides, one trial each")
+    search_space: list[ParamDimSchema] | None = Field(
+        default=None, description="Adaptive HPO parameter space (enables TPE/Random + ASHA)"
+    )
+    strategy: Literal["tpe", "random"] = "tpe"
+    max_trials: int | None = Field(default=None, ge=1, le=service.MAX_TRIALS)
+    seed: int = 42
+    n_startup_trials: int = Field(default=2, ge=1, le=20)
+    pruner: AshaPrunerConfigSchema | None = None
     objective: ObjectiveSchema | None = None
     max_parallel: int = Field(default=4, ge=1, le=50)
     priority: int = Field(default=0, ge=-100, le=100)
+
+
+class TrialMetricReportSchema(BaseModel):
+    step: int = Field(ge=1)
+    value: float
 
 
 class TrialSchema(BaseModel):
@@ -57,6 +87,7 @@ class SweepSchema(BaseModel):
     workload_type: str
     status: str
     objective: ObjectiveSchema | None
+    search_config: dict[str, Any] | None = None
     max_parallel: int
     priority: int
     error: str | None
@@ -78,6 +109,7 @@ def _present(sweep: Sweep) -> SweepSchema:
         workload_type=sweep.workload_type,
         status=JobStatus(sweep.status).value,
         objective=sweep.objective,
+        search_config=sweep.search_config,
         max_parallel=sweep.max_parallel,
         priority=sweep.priority,
         error=sweep.error,
@@ -97,9 +129,8 @@ def create_sweep(
     db: Session = Depends(get_db),
     storage: Storage = Depends(get_storage),
 ):
-    """Run ``workload_type`` once per trial: ``params`` with each point of ``grid`` (every
-    combination of the values) or with each of ``trials``. Every trial is checked now; at most
-    ``max_parallel`` run at once. With an ``objective`` the result names the best trial."""
+    """Run ``workload_type`` over a ``grid``, explicit ``trials``, or an adaptive ``search_space``
+    (TPE/Random + ASHA pruning). Real worker jobs run up to ``max_parallel`` at once."""
     sweep = submit_once(
         db,
         response,
@@ -113,6 +144,12 @@ def create_sweep(
             data.params,
             grid=data.grid,
             trials=data.trials,
+            search_space=[d.model_dump() for d in data.search_space] if data.search_space is not None else None,
+            strategy=data.strategy,
+            max_trials=data.max_trials,
+            seed=data.seed,
+            n_startup_trials=data.n_startup_trials,
+            pruner=data.pruner.model_dump() if data.pruner is not None else None,
             objective=data.objective.model_dump() if data.objective else None,
             max_parallel=data.max_parallel,
             name=data.name,
@@ -139,6 +176,27 @@ def list_sweeps(
 @router.get("/sweeps/{sweep_id}", response_model=SweepSchema)
 def get_sweep(sweep_id: str, current_user: User = Depends(get_current_active_user), db: Session = Depends(get_db)):
     return _present(load_readable(db, current_user, SWEEPS, sweep_id))
+
+
+@router.post("/sweeps/{sweep_id}/trials/{trial_index}/metrics")
+def report_trial_metric(
+    sweep_id: str,
+    trial_index: int,
+    data: TrialMetricReportSchema,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db),
+):
+    """Report an intermediate metric for a running HPO trial and run ASHA pruning."""
+    sweep = load_editable(db, current_user, SWEEPS, sweep_id, for_update=True)
+    try:
+        outcome = service.report_trial_metric(
+            db, sweep, trial_index, step=data.step, value=data.value, now=datetime.utcnow()
+        )
+    except WorkloadError as exc:
+        db.rollback()
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    db.commit()
+    return outcome
 
 
 @router.post("/sweeps/{sweep_id}/cancel", response_model=SweepSchema)

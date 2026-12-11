@@ -22,6 +22,8 @@ class Pipeline(Base):
     project_id = Column(Integer, ForeignKey("projects.id", ondelete="SET NULL"), nullable=True, index=True)
     name = Column(String(200), nullable=True)
     steps = Column(JSON, nullable=False)
+    mode = Column(String(16), nullable=False, default="linear")
+    dag_state = Column(JSON, nullable=True)
     current_step = Column(Integer, nullable=False, default=0)
     status = Column(
         Enum(JobStatus, name="job_status", create_type=False), nullable=False, default=JobStatus.PENDING, index=True
