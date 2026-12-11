@@ -124,6 +124,8 @@ class ServerResponseSchema(BaseModel):
     taints: list[dict] | None = None
     capabilities: list[str] | None = None
     last_heartbeat_at: datetime | None = None
+    agent_version: str | None = None
+    agent_runner: str | None = None
     # result verification record: checks of this node's output on other nodes
     checks_passed: int = 0
     checks_failed: int = 0
