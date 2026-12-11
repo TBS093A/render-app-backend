@@ -98,6 +98,82 @@ def test_review_2_late_upload_from_lost_attempt_does_not_overwrite_published_out
     assert f"attempts/{a1_id}/" not in items[0]["url"]
 
 
+def test_review_2_publish_accepted_outputs_works_with_minio_storage_adapter() -> None:
+    """Regression: publish_accepted_outputs must use Storage.put_bytes(), not FakeStorage-only put()."""
+    from types import SimpleNamespace
+
+    from xgpu.storage.base import MinioStorage
+    from xgpu.workloads.outputs import publish_accepted_outputs, read_published_manifest
+
+    assert not hasattr(MinioStorage, "put"), "MinioStorage must expose put_bytes(), not put()"
+
+    class _StubMinioResponse:
+        def __init__(self, payload: bytes) -> None:
+            self._payload = payload
+
+        def read(self) -> bytes:
+            return self._payload
+
+        def close(self) -> None:
+            pass
+
+        def release_conn(self) -> None:
+            pass
+
+    class _StubMinioClient:
+        def __init__(self) -> None:
+            self.objects: dict[tuple[str, str], bytes] = {}
+
+        def put_object(self, bucket: str, key: str, data, length: int):
+            raw = data.read(length)
+            assert len(raw) == length
+            self.objects[(bucket, key)] = raw
+            return SimpleNamespace(etag="etag-1", version_id="v1")
+
+        def list_objects(self, bucket: str, prefix: str = "", recursive: bool = True):
+            return [
+                SimpleNamespace(object_name=k, size=len(v))
+                for (b, k), v in sorted(self.objects.items())
+                if b == bucket and k.startswith(prefix)
+            ]
+
+        def stat_object(self, bucket: str, key: str):
+            return SimpleNamespace(size=len(self.objects[(bucket, key)]))
+
+        def get_object(self, bucket: str, key: str):
+            return _StubMinioResponse(self.objects[(bucket, key)])
+
+    stub = _StubMinioClient()
+    storage = MinioStorage.__new__(MinioStorage)
+    storage._client = stub
+    storage._signer = stub
+    storage._bucket = "xgpu"
+
+    base_prefix = "7/renders/job-minio-1/"
+    attempt_prefix = attempt_output_prefix(base_prefix, 42)
+    storage.put_bytes(attempt_prefix + "frame_0001.png", b"PNGDATA")
+
+    job = SimpleNamespace(
+        id="job-minio-1",
+        user_id=7,
+        tasks=[
+            SimpleNamespace(
+                id=10,
+                index=0,
+                is_check=False,
+                attempt_list=[SimpleNamespace(id=42, status=AttemptStatus.SUCCEEDED)],
+            )
+        ],
+    )
+
+    manifest = publish_accepted_outputs(storage, job, base_prefix)
+    assert len(manifest["files"]) == 1
+    assert manifest["files"][0]["key"] == attempt_prefix + "frame_0001.png"
+
+    loaded = read_published_manifest(storage, job)
+    assert loaded == manifest
+
+
 # ---------------------------------------------------------------------------
 # Review #4a — Verification deadline resolves missing checker as explicit INCONCLUSIVE
 # ---------------------------------------------------------------------------
