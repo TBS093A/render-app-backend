@@ -87,13 +87,15 @@ def test_sql_telemetry_store_persists_across_replicas_with_project_isolation(api
     )
     replica_a.emit_alert(
         HardwareAlert(
+            alert_id="alert-durable-1",
             server_id=11,
             project_id=proj_a,
             device_uuid="GPU-durable-0",
+            attempt_id=None,
             severity="WARNING",
             category="gpu_thermal",
             code="GPU_THROTTLED",
-            message="thermal throttle",
+            detail="thermal throttle",
         )
     )
 

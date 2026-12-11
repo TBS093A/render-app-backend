@@ -201,13 +201,13 @@ class SqlTelemetryStore:
                 TelemetryAlertRow(
                     project_id=alert.project_id,
                     server_id=alert.server_id,
-                    device_uuid=alert.device_uuid,
+                    device_uuid=alert.device_uuid or "",
                     severity=alert.severity,
                     category=alert.category,
                     code=alert.code,
-                    message=alert.message,
+                    message=alert.detail,
                     attempt_id=alert.attempt_id,
-                    created_at=_naive_utc(alert.created_at),
+                    created_at=_naive_utc(alert.occurred_at),
                 )
             )
             db.commit()
@@ -231,15 +231,16 @@ class SqlTelemetryStore:
             rows = q.order_by(TelemetryAlertRow.id.desc()).limit(limit).all()
             return [
                 {
+                    "alert_id": str(r.id),
                     "project_id": r.project_id,
                     "server_id": r.server_id,
-                    "device_uuid": r.device_uuid,
+                    "device_uuid": r.device_uuid or None,
                     "severity": r.severity,
                     "category": r.category,
                     "code": r.code,
-                    "message": r.message,
+                    "detail": r.message,
                     "attempt_id": r.attempt_id,
-                    "created_at": _iso_utc(r.created_at),
+                    "occurred_at": _iso_utc(r.created_at),
                 }
                 for r in rows
             ]
