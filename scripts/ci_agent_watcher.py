@@ -1,18 +1,23 @@
 #!/usr/bin/env python3
-"""Event-driven CI failure callback & watcher for coding agents (Claude Code CLI / Opus & Gemini CLI).
+"""Event-driven CI & Codex Review callback/watcher for coding agents (Claude Code Opus & Gemini CLI).
 
 Design goals (Clean Architecture & DRY):
-- End the agent turn immediately after ``git push``; resume the exact session ONLY when CI fails.
+- End the agent turn immediately after ``git push``; resume the exact session ONLY when CI fails
+  OR Codex Review reports unresolved findings at/above the configured severity threshold.
 - Provider-agnostic ``AgentResumeAdapter`` supporting both Claude Code CLI (``claude --resume`` with
   configurable ``--model``, e.g. ``opus`` or ``claude-opus-5-5``) and Gemini CLI (``gemini --resume``).
-- Stale-SHA and local-HEAD guardrails so superseded or cancelled runs never corrupt a newer branch.
+- Stale-SHA, configured-run-ID, and local-HEAD guardrails so superseded, unrelated, or cancelled
+  runs never corrupt a newer branch.
+- Atomic ``O_CREAT|O_EXCL`` callback claim deduplication + per-worktree active lock so duplicate
+  deliveries or overlapping job/run webhooks never consume extra retry budget or run two agents
+  concurrently in the same directory.
 - Supports both full-gate completion (default, batching all failures) and ``--fast-fail`` (wakes on
   the first failed job such as ``lint`` or ``tests (pytest)`` while slower jobs still run).
-- Reuses XGPU's ``gate-results.json`` artifact plus a bounded ``gh run view --log-failed`` tail so
-  resumed sessions get a compact, actionable failure report instead of raw megabytes of logs.
-- Retry budget (``--max-attempts``) prevents infinite fix loops on flaky external infrastructure.
-- Works zero-server via ``watch`` (or ``--detach``) AND via ``handle-event`` for GitHub
-  ``workflow_run`` / ``workflow_job`` webhook callbacks.
+- Reuses XGPU's ``pre-merge-gate-results`` (``gate-results.json``) artifact, bounded
+  ``gh run view --log-failed`` output, and structured ``chatgpt-codex-connector[bot]`` review
+  findings (``<!-- codex-review-state:v1 ... -->`` & ``<!-- codex-code-review-finding:v1 -->``).
+- Works zero-server via ``watch --detach``, via ``handle-event`` for GitHub webhooks, and via
+  ``check-codex`` as a standalone Codex review gate.
 
 Zero external dependencies (Python 3.11+ stdlib + ``gh`` / ``git`` CLIs).
 """
@@ -20,24 +25,34 @@ Zero external dependencies (Python 3.11+ stdlib + ``gh`` / ``git`` CLIs).
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime
 import json
 import os
 import pathlib
+import re
 import shlex
 import subprocess
 import sys
 import tempfile
 import time
 from dataclasses import asdict, dataclass, field
-from typing import Any, Protocol
+from typing import Any, Iterator, Protocol
 
 DEFAULT_STATE_DIR = ".xgpu-ci-watcher"
 DEFAULT_MAX_LOG_LINES = 160
 DEFAULT_MAX_LOG_CHARS = 12_000
 DEFAULT_POLL_INTERVAL_SECONDS = 15
 DEFAULT_MAX_ATTEMPTS = 3
+DEFAULT_CODEX_MIN_SEVERITY = "P2"
+DEFAULT_CODEX_WAIT_SECONDS = 300
 MERGED_GATE_ARTIFACT = "pre-merge-gate-results"
+
+CODEX_BOT_LOGINS = frozenset({"chatgpt-codex-connector[bot]", "codex[bot]"})
+_CODEX_STATE_RE = re.compile(r"<!--\s*codex-review-state:v1\s+(\{.*?\})\s*-->", re.DOTALL)
+_CODEX_BADGE_RE = re.compile(r"!\[(P[0-3])\s+Badge\]", re.IGNORECASE)
+_CODEX_TITLE_RE = re.compile(r"!\[P[0-3]\s+Badge\]\([^)]*\)\s*(?:</sub>)*\s*(.+?)\*\*", re.DOTALL)
+_SEVERITY_RANK = {"P0": 0, "P1": 1, "P2": 2, "P3": 3}
 
 
 @dataclass(frozen=True)
@@ -58,6 +73,9 @@ class WatchSpec:
     permission_mode: str = ""
     allowed_tools: tuple[str, ...] = ()
     check_local_head: bool = True
+    respect_codex_review: bool = True
+    codex_min_severity: str = DEFAULT_CODEX_MIN_SEVERITY
+    codex_wait_seconds: int = DEFAULT_CODEX_WAIT_SECONDS
     state_dir: str = ""
 
     def resolved_state_dir(self) -> pathlib.Path:
@@ -106,47 +124,162 @@ class RunSnapshot:
 
 
 @dataclass(frozen=True)
+class CodexFinding:
+    comment_id: int
+    severity: str  # "P0" | "P1" | "P2" | "P3"
+    path: str
+    line: int | None
+    title: str
+    body: str
+    commit_id: str = ""
+    url: str = ""
+
+    def meets_threshold(self, min_severity: str) -> bool:
+        rank = _SEVERITY_RANK.get(self.severity.upper(), 99)
+        threshold = _SEVERITY_RANK.get(min_severity.upper(), 2)
+        return rank <= threshold
+
+
+@dataclass(frozen=True)
+class CodexReviewState:
+    commit_sha: str
+    status: str  # "completed" | "in_progress" | "pending" | "none"
+    has_any_findings: bool = False
+    has_unresolved_findings: bool = False
+    security_status: str | None = None
+    security_has_unresolved: bool = False
+    findings: tuple[CodexFinding, ...] = ()
+
+    @property
+    def is_completed(self) -> bool:
+        return self.status == "completed"
+
+    def blocking_findings(self, min_severity: str = DEFAULT_CODEX_MIN_SEVERITY) -> tuple[CodexFinding, ...]:
+        return tuple(f for f in self.findings if f.meets_threshold(min_severity))
+
+
+def parse_codex_state_from_comments(
+    issue_comments: list[dict[str, Any]],
+    review_comments: list[dict[str, Any]],
+    commit_sha: str,
+) -> CodexReviewState:
+    """Parse ``chatgpt-codex-connector[bot]`` state metadata and inline findings for ``commit_sha``."""
+    state_payload: dict[str, Any] | None = None
+    for comment in reversed(issue_comments):
+        login = ((comment.get("user") or {}).get("login") or "").lower()
+        if login not in CODEX_BOT_LOGINS:
+            continue
+        body = comment.get("body") or ""
+        m = _CODEX_STATE_RE.search(body)
+        if m:
+            try:
+                state_payload = json.loads(m.group(1))
+                break
+            except json.JSONDecodeError:
+                continue
+
+    findings: list[CodexFinding] = []
+    for rc in review_comments:
+        login = ((rc.get("user") or {}).get("login") or "").lower()
+        if login not in CODEX_BOT_LOGINS:
+            continue
+        body = rc.get("body") or ""
+        if "codex-code-review-finding" not in body and "codex-security-review-finding" not in body:
+            continue
+        rc_sha = str(rc.get("original_commit_id") or rc.get("commit_id") or "")
+        if commit_sha and rc_sha and not rc_sha.startswith(commit_sha) and not commit_sha.startswith(rc_sha):
+            continue
+        badge = _CODEX_BADGE_RE.search(body)
+        severity = badge.group(1).upper() if badge else "P2"
+        title_match = _CODEX_TITLE_RE.search(body)
+        title = title_match.group(1).strip() if title_match else body.splitlines()[0].strip()[:120]
+        findings.append(
+            CodexFinding(
+                comment_id=int(rc.get("id") or 0),
+                severity=severity,
+                path=str(rc.get("path") or ""),
+                line=rc.get("line") or rc.get("original_line"),
+                title=title,
+                body=body.strip(),
+                commit_id=rc_sha,
+                url=str(rc.get("html_url") or ""),
+            )
+        )
+
+    if state_payload is None:
+        return CodexReviewState(commit_sha=commit_sha, status="none", findings=tuple(findings))
+
+    code_rev = state_payload.get("code_review") or {}
+    sec_rev = state_payload.get("security_review") or {}
+    rev_sha = str(code_rev.get("commit_sha") or "")
+    matches_sha = not commit_sha or not rev_sha or rev_sha.startswith(commit_sha) or commit_sha.startswith(rev_sha)
+    if not matches_sha:
+        # Summary comment still reflects an older commit; treat current SHA as pending.
+        return CodexReviewState(commit_sha=commit_sha, status="pending", findings=tuple(findings))
+
+    return CodexReviewState(
+        commit_sha=rev_sha or commit_sha,
+        status=str(code_rev.get("status") or "pending"),
+        has_any_findings=bool(code_rev.get("has_any_findings")),
+        has_unresolved_findings=bool(code_rev.get("has_unresolved_findings")),
+        security_status=sec_rev.get("status"),
+        security_has_unresolved=bool(sec_rev.get("has_unresolved_findings")),
+        findings=tuple(findings),
+    )
+
+
+@dataclass(frozen=True)
 class FailureReport:
     repo: str
     pr_number: int
     run_id: int
     commit_sha: str
     run_url: str
-    trigger_mode: str  # "full_gate" | "fast_fail" | "webhook"
+    trigger_mode: str  # "full_gate" | "fast_fail" | "codex_review" | "webhook:..."
     failed_jobs: tuple[dict[str, Any], ...]
     gate_results: dict[str, Any]
     failed_log_tail: str
+    codex_findings: tuple[CodexFinding, ...] = ()
     generated_at: str = field(default_factory=lambda: datetime.datetime.now(datetime.timezone.utc).isoformat())
 
     def to_markdown(self) -> str:
         lines = [
-            f"# CI Failure Report ({self.repo} PR #{self.pr_number})",
+            f"# CI & Review Failure Report ({self.repo} PR #{self.pr_number})",
             "",
             f"- **Commit SHA**: `{self.commit_sha}`",
             f"- **Run ID**: `{self.run_id}` ({self.run_url})",
             f"- **Mode**: `{self.trigger_mode}`",
             f"- **Generated**: `{self.generated_at}`",
             "",
-            "## Failed Jobs",
         ]
         if self.failed_jobs:
+            lines.append("## Failed CI Jobs")
             for job in self.failed_jobs:
                 url_part = f" — {job['url']}" if job.get("url") else ""
                 lines.append(f"- **{job['name']}**: `{job['conclusion']}`{url_part}")
-        else:
-            lines.append("- (no individual failed job metadata reported)")
-        lines.append("")
+            lines.append("")
+        if self.codex_findings:
+            lines.append("## Unresolved Codex Review Findings")
+            for f in self.codex_findings:
+                loc = f"`{f.path}:{f.line}`" if f.line else f"`{f.path}`"
+                lines.append(f"### [{f.severity}] {f.title} ({loc})")
+                if f.url:
+                    lines.append(f"- Comment: {f.url}")
+                lines.append("")
+                lines.append(f.body)
+                lines.append("")
         if self.gate_results:
             lines.append("## Gate Summary (`gate-results.json`)")
             lines.append("```json")
             lines.append(json.dumps(self.gate_results, indent=2, sort_keys=True))
             lines.append("```")
             lines.append("")
-        lines.append("## Failed Step Logs (bounded tail)")
-        lines.append("```text")
-        lines.append(self.failed_log_tail.strip() or "(no failed log output captured)")
-        lines.append("```")
-        lines.append("")
+        if self.failed_log_tail.strip():
+            lines.append("## Failed Step Logs (bounded tail)")
+            lines.append("```text")
+            lines.append(self.failed_log_tail.strip())
+            lines.append("```")
+            lines.append("")
         return "\n".join(lines)
 
 
@@ -229,8 +362,12 @@ class GitHubClient(Protocol):
 
     def fetch_failed_logs(self, repo: str, run_id: int, job_ids: tuple[int, ...] = ()) -> str: ...
 
+    def get_codex_review_state(self, repo: str, pr_number: int, commit_sha: str) -> CodexReviewState: ...
 
-def _truncate_log_tail(text: str, *, max_lines: int = DEFAULT_MAX_LOG_LINES, max_chars: int = DEFAULT_MAX_LOG_CHARS) -> str:
+
+def _truncate_log_tail(
+    text: str, *, max_lines: int = DEFAULT_MAX_LOG_LINES, max_chars: int = DEFAULT_MAX_LOG_CHARS
+) -> str:
     lines = text.splitlines()
     if len(lines) > max_lines:
         lines = [f"... ({len(lines) - max_lines} earlier lines omitted) ...", *lines[-max_lines:]]
@@ -291,7 +428,6 @@ class CliGitHubClient:
 
     def fetch_gate_results(self, repo: str, run_id: int) -> dict[str, Any]:
         with tempfile.TemporaryDirectory(prefix="xgpu-gate-") as tmp:
-            # Prefer merged pre-merge-gate-results artifact; fall back to merging individual gate-* artifacts.
             merged_try = self._run(
                 ["gh", "run", "download", str(run_id), "--repo", repo, "-n", MERGED_GATE_ARTIFACT, "-D", tmp],
                 check=False,
@@ -327,13 +463,23 @@ class CliGitHubClient:
                 chunks.append(proc.stdout)
         return _truncate_log_tail("\n".join(chunks))
 
+    def get_codex_review_state(self, repo: str, pr_number: int, commit_sha: str) -> CodexReviewState:
+        issue_proc = self._run(["gh", "api", "--paginate", f"repos/{repo}/issues/{pr_number}/comments"], check=False)
+        review_proc = self._run(["gh", "api", "--paginate", f"repos/{repo}/pulls/{pr_number}/comments"], check=False)
+        issue_comments = json.loads(issue_proc.stdout) if issue_proc.returncode == 0 and issue_proc.stdout.strip() else []
+        review_comments = (
+            json.loads(review_proc.stdout) if review_proc.returncode == 0 and review_proc.stdout.strip() else []
+        )
+        return parse_codex_state_from_comments(issue_comments, review_comments, commit_sha)
+
 
 class WatcherStateStore:
-    """Durable JSON state tracking watcher outcomes & retry counts per (repo, PR, session)."""
+    """Durable JSON state plus atomic claim locks preventing duplicate/concurrent resumes."""
 
     def __init__(self, state_dir: pathlib.Path) -> None:
         self.state_dir = state_dir
         self.state_file = state_dir / "state.json"
+        self.claims_dir = state_dir / "claims"
 
     def _load(self) -> dict[str, Any]:
         if not self.state_file.exists():
@@ -352,6 +498,40 @@ class WatcherStateStore:
     def _key(self, spec: WatchSpec) -> str:
         return f"{spec.repo}#pr-{spec.pr_number}:{spec.session_id}"
 
+    def try_claim(self, claim_key: str) -> bool:
+        """Atomically claim a callback key via O_CREAT|O_EXCL so duplicates never double-resume."""
+        self.claims_dir.mkdir(parents=True, exist_ok=True)
+        safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", claim_key)
+        claim_path = self.claims_dir / f"{safe}.claim"
+        try:
+            fd = os.open(str(claim_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+        except FileExistsError:
+            return False
+        try:
+            payload = json.dumps({"pid": os.getpid(), "claimed_at": datetime.datetime.now(datetime.timezone.utc).isoformat()})
+            os.write(fd, payload.encode("utf-8"))
+        finally:
+            os.close(fd)
+        return True
+
+    @contextlib.contextmanager
+    def worktree_lock(self) -> Iterator[bool]:
+        """Acquire a non-blocking atomic worktree lock so two agents never run simultaneously in one workdir."""
+        self.state_dir.mkdir(parents=True, exist_ok=True)
+        lock_path = self.state_dir / "active-resume.lock"
+        try:
+            fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+        except FileExistsError:
+            yield False
+            return
+        try:
+            os.write(fd, str(os.getpid()).encode("utf-8"))
+            os.close(fd)
+            yield True
+        finally:
+            with contextlib.suppress(FileNotFoundError):
+                lock_path.unlink()
+
     def record_watch_started(self, spec: WatchSpec) -> None:
         data = self._load()
         entry = data["sessions"].setdefault(self._key(spec), {"attempts": 0, "history": []})
@@ -364,7 +544,15 @@ class WatcherStateStore:
         data = self._load()
         return int(data["sessions"].get(self._key(spec), {}).get("attempts", 0))
 
-    def record_outcome(self, spec: WatchSpec, *, status: str, detail: str, report_path: str | None = None, increment_attempt: bool = False) -> int:
+    def record_outcome(
+        self,
+        spec: WatchSpec,
+        *,
+        status: str,
+        detail: str,
+        report_path: str | None = None,
+        increment_attempt: bool = False,
+    ) -> int:
         data = self._load()
         entry = data["sessions"].setdefault(self._key(spec), {"attempts": 0, "history": []})
         if increment_attempt:
@@ -390,40 +578,37 @@ class WatcherStateStore:
 
 @dataclass(frozen=True)
 class WatchDecision:
-    action: str  # "success" | "resumed" | "skipped_stale" | "skipped_cancelled" | "skipped_budget" | "dry_run"
+    action: str  # "success" | "resumed" | "skipped_stale" | "skipped_cancelled" | "skipped_budget" | "skipped_other_run" | "skipped_duplicate" | "skipped_busy" | "dry_run"
     detail: str
     report_path: str | None = None
     command: tuple[str, ...] = ()
 
 
 def build_resume_prompt(spec: WatchSpec, report_path: pathlib.Path, report: FailureReport) -> str:
-    failed_names = ", ".join(j["name"] for j in report.failed_jobs) or "pre-merge"
+    reasons: list[str] = []
+    if report.failed_jobs:
+        reasons.append("CI failures: " + ", ".join(j["name"] for j in report.failed_jobs))
+    if report.codex_findings:
+        reasons.append(f"{len(report.codex_findings)} unresolved Codex Review finding(s)")
+    summary = "; ".join(reasons) or "pre-merge failure"
+    codex_hint = (
+        " After pushing fixes, comment '@codex review' on the PR if Codex findings were addressed."
+        if report.codex_findings
+        else ""
+    )
     return (
-        f"Pre-merge CI for {spec.repo} PR #{spec.pr_number} (commit {spec.commit_sha[:12]}, run {spec.run_id}) "
-        f"failed on: {failed_names}. "
-        f"Read the structured failure report at {report_path}, verify the current git working tree matches "
-        f"{spec.commit_sha[:12]}, fix the root cause cleanly (DRY, with tests), push the fix, and end your turn."
+        f"PR #{spec.pr_number} ({spec.repo}, commit {spec.commit_sha[:12]}, run {report.run_id}) requires attention "
+        f"({summary}). "
+        f"Read the structured report at {report_path}, verify git HEAD matches {spec.commit_sha[:12]}, "
+        f"fix every root cause cleanly (DRY, with tests), push the fix,{codex_hint} and end your turn."
     )
 
 
-def evaluate_and_act(
-    spec: WatchSpec,
-    snapshot: RunSnapshot,
-    gh: GitHubClient,
-    store: WatcherStateStore,
-    *,
-    trigger_mode: str,
-    dry_run: bool = False,
-    exec_fn=None,
-) -> WatchDecision:
-    """Apply staleness/budget guardrails, build compact failure bundle, and resume the agent ONLY on failure."""
-    if snapshot.is_cancelled:
-        store.record_outcome(spec, status="cancelled", detail=f"run {snapshot.run_id} {snapshot.conclusion}")
-        return WatchDecision(action="skipped_cancelled", detail=f"Run {snapshot.run_id} ended with {snapshot.conclusion}")
-
-    if snapshot.is_success:
-        store.record_outcome(spec, status="success", detail=f"run {snapshot.run_id} passed on {spec.commit_sha}")
-        return WatchDecision(action="success", detail=f"Run {snapshot.run_id} succeeded; agent stays idle")
+def _check_freshness_guards(spec: WatchSpec, snapshot: RunSnapshot, gh: GitHubClient, store: WatcherStateStore) -> WatchDecision | None:
+    if spec.run_id > 0 and snapshot.run_id != spec.run_id:
+        detail = f"event run {snapshot.run_id} != configured run {spec.run_id}"
+        store.record_outcome(spec, status="skipped_other_run", detail=detail)
+        return WatchDecision(action="skipped_other_run", detail=detail)
 
     if snapshot.head_sha and snapshot.head_sha != spec.commit_sha:
         detail = f"run SHA {snapshot.head_sha[:12]} != expected {spec.commit_sha[:12]}"
@@ -443,15 +628,158 @@ def evaluate_and_act(
             store.record_outcome(spec, status="skipped_stale", detail=detail)
             return WatchDecision(action="skipped_stale", detail=detail)
 
+    return None
+
+
+def _execute_resume(
+    spec: WatchSpec,
+    report: FailureReport,
+    store: WatcherStateStore,
+    *,
+    claim_key: str,
+    dry_run: bool = False,
+    exec_fn=None,
+) -> WatchDecision:
     used = store.attempts_used(spec)
     if used >= spec.max_attempts:
         detail = f"retry budget exhausted ({used}/{spec.max_attempts}) for PR #{spec.pr_number}"
         store.record_outcome(spec, status="skipped_budget", detail=detail)
         return WatchDecision(action="skipped_budget", detail=detail)
 
+    if not dry_run and not store.try_claim(claim_key):
+        detail = f"callback already claimed ({claim_key})"
+        store.record_outcome(spec, status="skipped_duplicate", detail=detail)
+        return WatchDecision(action="skipped_duplicate", detail=detail)
+
+    reports_dir = spec.resolved_state_dir() / "reports"
+    reports_dir.mkdir(parents=True, exist_ok=True)
+    report_path = reports_dir / f"pr-{spec.pr_number}-run-{report.run_id}-{spec.commit_sha[:12]}.md"
+    report_path.write_text(report.to_markdown(), encoding="utf-8")
+
+    adapter = get_adapter(spec.provider)
+    prompt = build_resume_prompt(spec, report_path, report)
+    cmd = adapter.build_command(spec, prompt)
+
+    if dry_run:
+        store.record_outcome(
+            spec, status="dry_run", detail=f"would run: {shlex.join(cmd)}", report_path=str(report_path)
+        )
+        return WatchDecision(
+            action="dry_run",
+            detail=f"Dry-run prepared report at {report_path}",
+            report_path=str(report_path),
+            command=tuple(cmd),
+        )
+
+    with store.worktree_lock() as locked:
+        if not locked:
+            detail = f"another agent resume is already running in {spec.workdir}"
+            store.record_outcome(spec, status="skipped_busy", detail=detail, report_path=str(report_path))
+            return WatchDecision(action="skipped_busy", detail=detail, report_path=str(report_path))
+        attempt_no = store.record_outcome(
+            spec,
+            status="resuming",
+            detail=f"attempt {used + 1}/{spec.max_attempts} via {adapter.name}",
+            report_path=str(report_path),
+            increment_attempt=True,
+        )
+        runner = exec_fn or subprocess.run
+        proc = runner(cmd, cwd=spec.workdir, check=False)
+        rc = getattr(proc, "returncode", 0)
+        store.record_outcome(
+            spec,
+            status="resumed" if rc == 0 else "resume_error",
+            detail=f"{adapter.name} attempt {attempt_no} exited with code {rc}",
+            report_path=str(report_path),
+        )
+        return WatchDecision(
+            action="resumed",
+            detail=f"Resumed {adapter.name} session {spec.session_id} (attempt {attempt_no}, exit {rc})",
+            report_path=str(report_path),
+            command=tuple(cmd),
+        )
+
+
+def wait_for_codex_review(
+    spec: WatchSpec,
+    gh: GitHubClient,
+    *,
+    sleep_fn=time.sleep,
+    clock_fn=time.monotonic,
+) -> CodexReviewState:
+    """Poll Codex review summary comment until completed for ``spec.commit_sha`` or timeout."""
+    deadline = clock_fn() + max(0, spec.codex_wait_seconds)
+    while True:
+        state = gh.get_codex_review_state(spec.repo, spec.pr_number, spec.commit_sha)
+        if state.is_completed or state.status == "none" and clock_fn() >= deadline:
+            return state
+        if clock_fn() >= deadline:
+            return state
+        sleep_fn(spec.poll_interval_seconds)
+
+
+def evaluate_and_act(
+    spec: WatchSpec,
+    snapshot: RunSnapshot,
+    gh: GitHubClient,
+    store: WatcherStateStore,
+    *,
+    trigger_mode: str,
+    dry_run: bool = False,
+    exec_fn=None,
+    sleep_fn=time.sleep,
+    clock_fn=time.monotonic,
+) -> WatchDecision:
+    """Apply run-binding, staleness, Codex-review, deduplication, and budget guardrails."""
+    if spec.run_id > 0 and snapshot.run_id != spec.run_id:
+        detail = f"event run {snapshot.run_id} != configured run {spec.run_id}"
+        store.record_outcome(spec, status="skipped_other_run", detail=detail)
+        return WatchDecision(action="skipped_other_run", detail=detail)
+
+    if snapshot.is_cancelled:
+        store.record_outcome(spec, status="cancelled", detail=f"run {snapshot.run_id} {snapshot.conclusion}")
+        return WatchDecision(action="skipped_cancelled", detail=f"Run {snapshot.run_id} ended with {snapshot.conclusion}")
+
+    guard = _check_freshness_guards(spec, snapshot, gh, store)
+    if guard is not None:
+        return guard
+
+    if snapshot.is_success:
+        if spec.respect_codex_review:
+            codex_state = wait_for_codex_review(spec, gh, sleep_fn=sleep_fn, clock_fn=clock_fn)
+            blocking = codex_state.blocking_findings(spec.codex_min_severity)
+            if blocking:
+                report = FailureReport(
+                    repo=spec.repo,
+                    pr_number=spec.pr_number,
+                    run_id=snapshot.run_id,
+                    commit_sha=spec.commit_sha,
+                    run_url=snapshot.url,
+                    trigger_mode="codex_review",
+                    failed_jobs=(),
+                    gate_results={},
+                    failed_log_tail="",
+                    codex_findings=blocking,
+                )
+                return _execute_resume(
+                    spec,
+                    report,
+                    store,
+                    claim_key=f"pr-{spec.pr_number}-codex-{spec.commit_sha[:12]}",
+                    dry_run=dry_run,
+                    exec_fn=exec_fn,
+                )
+        store.record_outcome(spec, status="success", detail=f"run {snapshot.run_id} passed on {spec.commit_sha}")
+        return WatchDecision(action="success", detail=f"Run {snapshot.run_id} succeeded (Codex clean); agent stays idle")
+
     failed_job_ids = tuple(j.database_id for j in snapshot.failed_jobs if j.database_id is not None)
     gate_results = gh.fetch_gate_results(spec.repo, snapshot.run_id)
     log_tail = gh.fetch_failed_logs(spec.repo, snapshot.run_id, job_ids=failed_job_ids)
+    codex_findings: tuple[CodexFinding, ...] = ()
+    if spec.respect_codex_review:
+        codex_state = gh.get_codex_review_state(spec.repo, spec.pr_number, spec.commit_sha)
+        codex_findings = codex_state.blocking_findings(spec.codex_min_severity)
+
     report = FailureReport(
         repo=spec.repo,
         pr_number=spec.pr_number,
@@ -465,47 +793,15 @@ def evaluate_and_act(
         ),
         gate_results=gate_results,
         failed_log_tail=log_tail,
+        codex_findings=codex_findings,
     )
-
-    reports_dir = spec.resolved_state_dir() / "reports"
-    reports_dir.mkdir(parents=True, exist_ok=True)
-    report_path = reports_dir / f"pr-{spec.pr_number}-run-{snapshot.run_id}-{spec.commit_sha[:12]}.md"
-    report_path.write_text(report.to_markdown(), encoding="utf-8")
-
-    adapter = get_adapter(spec.provider)
-    prompt = build_resume_prompt(spec, report_path, report)
-    cmd = adapter.build_command(spec, prompt)
-
-    if dry_run:
-        store.record_outcome(spec, status="dry_run", detail=f"would run: {shlex.join(cmd)}", report_path=str(report_path))
-        return WatchDecision(
-            action="dry_run",
-            detail=f"Dry-run prepared failure report at {report_path}",
-            report_path=str(report_path),
-            command=tuple(cmd),
-        )
-
-    attempt_no = store.record_outcome(
+    return _execute_resume(
         spec,
-        status="resuming",
-        detail=f"attempt {used + 1}/{spec.max_attempts} via {adapter.name}",
-        report_path=str(report_path),
-        increment_attempt=True,
-    )
-    runner = exec_fn or subprocess.run
-    proc = runner(cmd, cwd=spec.workdir, check=False)
-    rc = getattr(proc, "returncode", 0)
-    store.record_outcome(
-        spec,
-        status="resumed" if rc == 0 else "resume_error",
-        detail=f"{adapter.name} attempt {attempt_no} exited with code {rc}",
-        report_path=str(report_path),
-    )
-    return WatchDecision(
-        action="resumed",
-        detail=f"Resumed {adapter.name} session {spec.session_id} (attempt {attempt_no}, exit {rc})",
-        report_path=str(report_path),
-        command=tuple(cmd),
+        report,
+        store,
+        claim_key=f"pr-{spec.pr_number}-run-{snapshot.run_id}-{spec.commit_sha[:12]}",
+        dry_run=dry_run,
+        exec_fn=exec_fn,
     )
 
 
@@ -516,6 +812,7 @@ def watch_run(
     *,
     dry_run: bool = False,
     sleep_fn=time.sleep,
+    clock_fn=time.monotonic,
     exec_fn=None,
 ) -> WatchDecision:
     """Poll a GitHub Actions run outside the agent session until completion or first fast-fail job."""
@@ -523,9 +820,29 @@ def watch_run(
     while True:
         snap = gh.get_run(spec.repo, spec.run_id)
         if snap.is_completed:
-            return evaluate_and_act(spec, snap, gh, store, trigger_mode="full_gate", dry_run=dry_run, exec_fn=exec_fn)
+            return evaluate_and_act(
+                spec,
+                snap,
+                gh,
+                store,
+                trigger_mode="full_gate",
+                dry_run=dry_run,
+                exec_fn=exec_fn,
+                sleep_fn=sleep_fn,
+                clock_fn=clock_fn,
+            )
         if spec.fast_fail and snap.failed_jobs:
-            return evaluate_and_act(spec, snap, gh, store, trigger_mode="fast_fail", dry_run=dry_run, exec_fn=exec_fn)
+            return evaluate_and_act(
+                spec,
+                snap,
+                gh,
+                store,
+                trigger_mode="fast_fail",
+                dry_run=dry_run,
+                exec_fn=exec_fn,
+                sleep_fn=sleep_fn,
+                clock_fn=clock_fn,
+            )
         sleep_fn(spec.poll_interval_seconds)
 
 
@@ -568,6 +885,92 @@ def parse_webhook_event(payload: dict[str, Any]) -> tuple[str, RunSnapshot] | No
     return None
 
 
+def dispatch_webhook_event(
+    spec: WatchSpec,
+    payload: dict[str, Any],
+    gh: GitHubClient,
+    store: WatcherStateStore,
+    *,
+    dry_run: bool = False,
+    exec_fn=None,
+    sleep_fn=time.sleep,
+    clock_fn=time.monotonic,
+) -> WatchDecision:
+    """Dispatch a GitHub webhook event honoring ``fast_fail``, ``run_id`` binding, and deduplication."""
+    parsed = parse_webhook_event(payload)
+    if parsed is None:
+        return WatchDecision(action="ignored", detail="non-completed or unrecognized event")
+    event_kind, snap = parsed
+
+    if spec.run_id > 0 and snap.run_id != spec.run_id:
+        detail = f"event run {snap.run_id} != configured run {spec.run_id}"
+        store.record_outcome(spec, status="skipped_other_run", detail=detail)
+        return WatchDecision(action="skipped_other_run", detail=detail)
+
+    if event_kind == "workflow_job":
+        if not spec.fast_fail:
+            return WatchDecision(
+                action="ignored",
+                detail="workflow_job ignored in full-gate mode (pass --fast-fail to resume on first failed job)",
+            )
+        if not snap.failed_jobs:
+            return WatchDecision(action="ignored", detail="workflow_job did not fail")
+    elif event_kind == "workflow_run":
+        snap = gh.get_run(spec.repo, snap.run_id)
+
+    return evaluate_and_act(
+        spec,
+        snap,
+        gh,
+        store,
+        trigger_mode=f"webhook:{event_kind}",
+        dry_run=dry_run,
+        exec_fn=exec_fn,
+        sleep_fn=sleep_fn,
+        clock_fn=clock_fn,
+    )
+
+
+def rewrite_detached_argv(raw_argv: list[str], spec: WatchSpec) -> list[str]:
+    """Strip ``--detach``, normalize ``--workdir`` to ``spec.workdir``, and pin ``--run-id``."""
+    out: list[str] = []
+    i = 0
+    saw_workdir = False
+    saw_run_id = False
+    while i < len(raw_argv):
+        arg = raw_argv[i]
+        if arg == "--detach":
+            i += 1
+            continue
+        if arg == "--workdir":
+            out.extend(["--workdir", spec.workdir])
+            saw_workdir = True
+            i += 2
+            continue
+        if arg.startswith("--workdir="):
+            out.extend(["--workdir", spec.workdir])
+            saw_workdir = True
+            i += 1
+            continue
+        if arg == "--run-id":
+            out.extend(["--run-id", str(spec.run_id)])
+            saw_run_id = True
+            i += 2
+            continue
+        if arg.startswith("--run-id="):
+            out.extend(["--run-id", str(spec.run_id)])
+            saw_run_id = True
+            i += 1
+            continue
+        out.append(arg)
+        i += 1
+    if not saw_workdir:
+        out.extend(["--workdir", spec.workdir])
+    if not saw_run_id and spec.run_id > 0:
+        out.extend(["--run-id", str(spec.run_id)])
+    return out
+
+
 def _autodetect_run_id(repo: str, commit_sha: str, workflow: str = "pre-merge.yml") -> int:
     for _ in range(12):
         proc = subprocess.run(
@@ -599,14 +1002,16 @@ def _autodetect_run_id(repo: str, commit_sha: str, workflow: str = "pre-merge.ym
 
 
 def _build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description="Async CI watcher & callback resumer for Claude Code (Opus) and Gemini CLI.")
+    p = argparse.ArgumentParser(
+        description="Async CI & Codex Review callback/watcher for Claude Code (Opus) and Gemini CLI."
+    )
     sub = p.add_subparsers(dest="cmd", required=True)
 
     def _add_common(sp: argparse.ArgumentParser) -> None:
         sp.add_argument("--repo", required=True, help="GitHub repo in owner/name format")
         sp.add_argument("--pr", type=int, required=True, help="Pull request number")
         sp.add_argument("--sha", required=True, help="Expected commit SHA")
-        sp.add_argument("--run-id", type=int, default=0, help="GitHub Actions run ID (auto-detected if 0)")
+        sp.add_argument("--run-id", type=int, default=0, help="GitHub Actions run ID (auto-detected for watch if 0)")
         sp.add_argument("--workflow", default="pre-merge.yml", help="Workflow filename for run auto-detection")
         sp.add_argument("--session-id", required=True, help="Explicit Claude/Gemini session ID for --resume")
         sp.add_argument("--workdir", default=".", help="Local git repository/worktree directory")
@@ -618,21 +1023,44 @@ def _build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--max-attempts", type=int, default=DEFAULT_MAX_ATTEMPTS, help="Max automated resume attempts")
         sp.add_argument("--interval", type=int, default=DEFAULT_POLL_INTERVAL_SECONDS, help="Polling interval in seconds")
         sp.add_argument("--no-local-head-check", action="store_true", help="Skip local git HEAD == expected SHA check")
+        sp.add_argument("--no-codex-review", action="store_true", help="Do not wait for or enforce Codex Review findings")
+        sp.add_argument(
+            "--codex-min-severity",
+            choices=["P0", "P1", "P2", "P3"],
+            default=DEFAULT_CODEX_MIN_SEVERITY,
+            help="Minimum Codex Review severity that triggers agent resume (default: P2)",
+        )
+        sp.add_argument(
+            "--codex-wait-seconds",
+            type=int,
+            default=DEFAULT_CODEX_WAIT_SECONDS,
+            help="Max seconds to wait for Codex Review completion after CI succeeds",
+        )
         sp.add_argument("--state-dir", default="", help="Override watcher state/reports directory")
-        sp.add_argument("--dry-run", action="store_true", help="Write failure report and print command without resuming")
+        sp.add_argument("--dry-run", action="store_true", help="Write report and print command without resuming")
 
-    w = sub.add_parser("watch", help="Watch a CI run and resume the agent session ONLY on failure")
+    w = sub.add_parser("watch", help="Watch CI + Codex Review and resume the agent ONLY on failure/findings")
     _add_common(w)
     w.add_argument("--detach", action="store_true", help="Spawn a detached background watcher process and exit immediately")
 
     h = sub.add_parser("handle-event", help="Process a GitHub workflow_run / workflow_job webhook payload")
     _add_common(h)
     h.add_argument("--event-file", default="-", help="Path to webhook JSON payload (or '-' for stdin)")
+
+    c = sub.add_parser("check-codex", help="Check Codex Review status for a PR commit (0=clean, 1=findings, 2=pending)")
+    c.add_argument("--repo", required=True, help="GitHub repo in owner/name format")
+    c.add_argument("--pr", type=int, required=True, help="Pull request number")
+    c.add_argument("--sha", required=True, help="Commit SHA to verify")
+    c.add_argument("--min-severity", choices=["P0", "P1", "P2", "P3"], default=DEFAULT_CODEX_MIN_SEVERITY)
+    c.add_argument("--wait-seconds", type=int, default=0, help="Optional max seconds to wait for completion")
+    c.add_argument("--interval", type=int, default=DEFAULT_POLL_INTERVAL_SECONDS)
     return p
 
 
 def _spec_from_args(args: argparse.Namespace) -> WatchSpec:
-    run_id = args.run_id or _autodetect_run_id(args.repo, args.sha, workflow=args.workflow)
+    run_id = args.run_id
+    if args.cmd == "watch" and run_id == 0:
+        run_id = _autodetect_run_id(args.repo, args.sha, workflow=args.workflow)
     tools = tuple(t.strip() for t in args.allowed_tools.split(",") if t.strip())
     return WatchSpec(
         repo=args.repo,
@@ -649,20 +1077,55 @@ def _spec_from_args(args: argparse.Namespace) -> WatchSpec:
         permission_mode=args.permission_mode,
         allowed_tools=tools,
         check_local_head=not args.no_local_head_check,
+        respect_codex_review=not args.no_codex_review,
+        codex_min_severity=args.codex_min_severity,
+        codex_wait_seconds=args.codex_wait_seconds,
         state_dir=args.state_dir,
     )
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
-    args = parser.parse_args(argv)
+    raw_argv = argv if argv is not None else sys.argv[1:]
+    args = parser.parse_args(raw_argv)
+    gh = CliGitHubClient()
+
+    if args.cmd == "check-codex":
+        dummy_spec = WatchSpec(
+            repo=args.repo,
+            pr_number=args.pr,
+            commit_sha=args.sha,
+            run_id=0,
+            session_id="check",
+            workdir=".",
+            poll_interval_seconds=args.interval,
+            codex_min_severity=args.min_severity,
+            codex_wait_seconds=args.wait_seconds,
+        )
+        state = wait_for_codex_review(dummy_spec, gh)
+        blocking = state.blocking_findings(args.min_severity)
+        print(
+            json.dumps(
+                {
+                    "commit_sha": state.commit_sha,
+                    "status": state.status,
+                    "blocking_count": len(blocking),
+                    "blocking_findings": [asdict(f) for f in blocking],
+                },
+                indent=2,
+            )
+        )
+        if blocking:
+            return 1
+        if not state.is_completed:
+            return 2
+        return 0
+
     spec = _spec_from_args(args)
     store = WatcherStateStore(spec.resolved_state_dir())
 
     if args.cmd == "watch" and args.detach:
-        child_argv = [a for a in (argv if argv is not None else sys.argv[1:]) if a != "--detach"]
-        if "--run-id" not in child_argv:
-            child_argv.extend(["--run-id", str(spec.run_id)])
+        child_argv = rewrite_detached_argv(raw_argv, spec)
         log_dir = spec.resolved_state_dir() / "logs"
         log_dir.mkdir(parents=True, exist_ok=True)
         log_file = log_dir / f"pr-{spec.pr_number}-run-{spec.run_id}.log"
@@ -678,25 +1141,13 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({"detached": True, "pid": proc.pid, "run_id": spec.run_id, "log_file": str(log_file)}))
         return 0
 
-    gh = CliGitHubClient()
     if args.cmd == "watch":
         decision = watch_run(spec, gh, store, dry_run=args.dry_run)
         print(json.dumps(asdict(decision), indent=2))
         return 0
 
     raw_text = sys.stdin.read() if args.event_file == "-" else pathlib.Path(args.event_file).read_text(encoding="utf-8")
-    parsed = parse_webhook_event(json.loads(raw_text))
-    if parsed is None:
-        print(json.dumps({"action": "ignored", "detail": "non-completed or unrecognized event"}))
-        return 0
-    event_kind, snap = parsed
-    if event_kind == "workflow_job" and not snap.failed_jobs:
-        print(json.dumps({"action": "ignored", "detail": "workflow_job did not fail"}))
-        return 0
-    if event_kind == "workflow_run":
-        # Enrich with full job statuses from GitHub API
-        snap = gh.get_run(spec.repo, snap.run_id)
-    decision = evaluate_and_act(spec, snap, gh, store, trigger_mode=f"webhook:{event_kind}", dry_run=args.dry_run)
+    decision = dispatch_webhook_event(spec, json.loads(raw_text), gh, store, dry_run=args.dry_run)
     print(json.dumps(asdict(decision), indent=2))
     return 0
 
