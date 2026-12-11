@@ -79,10 +79,39 @@ def write(name, body):
     os.replace(partial, os.path.join(args["responses"], name))
 
 
-run = pipeline(PIPELINES[args["task"]], model=args["model"], device=device())
+def _build_engine():
+    runtime = args.get("runtime", "simple-transformers")
+    if runtime == "vllm":
+        from vllm import LLM
+
+        return (
+            "vllm",
+            LLM(
+                model=args["model"],
+                tensor_parallel_size=int(args.get("tensor_parallel_size", 1)),
+                gpu_memory_utilization=float(args.get("gpu_memory_utilization", 0.90)),
+            ),
+        )
+    return ("transformers", pipeline(PIPELINES[args["task"]], model=args["model"], device=device()))
+
+
+def _answer_vllm(engine, data):
+    from vllm import SamplingParams
+
+    prompt = str(data.get("prompt") or "")
+    if not prompt and isinstance(data.get("messages"), list):
+        prompt = "\n".join(f"{m.get('role', 'user')}: {m.get('content', '')}" for m in data["messages"])
+    tokens = max(1, min(int(data.get("max_new_tokens") or data.get("max_tokens") or 128), MAX_NEW_TOKENS))
+    temp = float(data.get("temperature", 0.7))
+    outputs = engine.generate([prompt], SamplingParams(max_tokens=tokens, temperature=temp))
+    text = outputs[0].outputs[0].text if outputs and outputs[0].outputs else ""
+    return {"text": text, "runtime": "vllm"}
+
+
+engine_kind, run = _build_engine()
 os.makedirs(args["requests"], exist_ok=True)
 os.makedirs(args["responses"], exist_ok=True)
-print("Ready", flush=True)
+print(f"Ready ({engine_kind})", flush=True)
 while True:
     names = sorted(
         n
@@ -96,8 +125,11 @@ while True:
         path = os.path.join(args["requests"], name)
         try:
             with open(path, encoding="utf-8") as handle:
-                body = {"output": answer(run, json.load(handle))}
+                payload = json.load(handle)
+                out = _answer_vllm(run, payload) if engine_kind == "vllm" else answer(run, payload)
+                body = {"output": out}
         except Exception as exc:  # a bad request must not stop the replica
             body = {"error": f"{type(exc).__name__}: {exc}"[:1000]}
         write(name, body)
         os.remove(path)
+

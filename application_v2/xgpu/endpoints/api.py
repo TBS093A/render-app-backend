@@ -1,19 +1,24 @@
-"""Inference endpoints: create, invoke, inspect, delete; and the replicas' agent side.
+"""Inference endpoints: create, invoke, OpenAI-compatible SSE streaming, canary rollouts & agent relay.
 
-``POST /endpoints/{id}/invoke`` queues the request and waits up to ``wait_seconds`` for the answer:
-200 with the output when it came in time, else 202 with the request to poll
-(``GET /endpoints/{id}/requests/{request_id}``). With ``min_replicas`` 0 the first request
-starts a replica (image, model download, model load), so it usually returns 202.
+- ``POST /endpoints/{id}/invoke`` queues the request (routed via canary weights) and waits up to
+  ``wait_seconds`` for the answer (200 when ready, else 202).
+- ``POST /v1/chat/completions`` supports OpenAI-compatible non-streaming JSON and live token-by-token
+  SSE streaming (``stream=True`` -> ``text/event-stream`` with cancel-on-disconnect).
+- ``POST /v1/embeddings`` returns OpenAI-compatible embedding responses.
+- ``POST /endpoints/{id}/revisions``, ``PUT /endpoints/{id}/traffic``, ``POST /endpoints/{id}/rollback``
+  manage warmup-gated canary deployments and instant rollback.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 from datetime import datetime
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy.orm import Session
 
@@ -22,9 +27,10 @@ from xgpu.authz.guards import load_editable, load_readable
 from xgpu.authz.policy import ENDPOINTS, visible
 from xgpu.compute.models import Server
 from xgpu.config import get_settings
-from xgpu.db import get_db
+from xgpu.db import SessionLocal, get_db
 from xgpu.endpoints import service
-from xgpu.endpoints.models import REQUEST_OPEN, EndpointRequest, InferenceEndpoint
+from xgpu.endpoints.models import REQUEST_OPEN, EndpointRequest, EndpointRevision, InferenceEndpoint, RequestStatus
+from xgpu.endpoints.runtimes import format_embeddings_response
 from xgpu.identity.models import User
 from xgpu.jobs import service as jobs
 from xgpu.jobs.domain import ATTEMPT_ACTIVE
@@ -37,7 +43,7 @@ router = APIRouter(tags=["endpoints"])
 agent_router = APIRouter(prefix="/agent/v1", tags=["agent"])
 
 MAX_BODY_BYTES = 4 * 1024 * 1024  # a request or an answer (base64 images fit)
-POLL_SECONDS = 0.25
+POLL_SECONDS = 0.05
 MAX_CLAIM_WAIT = 25  # below the agent's HTTP timeout
 
 
@@ -50,7 +56,7 @@ def _small(value: Any, what: str) -> Any:
 class EndpointCreateSchema(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     params: dict[str, Any] = Field(
-        description="inference-server params: ai_model_id, task, device, min_gpu_memory_mb"
+        description="inference-server params: ai_model_id, task, device, runtime, tensor_parallel_size"
     )
     min_replicas: int = Field(
         default=0, ge=0, le=10, description="0: scale to zero when idle"
@@ -76,6 +82,33 @@ class EndpointCreateSchema(BaseModel):
         return self
 
 
+class EndpointRevisionSchema(BaseModel):
+    id: str
+    endpoint_id: str
+    revision_number: int
+    runtime_id: str
+    traffic_weight: int
+    state: str
+    params: dict[str, Any]
+    replicas: list[str]
+    created_at: datetime
+    activated_at: datetime | None
+
+
+class EndpointRevisionCreateSchema(BaseModel):
+    params: dict[str, Any] = Field(
+        description="Overrides or full inference-server params (e.g. new ai_model_id or runtime='vllm')"
+    )
+
+
+class TrafficWeightsSchema(BaseModel):
+    weights: dict[str, int] = Field(description="Map of revision_id -> weight (0..100), summing to 100")
+
+
+class RollbackSchema(BaseModel):
+    target_revision_id: str
+
+
 class EndpointSchema(BaseModel):
     id: str
     user_id: int
@@ -89,6 +122,7 @@ class EndpointSchema(BaseModel):
     last_request_at: datetime | None
     replicas: list[str]  # ids of the active replica jobs
     open_requests: int
+    revisions: list[EndpointRevisionSchema] = Field(default_factory=list)
 
 
 class InvokeSchema(BaseModel):
@@ -96,6 +130,7 @@ class InvokeSchema(BaseModel):
         description="e.g. {'prompt': ...}, {'text': ...} or {'image_base64': ...}"
     )
     wait_seconds: float = Field(default=20, ge=0, le=60)
+    routing_key: str | None = Field(default=None, max_length=128)
 
     @field_validator("input")
     @classmethod
@@ -106,6 +141,7 @@ class InvokeSchema(BaseModel):
 class RequestSchema(BaseModel):
     id: str
     status: str
+    revision_id: str | None = None
     output: Any = None
     error: str | None = None
     created_at: datetime
@@ -116,11 +152,27 @@ class RequestSchema(BaseModel):
         return cls(
             id=request.id,
             status=request.status.value,
+            revision_id=request.revision_id,
             output=request.output,
             error=request.error,
             created_at=request.created_at,
             finished_at=request.finished_at,
         )
+
+
+def _present_revision(endpoint: InferenceEndpoint, rev: EndpointRevision) -> EndpointRevisionSchema:
+    return EndpointRevisionSchema(
+        id=rev.id,
+        endpoint_id=rev.endpoint_id,
+        revision_number=rev.revision_number,
+        runtime_id=rev.runtime_id,
+        traffic_weight=rev.traffic_weight,
+        state=rev.state,
+        params=rev.params,
+        replicas=[job.id for job in service.active_replicas(endpoint, revision_id=rev.id)],
+        created_at=rev.created_at,
+        activated_at=rev.activated_at,
+    )
 
 
 def _present(db: Session, endpoint: InferenceEndpoint) -> EndpointSchema:
@@ -145,7 +197,23 @@ def _present(db: Session, endpoint: InferenceEndpoint) -> EndpointSchema:
         last_request_at=endpoint.last_request_at,
         replicas=[job.id for job in service.active_replicas(endpoint)],
         open_requests=open_requests,
+        revisions=[_present_revision(endpoint, r) for r in endpoint.revisions],
     )
+
+
+def _resolve_endpoint_by_model(db: Session, current_user: User, model: str) -> InferenceEndpoint:
+    by_id = db.get(InferenceEndpoint, model)
+    if by_id is not None:
+        return load_readable(db, current_user, ENDPOINTS, by_id.id)
+    found = (
+        visible(db, current_user, ENDPOINTS)
+        .filter(InferenceEndpoint.name == model)
+        .order_by(InferenceEndpoint.created_at.desc())
+        .first()
+    )
+    if found is None:
+        raise HTTPException(status_code=404, detail=f"Inference endpoint {model!r} not found")
+    return found
 
 
 @router.post("/endpoints", response_model=EndpointSchema, status_code=201)
@@ -201,6 +269,91 @@ def delete_endpoint(
     return Response(status_code=204)
 
 
+# --- Canary revisions, traffic shifting & rollback (Review #5 / I03) -----------------------------
+
+
+@router.get("/endpoints/{endpoint_id}/revisions", response_model=list[EndpointRevisionSchema])
+def list_revisions(
+    endpoint_id: str,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db),
+):
+    endpoint = load_readable(db, current_user, ENDPOINTS, endpoint_id)
+    return [_present_revision(endpoint, r) for r in endpoint.revisions]
+
+
+@router.post("/endpoints/{endpoint_id}/revisions", response_model=EndpointRevisionSchema, status_code=201)
+def create_revision(
+    endpoint_id: str,
+    data: EndpointRevisionCreateSchema,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db),
+    storage: Storage = Depends(get_storage),
+):
+    endpoint = load_editable(db, current_user, ENDPOINTS, endpoint_id, for_update=True)
+    try:
+        rev = service.create_revision(db, storage, current_user, endpoint, data.params)
+    except WorkloadError as exc:
+        db.rollback()
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    db.commit()
+    return _present_revision(endpoint, rev)
+
+
+@router.post("/endpoints/{endpoint_id}/revisions/{revision_id}/ready", response_model=EndpointRevisionSchema)
+def mark_revision_ready(
+    endpoint_id: str,
+    revision_id: str,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db),
+):
+    endpoint = load_editable(db, current_user, ENDPOINTS, endpoint_id, for_update=True)
+    try:
+        rev = service.mark_revision_ready(db, endpoint, revision_id, datetime.utcnow())
+    except WorkloadError as exc:
+        db.rollback()
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    db.commit()
+    return _present_revision(endpoint, rev)
+
+
+@router.put("/endpoints/{endpoint_id}/traffic", response_model=list[EndpointRevisionSchema])
+def set_traffic_weights(
+    endpoint_id: str,
+    data: TrafficWeightsSchema,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db),
+):
+    endpoint = load_editable(db, current_user, ENDPOINTS, endpoint_id, for_update=True)
+    try:
+        revs = service.set_traffic_weights(db, endpoint, data.weights)
+    except WorkloadError as exc:
+        db.rollback()
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    db.commit()
+    return [_present_revision(endpoint, r) for r in revs]
+
+
+@router.post("/endpoints/{endpoint_id}/rollback", response_model=EndpointRevisionSchema)
+def rollback_endpoint(
+    endpoint_id: str,
+    data: RollbackSchema,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db),
+):
+    endpoint = load_editable(db, current_user, ENDPOINTS, endpoint_id, for_update=True)
+    try:
+        rev = service.rollback_endpoint(db, endpoint, data.target_revision_id, datetime.utcnow())
+    except WorkloadError as exc:
+        db.rollback()
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    db.commit()
+    return _present_revision(endpoint, rev)
+
+
+# --- Synchronous invoke & polling ----------------------------------------------------------------
+
+
 def _wait_for(db: Session, request_id: str, seconds: float) -> EndpointRequest:
     deadline = time.monotonic() + seconds
     while True:
@@ -221,8 +374,12 @@ def invoke(
     db: Session = Depends(get_db),
 ):
     endpoint = load_readable(db, current_user, ENDPOINTS, endpoint_id)
-    request = service.submit_request(db, endpoint, data.input, datetime.utcnow())
+    request = service.submit_request(
+        db, endpoint, data.input, datetime.utcnow(), routing_key=data.routing_key
+    )
     db.commit()
+    if request.revision_id:
+        response.headers["X-XGPU-Revision-Id"] = request.revision_id
     request = _wait_for(
         db, request.id, min(data.wait_seconds, get_settings().endpoint_max_wait_seconds)
     )
@@ -247,7 +404,192 @@ def get_request(
     return RequestSchema.of(request)
 
 
-# --- agent side: a replica's agent claims requests and sends the answers back --------------------
+# --- OpenAI-compatible /v1/chat/completions (live SSE streaming) & /v1/embeddings (Review #5) ----
+
+
+class ChatMessageSchema(BaseModel):
+    role: str = Field(min_length=1, max_length=32)
+    content: str = Field(max_length=100_000)
+
+
+class ChatCompletionCreateSchema(BaseModel):
+    model: str = Field(min_length=1, max_length=200, description="Endpoint id or readable endpoint name")
+    messages: list[ChatMessageSchema] = Field(min_length=1, max_length=256)
+    stream: bool = False
+    max_tokens: int = Field(default=256, ge=1, le=4096)
+    temperature: float = Field(default=0.7, ge=0.0, le=2.0)
+    wait_seconds: float = Field(default=30.0, ge=0.0, le=120.0)
+    routing_key: str | None = Field(default=None, max_length=128)
+
+
+class EmbeddingsCreateSchema(BaseModel):
+    model: str = Field(min_length=1, max_length=200)
+    input: str | list[str]
+    wait_seconds: float = Field(default=30.0, ge=0.0, le=120.0)
+    routing_key: str | None = Field(default=None, max_length=128)
+
+
+@router.post("/v1/chat/completions")
+async def chat_completions(
+    data: ChatCompletionCreateSchema,
+    http_request: Request,
+    response: Response,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db),
+):
+    """OpenAI-compatible chat completions with live token-by-token SSE streaming (I02 + I03)."""
+    endpoint = _resolve_endpoint_by_model(db, current_user, data.model)
+    prompt = "\n".join(f"{m.role}: {m.content}" for m in data.messages)
+    req_payload = {
+        "prompt": prompt,
+        "messages": [m.model_dump() for m in data.messages],
+        "max_tokens": data.max_tokens,
+        "max_new_tokens": data.max_tokens,
+        "temperature": data.temperature,
+        "stream": data.stream,
+    }
+    ep_req = service.submit_request(
+        db, endpoint, req_payload, datetime.utcnow(), routing_key=data.routing_key
+    )
+    db.commit()
+    request_id = ep_req.id
+    revision_id = ep_req.revision_id
+    max_wait = min(data.wait_seconds, get_settings().endpoint_max_wait_seconds)
+
+    if data.stream:
+
+        async def _sse_generator():
+            sent = 0
+            deadline = time.monotonic() + max_wait
+            while True:
+                if await http_request.is_disconnected():
+                    return
+                with SessionLocal() as poll_db:
+                    row = poll_db.get(EndpointRequest, request_id)
+                    if row is None:
+                        return
+                    chunks = list(row.stream_chunks or [])
+                    status = row.status
+                    output = row.output
+                    err = row.error
+                while sent < len(chunks):
+                    tok = chunks[sent]
+                    sent += 1
+                    evt = {
+                        "id": request_id,
+                        "object": "chat.completion.chunk",
+                        "model": data.model,
+                        "revision_id": revision_id,
+                        "choices": [{"index": 0, "delta": {"content": tok}, "finish_reason": None}],
+                    }
+                    yield f"data: {json.dumps(evt)}\n\n"
+                if status == RequestStatus.DONE:
+                    # Non-streaming replica answered via output["text"] without incremental chunks
+                    if sent == 0 and isinstance(output, dict) and output.get("text"):
+                        evt = {
+                            "id": request_id,
+                            "object": "chat.completion.chunk",
+                            "model": data.model,
+                            "revision_id": revision_id,
+                            "choices": [{"index": 0, "delta": {"content": str(output["text"])}, "finish_reason": None}],
+                        }
+                        yield f"data: {json.dumps(evt)}\n\n"
+                    done_evt = {
+                        "id": request_id,
+                        "object": "chat.completion.chunk",
+                        "model": data.model,
+                        "revision_id": revision_id,
+                        "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+                    }
+                    yield f"data: {json.dumps(done_evt)}\n\n"
+                    yield "data: [DONE]\n\n"
+                    return
+                if status == RequestStatus.FAILED:
+                    err_evt = {"id": request_id, "error": err or "inference failed"}
+                    yield f"data: {json.dumps(err_evt)}\n\n"
+                    yield "data: [DONE]\n\n"
+                    return
+                if time.monotonic() >= deadline:
+                    timeout_evt = {
+                        "id": request_id,
+                        "object": "chat.completion.chunk",
+                        "model": data.model,
+                        "revision_id": revision_id,
+                        "choices": [{"index": 0, "delta": {}, "finish_reason": "length"}],
+                    }
+                    yield f"data: {json.dumps(timeout_evt)}\n\n"
+                    yield "data: [DONE]\n\n"
+                    return
+                await asyncio.sleep(POLL_SECONDS)
+
+        headers = {"Cache-Control": "no-cache"}
+        if revision_id:
+            headers["X-XGPU-Revision-Id"] = revision_id
+        return StreamingResponse(_sse_generator(), media_type="text/event-stream", headers=headers)
+
+    done_req = _wait_for(db, request_id, max_wait)
+    if revision_id:
+        response.headers["X-XGPU-Revision-Id"] = revision_id
+    if done_req.status in REQUEST_OPEN:
+        response.status_code = 202
+        return {"id": done_req.id, "status": done_req.status.value, "revision_id": revision_id}
+    if done_req.status == RequestStatus.FAILED:
+        raise HTTPException(status_code=502, detail=done_req.error or "Inference failed")
+    text = (done_req.output or {}).get("text", "") if isinstance(done_req.output, dict) else str(done_req.output)
+    return {
+        "id": done_req.id,
+        "object": "chat.completion",
+        "model": data.model,
+        "revision_id": revision_id,
+        "choices": [
+            {
+                "index": 0,
+                "message": {"role": "assistant", "content": text},
+                "finish_reason": "stop",
+            }
+        ],
+    }
+
+
+@router.post("/v1/embeddings")
+def create_embeddings(
+    data: EmbeddingsCreateSchema,
+    response: Response,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db),
+):
+    endpoint = _resolve_endpoint_by_model(db, current_user, data.model)
+    texts = [data.input] if isinstance(data.input, str) else list(data.input)
+    ep_req = service.submit_request(
+        db,
+        endpoint,
+        {"text": texts[0] if len(texts) == 1 else texts, "texts": texts},
+        datetime.utcnow(),
+        routing_key=data.routing_key,
+    )
+    db.commit()
+    if ep_req.revision_id:
+        response.headers["X-XGPU-Revision-Id"] = ep_req.revision_id
+    done_req = _wait_for(
+        db, ep_req.id, min(data.wait_seconds, get_settings().endpoint_max_wait_seconds)
+    )
+    if done_req.status in REQUEST_OPEN:
+        response.status_code = 202
+        return {"id": done_req.id, "status": done_req.status.value, "revision_id": ep_req.revision_id}
+    if done_req.status == RequestStatus.FAILED:
+        raise HTTPException(status_code=502, detail=done_req.error or "Embedding inference failed")
+    out = done_req.output or {}
+    if isinstance(out, dict) and "embeddings" in out:
+        vectors = out["embeddings"]
+    elif isinstance(out, dict) and "embedding" in out:
+        vectors = [out["embedding"]]
+    else:
+        vectors = []
+    prompt_tokens = sum(len(t.split()) for t in texts)
+    return format_embeddings_response(model=data.model, vectors=vectors, prompt_tokens=prompt_tokens)
+
+
+# --- agent side: a replica's agent claims requests, streams chunks and sends answers back --------
 
 
 class ClaimSchema(BaseModel):
@@ -268,6 +610,13 @@ class AnswerSchema(BaseModel):
 
 class AnswersSchema(BaseModel):
     answers: list[AnswerSchema] = Field(max_length=64)
+
+
+class StreamChunkSchema(BaseModel):
+    request_id: str
+    tokens: list[str] = Field(default_factory=list, max_length=256)
+    done: bool = False
+    error: str | None = Field(default=None, max_length=10_000)
 
 
 def _replica_attempt(db: Session, server: Server, attempt_id: int):
@@ -298,6 +647,28 @@ def claim(
         if payload or time.monotonic() >= deadline:
             return {"requests": payload, "stop": False}
         time.sleep(POLL_SECONDS)
+
+
+@agent_router.post("/attempts/{attempt_id}/chunks")
+def stream_chunks(
+    attempt_id: int,
+    data: StreamChunkSchema,
+    server: Server = Depends(get_current_server),
+    db: Session = Depends(get_db),
+):
+    """Push incremental generated tokens for a claimed streaming request (SSE)."""
+    attempt = _replica_attempt(db, server, attempt_id)
+    ok = service.append_stream_chunks(
+        db,
+        attempt,
+        data.request_id,
+        data.tokens,
+        done=data.done,
+        error=data.error,
+        now=datetime.utcnow(),
+    )
+    db.commit()
+    return {"accepted": ok}
 
 
 @agent_router.post("/attempts/{attempt_id}/responses")

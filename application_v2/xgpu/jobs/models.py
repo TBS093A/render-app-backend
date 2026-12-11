@@ -51,8 +51,9 @@ class Job(Base):
     # Set for the jobs of a sweep: which sweep and which trial (0-based).
     sweep_id = Column(String(36), ForeignKey("sweeps.id", ondelete="SET NULL"), nullable=True, index=True)
     sweep_trial = Column(Integer, nullable=True)
-    # Set for the replicas of an inference endpoint.
+    # Set for the replicas of an inference endpoint (and optional canary revision).
     endpoint_id = Column(String(36), ForeignKey("inference_endpoints.id", ondelete="SET NULL"), nullable=True, index=True)
+    revision_id = Column(String(36), ForeignKey("endpoint_revisions.id", ondelete="SET NULL"), nullable=True, index=True)
     # Declarative compute pool / selector / toleration constraints (S03)
     placement = Column(JSON, nullable=True)
     # Authorized project-scoped secret names (never values, G04)
