@@ -112,6 +112,9 @@ def test_secrets_lifecycle_attempt_fencing_rotation_and_log_error_masking(api):
     assert api.schedule().assigned == 1
     (assignment,) = api.heartbeat(own_node)["assignments"]
     attempt_id = assignment["attempt_id"]
+    # the assignment names the secrets (never their values): the agent fetches them for the attempt
+    assert assignment["secret_refs"] == ["hf-token"]
+    assert secret_v1 not in str(assignment)
 
     # Foreign server -> 404
     assert (

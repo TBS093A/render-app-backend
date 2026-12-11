@@ -17,7 +17,10 @@
 - **Fenced Attempt-Scoped Read**: Jobs declare only secret names (`jobs.secret_refs`). Agents fetch
   plaintext values at runtime via `POST /agent/v1/attempts/{attempt_id}/secrets`, which requires
   server ownership, active attempt status, and an unexpired lease. After rotation, new attempts
-  automatically receive the latest version.
+  automatically receive the latest version. The assignment carries the names in `secret_refs`
+  (never values); xgpu-agent fetches them before the container starts and exposes each one as an
+  environment variable named after the secret in upper case with non-alphanumerics as `_`
+  (`hf-token` → `HF_TOKEN`).
 - **Masking**: `xgpu/secrets/masking.py` redacts secret values and sensitive keys across attempt
   log tails, failure errors, outbox payloads, and audit records.
 
