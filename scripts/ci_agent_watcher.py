@@ -152,7 +152,11 @@ class CodexReviewState:
 
     @property
     def is_completed(self) -> bool:
-        return self.status == "completed"
+        if self.status != "completed":
+            return False
+        if self.security_status not in (None, "", "completed"):
+            return False
+        return True
 
     def blocking_findings(self, min_severity: str = DEFAULT_CODEX_MIN_SEVERITY) -> tuple[CodexFinding, ...]:
         if self.is_completed and not self.has_unresolved_findings and not self.security_has_unresolved:
@@ -224,17 +228,21 @@ def parse_codex_state_from_comments(
         # Summary comment still reflects an older commit; treat current SHA as pending.
         return CodexReviewState(commit_sha=commit_sha, status="pending", findings=tuple(findings))
 
+    sec_sha = str(sec_rev.get("commit_sha") or "")
+    sec_matches_sha = not commit_sha or not sec_sha or sec_sha.startswith(commit_sha) or commit_sha.startswith(sec_sha)
+    sec_status = sec_rev.get("status") if sec_matches_sha else None
+    sec_unresolved = bool(sec_rev.get("has_unresolved_findings")) if sec_matches_sha else False
     has_unresolved = bool(code_rev.get("has_unresolved_findings"))
-    sec_unresolved = bool(sec_rev.get("has_unresolved_findings"))
-    if code_rev.get("status") == "completed" and not has_unresolved and not sec_unresolved:
+    code_status = str(code_rev.get("status") or "pending")
+    if code_status == "completed" and sec_status in (None, "", "completed") and not has_unresolved and not sec_unresolved:
         findings = []
 
     return CodexReviewState(
         commit_sha=rev_sha or commit_sha,
-        status=str(code_rev.get("status") or "pending"),
+        status=code_status,
         has_any_findings=bool(code_rev.get("has_any_findings")),
         has_unresolved_findings=has_unresolved,
-        security_status=sec_rev.get("status"),
+        security_status=sec_status,
         security_has_unresolved=sec_unresolved,
         findings=tuple(findings),
     )
@@ -528,16 +536,14 @@ class CliGitHubClient:
         review_proc = self._run(
             ["gh", "api", "--paginate", "--slurp", f"repos/{repo}/pulls/{pr_number}/comments"], check=False
         )
-        issue_comments = (
-            _parse_paginated_json_array(issue_proc.stdout)
-            if issue_proc.returncode == 0 and issue_proc.stdout.strip()
-            else []
-        )
-        review_comments = (
-            _parse_paginated_json_array(review_proc.stdout)
-            if review_proc.returncode == 0 and review_proc.stdout.strip()
-            else []
-        )
+        # Fail closed: never treat transient GitHub API errors as a clean review with zero findings.
+        if issue_proc.returncode != 0 or review_proc.returncode != 0:
+            return CodexReviewState(commit_sha=commit_sha, status="error")
+        try:
+            issue_comments = _parse_paginated_json_array(issue_proc.stdout) if issue_proc.stdout.strip() else []
+            review_comments = _parse_paginated_json_array(review_proc.stdout) if review_proc.stdout.strip() else []
+        except json.JSONDecodeError:
+            return CodexReviewState(commit_sha=commit_sha, status="error")
         resolved_ids = self._fetch_resolved_comment_ids(repo, pr_number) if review_comments else set()
         return parse_codex_state_from_comments(
             issue_comments,

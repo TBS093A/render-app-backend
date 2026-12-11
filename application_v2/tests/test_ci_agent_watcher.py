@@ -501,3 +501,36 @@ def test_busy_worktree_lock_does_not_leak_permanent_claim(tmp_path: pathlib.Path
     assert len(executed) == 1
 
 
+def test_active_security_review_blocks_completion_until_finished():
+    sha = "e" * 40
+    issue_sec_running = [
+        {
+            "user": {"login": "chatgpt-codex-connector[bot]"},
+            "body": (
+                f'<!-- codex-review-state:v1 {{"code_review":{{"commit_sha":"{sha}","has_any_findings":false,'
+                '"has_unresolved_findings":false,"status":"completed"},'
+                f'"security_review":{{"commit_sha":"{sha}","has_any_findings":false,'
+                '"has_unresolved_findings":false,"status":"in_progress"}} -->'
+            ),
+        }
+    ]
+    state = watcher.parse_codex_state_from_comments(issue_sec_running, [], sha)
+    assert state.status == "completed"
+    assert state.security_status == "in_progress"
+    assert state.is_completed is False
+
+
+def test_cli_github_client_fails_closed_when_review_comments_fetch_fails():
+    class _FailingReviewClient(watcher.CliGitHubClient):
+        def _run(self, cmd, *, cwd=None, check=True):
+            if "/pulls/" in " ".join(cmd):
+                return type("P", (), {"returncode": 1, "stdout": "", "stderr": "HTTP 503"})()
+            return type("P", (), {"returncode": 0, "stdout": "[]", "stderr": ""})()
+
+    client = _FailingReviewClient()
+    state = client.get_codex_review_state("TBS093A/xgpu-backend", 84, "a" * 40)
+    assert state.status == "error"
+    assert state.is_completed is False
+
+
+
