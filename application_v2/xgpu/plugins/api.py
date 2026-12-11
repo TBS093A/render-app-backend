@@ -96,6 +96,8 @@ class PluginInstallationResponse(BaseModel):
     kind: str
     tool_namespace: str
     base_url: str | None = None
+    source_repo: str | None = None
+    source_ref: str | None = None
     state: PluginState
     health_status: PluginHealthStatus
     last_health_check_at: datetime | None = None
@@ -188,6 +190,8 @@ def _to_plugin_response(db: Session, row: PluginInstallation) -> PluginInstallat
         kind=row.kind,
         tool_namespace=row.tool_namespace,
         base_url=row.base_url,
+        source_repo=row.source_repo,
+        source_ref=row.source_ref,
         state=row.state,
         health_status=row.health_status,
         last_health_check_at=row.last_health_check_at,
@@ -216,6 +220,19 @@ def list_plugins(
     }
 
 
+def _update_available(row: PluginInstallation | None, release: PluginRelease, version: str) -> bool:
+    """A newer contract version, or (installed from this repository) a different release tag.
+
+    The manifest version is the contract version and usually stays put across releases, so for a
+    plugin installed from GitHub the release tag decides; a hand-registered one only compares versions.
+    """
+    if row is None:
+        return False
+    if row.version != version:
+        return True
+    return row.source_repo == release.repo and row.source_ref != release.ref
+
+
 def _available_entry(release: PluginRelease, installed: dict[str, PluginInstallation]) -> dict[str, Any]:
     manifest = release.manifest
     plugin_id = str(manifest.get("id", ""))
@@ -232,8 +249,9 @@ def _available_entry(release: PluginRelease, installed: dict[str, PluginInstalla
         "kind": manifest.get("kind"),
         "description": manifest.get("description"),
         "installed_version": row.version if row else None,
+        "installed_ref": row.source_ref if row else None,
         "state": row.state if row else None,
-        "update_available": bool(row and row.version != version),
+        "update_available": _update_available(row, release, version),
     }
 
 
@@ -271,6 +289,7 @@ def api_install_plugin(
         release.manifest,
         base_url=data.base_url,
         actor=(principal.kind.value, str(principal.actor_id)),
+        source=(release.repo, release.ref),
     )
     db.commit()
     db.refresh(row)
