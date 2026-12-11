@@ -441,6 +441,31 @@ def _spawn_replicas(
             return
 
 
+def cancel_request(db: Session, request_id: str, now: datetime, reason: str = "client disconnected") -> bool:
+    """Cancel an open inference request (e.g. on SSE client disconnect) so workers abort generation."""
+    req = db.get(EndpointRequest, request_id)
+    if req is None or req.status not in REQUEST_OPEN:
+        return False
+    req.status = RequestStatus.FAILED
+    req.error = reason
+    req.finished_at = now
+    return True
+
+
+def cancelled_requests_for_attempt(db: Session, attempt_id: int) -> list[str]:
+    """Return IDs of requests claimed by ``attempt_id`` that were cancelled by client disconnect."""
+    rows = (
+        db.query(EndpointRequest.id)
+        .filter(
+            EndpointRequest.attempt_id == attempt_id,
+            EndpointRequest.status == RequestStatus.FAILED,
+            EndpointRequest.error == "client disconnected",
+        )
+        .all()
+    )
+    return [row[0] for row in rows]
+
+
 def _scale_revision(
     db: Session,
     storage: Storage,
@@ -450,12 +475,18 @@ def _scale_revision(
     rev_open_requests: int,
     now: datetime,
 ) -> None:
-    from xgpu.jobs.domain import TaskStatus
+    from xgpu.jobs.domain import AttemptStatus
 
     replicas = active_replicas(endpoint, revision_id=rev.id)
     if rev.state == RevisionState.WARMING_UP.value:
-        # Promote automatically once at least one replica task is actually RUNNING (not just ASSIGNED)
-        if any(task.status == TaskStatus.RUNNING for job in replicas for task in job.tasks):
+        # Promote automatically ONLY once a replica attempt reports model readiness (attempt.ready_at),
+        # never prematurely when the container merely starts downloading/loading weights.
+        if any(
+            attempt.status == AttemptStatus.RUNNING and attempt.ready_at is not None
+            for job in replicas
+            for task in job.tasks
+            for attempt in task.attempt_list
+        ):
             rev.state = RevisionState.ACTIVE.value
             rev.activated_at = rev.activated_at or now
             return

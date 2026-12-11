@@ -11,7 +11,7 @@ with ``lock_attempt``; the scheduler locks job and rows together with SKIP LOCKE
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from sqlalchemy.orm import Session
 
@@ -78,6 +78,10 @@ def submit_job(
     revision_id: str | None = None,
     traceparent: str | None = None,
 ) -> Job:
+    from decimal import Decimal
+
+    from xgpu.billing.budgets import estimate_job_cost, reserve_budget
+    from xgpu.catalog.models import Dataset
     from xgpu.scheduling.selectors import PlacementConstraints
     from xgpu.secrets.models import SecretRef
     from xgpu.telemetry.tracing import get_trace_context
@@ -116,12 +120,44 @@ def submit_job(
         raise WorkloadError(f"Invalid placement constraints: {exc}") from exc
     params = workload.validate(db, actor if actor is not None else user, raw_params or {})
     try:
-        workload.requirements(params)
+        req = workload.requirements(params)
     except ValueError as exc:
         raise WorkloadError(f"Invalid resource requirements: {exc}") from exc
     resolved = workload.resolve(db, params, storage)
     groups = workload.plan(params, resolved)
     stored = {**params.model_dump(mode="json"), **resolved}
+
+    # Pin all referenced datasets & active versions so active-job delete protection covers every workload.
+    raw_ds_ids = sorted(
+        {
+            int(v)
+            for k, v in stored.items()
+            if (k == "dataset_id" or k.endswith("_dataset_id")) and isinstance(v, int) and not isinstance(v, bool)
+        }
+    )
+    pinned_datasets: list[dict] = []
+    if raw_ds_ids:
+        ds_rows = {d.id: d for d in db.query(Dataset).filter(Dataset.id.in_(raw_ds_ids)).all()}
+        for ds_id in raw_ds_ids:
+            ds_row = ds_rows.get(ds_id)
+            pinned_datasets.append(
+                {
+                    "dataset_id": ds_id,
+                    "version": ds_row.active_version if ds_row is not None else None,
+                }
+            )
+
+    # Atomically reserve estimated project budget (row-locked SELECT FOR UPDATE -> HTTP 402 if hard limit exceeded).
+    budget_reserved = Decimal("0.0000")
+    if project_id is not None:
+        total_tasks = max(1, sum(len(g.tasks) for g in groups))
+        gpu_units = (req.gpu_count if req.gpu else 0) * total_tasks
+        cpu_units = float(req.cpu_cores or 1.0) * total_tasks
+        estimate = estimate_job_cost(db, gpu_count=gpu_units, cpu_cores=cpu_units, estimated_hours=1.0)
+        reserved_budget = reserve_budget(db, project_id=project_id, amount=estimate.expected_cost)
+        if reserved_budget is not None:
+            budget_reserved = estimate.expected_cost
+
     if traceparent is None:
         ctx = get_trace_context()
         traceparent = ctx.traceparent if ctx is not None else None
@@ -142,6 +178,8 @@ def submit_job(
         endpoint_id=endpoint_id,
         revision_id=revision_id,
         traceparent=traceparent,
+        budget_reserved_amount=budget_reserved,
+        dataset_refs=pinned_datasets or None,
     )
     db.add(job)
     db.flush()
@@ -261,6 +299,17 @@ def complete_attempt(db: Session, storage: Storage, attempt: Attempt, now: datet
     aggregate_job(db, storage, task.job, now)
 
 
+def _release_job_budget(db: Session, job: Job) -> None:
+    """Release any unspent project budget reservation when a job reaches a terminal state."""
+    from decimal import Decimal
+    from xgpu.billing.budgets import release_budget_reservation
+
+    reserved = Decimal(str(job.budget_reserved_amount or 0))
+    if job.project_id is not None and reserved > 0:
+        release_budget_reservation(db, project_id=job.project_id, amount=reserved)
+        job.budget_reserved_amount = Decimal("0")
+
+
 def fail_attempt(
     db: Session,
     storage: Storage,
@@ -269,7 +318,10 @@ def fail_attempt(
     error: str | None,
     status: AttemptStatus = AttemptStatus.FAILED,
 ) -> None:
-    """The attempt failed or was lost: retry the task (or the whole gang) or fail it for good."""
+    """The attempt failed or was lost: classify failure, apply typed retry/backoff/OOM policy, or fail."""
+    from xgpu.compute.models import Server, ServerStatus
+    from xgpu.config import get_settings
+    from xgpu.jobs.retry_policy import RetryPolicy, classify_failure, evaluate_retry
     from xgpu.secrets.masking import mask_text
 
     task = attempt.task
@@ -281,17 +333,83 @@ def fail_attempt(
             error = mask_text(error, secrets)
     if not _finish_attempt(db, attempt, status, now, error):
         return
-    emit(db, job_topic(job.id), f"attempt.{status.value.lower()}", task_id=task.id, attempt_id=attempt.id, error=error)
+    reason = classify_failure(error, status.value)
+    emit(
+        db,
+        job_topic(job.id),
+        f"attempt.{status.value.lower()}",
+        task_id=task.id,
+        attempt_id=attempt.id,
+        error=error,
+        failure_reason=reason.value,
+    )
     if task.status in TASK_TERMINAL:
         return
 
-    if task.attempts >= task.max_attempts:
+    prior_reason_failures = sum(
+        1
+        for prior in task.attempt_list
+        if prior.id != attempt.id
+        and prior.status in (AttemptStatus.FAILED, AttemptStatus.LOST)
+        and classify_failure(prior.error, prior.status.value) == reason
+    )
+    base_policy = RetryPolicy.default()
+    policy = RetryPolicy(
+        max_retries_by_reason=base_policy.max_retries_by_reason,
+        base_backoff_seconds=float(get_settings().retry_backoff_base_seconds),
+        max_backoff_seconds=base_policy.max_backoff_seconds,
+        oom_vram_fallback_multiplier=base_policy.oom_vram_fallback_multiplier,
+    )
+    current_vram_mb = group.min_gpu_memory_mb_override
+    if current_vram_mb is None and attempt.server_id is not None:
+        server = db.get(Server, attempt.server_id)
+        if server is not None and server.gpu_memory_mb:
+            current_vram_mb = int(server.gpu_memory_mb)
+
+    decision = evaluate_retry(
+        reason=reason,
+        prior_reason_failures=prior_reason_failures,
+        policy=policy,
+        current_vram_mb=current_vram_mb,
+        seed_key=f"{job.id}:{task.id}",
+    )
+
+    if not decision.should_retry or task.attempts >= task.max_attempts:
         task.error = error or f"attempt {status.value.lower()}"
         transition(task, TaskStatus.FAILED)
         transition(group, TaskStatus.FAILED)
-        emit(db, job_topic(job.id), "task.failed", task_id=task.id, error=task.error)
+        emit(
+            db,
+            job_topic(job.id),
+            "task.failed",
+            task_id=task.id,
+            error=task.error,
+            failure_reason=reason.value,
+            retry_explanation=decision.explanation,
+        )
         aggregate_job(db, storage, job, now)
         return
+
+    if decision.backoff_seconds > 0:
+        group.retry_after_at = now + timedelta(seconds=decision.backoff_seconds)
+    else:
+        group.retry_after_at = None
+
+    if decision.fallback_min_vram_mb is not None:
+        has_larger = (
+            db.query(Server.id)
+            .filter(
+                Server.status == ServerStatus.ONLINE,
+                Server.gpu_memory_mb >= decision.fallback_min_vram_mb,
+            )
+            .first()
+            is not None
+        )
+        if has_larger:
+            group.min_gpu_memory_mb_override = max(
+                int(group.min_gpu_memory_mb_override or 0),
+                int(decision.fallback_min_vram_mb),
+            )
 
     _requeue(db, task, attempt, now)
 
@@ -435,6 +553,7 @@ def cancel_job(db: Session, job: Job, now: datetime) -> None:
             transition(group, TaskStatus.CANCELLED)
     transition(job, JobStatus.CANCELLED)
     job.finished_at = now
+    _release_job_budget(db, job)
     emit(db, job_topic(job.id), "job.cancelled", job_id=job.id)
 
 
@@ -457,6 +576,7 @@ def aggregate_job(db: Session, storage: Storage, job: Job, now: datetime) -> Non
         job.error = f"task {failed.index} failed: {failed.error}"
         transition(job, JobStatus.FAILED)
         job.finished_at = now
+        _release_job_budget(db, job)
         emit(db, job_topic(job.id), "job.failed", job_id=job.id, error=job.error)
         return
     awaiting_verdict = any(task.verification == Verification.PENDING for task in work)
@@ -470,6 +590,7 @@ def aggregate_job(db: Session, storage: Storage, job: Job, now: datetime) -> Non
         job.result = workload.finalize(db, storage, job)
         transition(job, JobStatus.SUCCEEDED)
         job.finished_at = now
+        _release_job_budget(db, job)
         emit(db, job_topic(job.id), "job.succeeded", job_id=job.id, result=job.result)
         return
     if job.status == JobStatus.PENDING and any(status != TaskStatus.PENDING for status in statuses):

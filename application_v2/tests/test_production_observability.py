@@ -438,10 +438,14 @@ def test_automatic_w3c_traceparent_end_to_end_api_scheduler_agent(api, client):
 
 
 def test_inference_ttft_histogram_instrumented_on_invoke_and_sse_chat(api, client):
-    """xgpu_inference_ttft_seconds histogram increments on /invoke and /v1/chat/completions (SSE & non-streaming)."""
+    """Non-streaming /invoke records request duration (never TTFT); SSE streaming records true first-token TTFT."""
     alice = api.user("ttft_alice")
     model = api.ai_model(alice, MODEL_FILES, name="ttft-model")
     node = api.server(alice, name="ttft-worker", capabilities=("inference-server",), gpu_memory_mb=0)
+
+    def _duration_count(metrics_text: str) -> float:
+        m = re.search(r"^xgpu_inference_request_duration_seconds_count\s+([0-9.eE+-]+)$", metrics_text, re.MULTILINE)
+        return float(m.group(1)) if m else 0.0
 
     ep = client.post(
         "/endpoints",
@@ -457,9 +461,11 @@ def test_inference_ttft_histogram_instrumented_on_invoke_and_sse_chat(api, clien
     api.schedule()
     (assignment,) = api.heartbeat(node)["assignments"]
     attempt_id = assignment["attempt_id"]
-    api.event(node, attempt_id, status="RUNNING")
+    api.event(node, attempt_id, status="RUNNING", ready=True)
 
-    before = _ttft_count(client.get("/metrics").text)
+    metrics_before = client.get("/metrics").text
+    ttft_before = _ttft_count(metrics_before)
+    dur_before = _duration_count(metrics_before)
 
     # 1) Synchronous /endpoints/{id}/invoke answered by background worker thread
     def _answer_one():
@@ -484,8 +490,9 @@ def test_inference_ttft_histogram_instrumented_on_invoke_and_sse_chat(api, clien
     )
     t1.join(timeout=5)
     assert inv.status_code == 200, inv.text
-    after_invoke = _ttft_count(client.get("/metrics").text)
-    assert after_invoke == before + 1.0
+    metrics_after_invoke = client.get("/metrics").text
+    assert _duration_count(metrics_after_invoke) == dur_before + 1.0
+    assert _ttft_count(metrics_after_invoke) == ttft_before  # /invoke must NOT pollute TTFT
 
     # 2) Streaming SSE /v1/chat/completions records TTFT on first streamed token
     def _stream_tokens():
@@ -517,5 +524,6 @@ def test_inference_ttft_histogram_instrumented_on_invoke_and_sse_chat(api, clien
     t2.join(timeout=5)
     assert sse_resp.status_code == 200, sse_resp.text
     assert "Hello" in sse_resp.text
-    after_sse = _ttft_count(client.get("/metrics").text)
-    assert after_sse == after_invoke + 1.0
+    metrics_after_sse = client.get("/metrics").text
+    assert _ttft_count(metrics_after_sse) == ttft_before + 1.0
+    assert _duration_count(metrics_after_sse) == dur_before + 2.0

@@ -249,7 +249,7 @@ def test_review_5_canary_traffic_routing_warmup_gate_and_rollback(api) -> None:
     )
     assert blocked.status_code == 409
 
-    # Reconciler starts warmup replica for Rev 2; once RUNNING, reconciler promotes Rev 2 -> ACTIVE
+    # Reconciler starts warmup replica for Rev 2; RUNNING alone MUST keep Rev 2 WARMING_UP until model loads
     api.schedule()
     api.schedule()
     hb = api.heartbeat(node)
@@ -257,6 +257,12 @@ def test_review_5_canary_traffic_routing_warmup_gate_and_rollback(api) -> None:
     a_rev2 = hb["assignments"][0]
     assert a_rev2["image"] == get_serving_runtime("vllm").image_ref
     api.event(node, a_rev2["attempt_id"], status="RUNNING")
+    api.schedule()
+    revs_still_warming = api.client.get(f"/endpoints/{ep['id']}/revisions", headers=alice).json()
+    assert {r["id"]: r["state"] for r in revs_still_warming} == {rev1_id: "ACTIVE", rev2_id: "WARMING_UP"}
+
+    # Once replica emits model-loaded readiness signal, reconciler promotes Rev 2 -> ACTIVE
+    api.event(node, a_rev2["attempt_id"], log_lines=["Ready (vllm)"])
     api.schedule()  # promotes Rev 2 to ACTIVE
 
     revs = api.client.get(f"/endpoints/{ep['id']}/revisions", headers=alice).json()

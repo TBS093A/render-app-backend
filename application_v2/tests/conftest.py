@@ -28,6 +28,7 @@ os.environ.update(
         "XGPU_SUPER_ADMIN_EMAIL": "root@example.com",
         "XGPU_LEASE_SECONDS": "60",
         "XGPU_HEARTBEAT_TIMEOUT": "30",
+        "XGPU_RETRY_BACKOFF_BASE_SECONDS": "0",
     }
 )
 

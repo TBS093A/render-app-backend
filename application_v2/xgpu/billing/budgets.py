@@ -189,8 +189,13 @@ def project_period_spend(db: Session, budget: ProjectBudget) -> Decimal:
 
 
 def reserve_budget(db: Session, *, project_id: int, amount: Decimal) -> ProjectBudget | None:
-    """Reserve estimated funds before job submit; raises HTTP 402 if hard_limit would be exceeded."""
-    budget = db.query(ProjectBudget).filter(ProjectBudget.project_id == project_id).first()
+    """Atomically reserve estimated funds under row lock before job submit; raises HTTP 402 if hard_limit exceeded."""
+    budget = (
+        db.query(ProjectBudget)
+        .filter(ProjectBudget.project_id == project_id)
+        .with_for_update()
+        .first()
+    )
     if budget is None:
         return None
     spent = project_period_spend(db, budget)
@@ -210,6 +215,33 @@ def reserve_budget(db: Session, *, project_id: int, amount: Decimal) -> ProjectB
     budget.reserved_amount = (Decimal(budget.reserved_amount or 0) + Decimal(amount)).quantize(Decimal("0.0001"))
     db.flush()
     return budget
+
+
+def release_budget_reservation(db: Session, *, project_id: int | None, amount: Decimal) -> None:
+    """Release a job's reserved budget amount atomically when the job reaches a terminal state."""
+    if project_id is None or Decimal(amount or 0) <= 0:
+        return
+    budget = (
+        db.query(ProjectBudget)
+        .filter(ProjectBudget.project_id == project_id)
+        .with_for_update()
+        .first()
+    )
+    if budget is None:
+        return
+    remaining = max(Decimal("0.0000"), Decimal(budget.reserved_amount or 0) - Decimal(amount))
+    budget.reserved_amount = remaining.quantize(Decimal("0.0001"))
+    db.flush()
+
+
+def evaluate_active_project_budgets(db: Session, now: datetime) -> int:
+    """Evaluate all configured project budgets during scheduler reconciliation (soft alerts + hard policy)."""
+    budgets = db.query(ProjectBudget).order_by(ProjectBudget.id).with_for_update(skip_locked=True).all()
+    evaluated = 0
+    for budget in budgets:
+        evaluate_project_budget(db, project_id=budget.project_id, now=now)
+        evaluated += 1
+    return evaluated
 
 
 def evaluate_project_budget(

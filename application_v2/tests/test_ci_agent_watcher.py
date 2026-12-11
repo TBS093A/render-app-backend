@@ -173,7 +173,7 @@ def test_green_ci_with_codex_p2_findings_resumes_agent_with_findings(tmp_path: p
     )
     assert decision.action == "resumed"
     assert len(executed) == 1
-    assert "@codex review" in executed[0][-1]
+    assert "do NOT comment '@codex review'" in executed[0][-1]
     report = pathlib.Path(decision.report_path).read_text(encoding="utf-8")
     assert "## Unresolved Codex Review Findings" in report
     assert "[P2] Honor full-gate mode for workflow-job callbacks" in report
@@ -657,7 +657,43 @@ def test_failed_resume_releases_claim_for_retry_within_budget(tmp_path: pathlib.
     assert d4.action == "skipped_budget"
 
 
+def test_detach_defers_run_id_autodetect_to_child_process(tmp_path: pathlib.Path, monkeypatch):
+    autodetect_called = []
+    spawned: list[list[str]] = []
 
+    def _boom_autodetect(*a, **kw):
+        autodetect_called.append(True)
+        raise AssertionError("parent --detach must not poll GitHub for run_id")
 
+    class _DummyPopen:
+        pid = 42424
 
+        def __init__(self, cmd, **kwargs):
+            spawned.append(list(cmd))
 
+    monkeypatch.setattr(watcher, "_autodetect_run_id", _boom_autodetect)
+    monkeypatch.setattr(watcher.subprocess, "Popen", _DummyPopen)
+
+    rc = watcher.main(
+        [
+            "watch",
+            "--detach",
+            "--repo",
+            "TBS093A/xgpu-backend",
+            "--pr",
+            "85",
+            "--sha",
+            "a" * 40,
+            "--session-id",
+            "sess-detach",
+            "--workdir",
+            str(tmp_path),
+            "--state-dir",
+            str(tmp_path / "state"),
+        ]
+    )
+    assert rc == 0
+    assert autodetect_called == []
+    assert len(spawned) == 1
+    assert "--detach" not in spawned[0]
+    assert "--run-id" not in spawned[0]

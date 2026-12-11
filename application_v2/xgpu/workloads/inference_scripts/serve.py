@@ -16,6 +16,7 @@ import io
 import json
 import os
 import sys
+import threading
 import time
 
 import torch
@@ -79,32 +80,154 @@ def write(name, body):
     os.replace(partial, os.path.join(args["responses"], name))
 
 
-def _build_engine():
-    runtime = args.get("runtime", "simple-transformers")
-    if runtime == "vllm":
-        from vllm import LLM
-
-        return (
-            "vllm",
-            LLM(
-                model=args["model"],
-                tensor_parallel_size=int(args.get("tensor_parallel_size", 1)),
-                gpu_memory_utilization=float(args.get("gpu_memory_utilization", 0.90)),
-            ),
-        )
-    return ("transformers", pipeline(PIPELINES[args["task"]], model=args["model"], device=device()))
+def _cancel_path(name):
+    req_id = name[:-5] if name.endswith(".json") else name
+    return os.path.join(args["requests"], f"{req_id}.cancel")
 
 
-def _answer_vllm(engine, data):
-    from vllm import SamplingParams
+def _is_cancelled(name):
+    return os.path.exists(_cancel_path(name))
 
+
+def _append_chunk(name, tokens, done=False, error=None):
+    """Append a JSONL chunk event so the agent relays tokens incrementally during generation."""
+    req_id = name[:-5] if name.endswith(".json") else name
+    chunks_path = os.path.join(args["responses"], f"{req_id}.chunks.jsonl")
+    record = {"tokens": list(tokens), "done": bool(done)}
+    if error is not None:
+        record["error"] = str(error)[:1000]
+    with open(chunks_path, "a", encoding="utf-8") as handle:
+        handle.write(json.dumps(record) + "\n")
+        handle.flush()
+
+
+def _extract_prompt(data):
     prompt = str(data.get("prompt") or "")
     if not prompt and isinstance(data.get("messages"), list):
         prompt = "\n".join(f"{m.get('role', 'user')}: {m.get('content', '')}" for m in data["messages"])
+    return prompt
+
+
+def _answer_transformers_stream(run, data, name):
+    from transformers import TextIteratorStreamer
+
+    prompt = _extract_prompt(data)
+    tokens = max(1, min(int(data.get("max_new_tokens") or data.get("max_tokens") or 128), MAX_NEW_TOKENS))
+    tokenizer = getattr(run, "tokenizer", None)
+    if tokenizer is None:
+        out = answer(run, data)
+        if out.get("text"):
+            _append_chunk(name, [out["text"]], done=True)
+        return out
+
+    streamer = TextIteratorStreamer(tokenizer, skip_prompt=True, skip_special_tokens=True)
+    worker_error = []
+
+    def _generate():
+        try:
+            run(prompt, max_new_tokens=tokens, return_full_text=False, streamer=streamer)
+        except Exception as exc:  # pragma: no cover - surfaced to caller
+            worker_error.append(exc)
+
+    thread = threading.Thread(target=_generate, daemon=True)
+    thread.start()
+    parts = []
+    cancelled = False
+    for piece in streamer:
+        if _is_cancelled(name):
+            cancelled = True
+            break
+        if piece:
+            parts.append(piece)
+            _append_chunk(name, [piece], done=False)
+    if not cancelled:
+        thread.join(timeout=5.0)
+    if worker_error and not cancelled:
+        raise worker_error[0]
+    if cancelled:
+        _append_chunk(name, [], done=True, error="Client disconnected")
+        return {"text": "".join(parts), "cancelled": True}
+    _append_chunk(name, [], done=True)
+    return {"text": "".join(parts)}
+
+
+def _build_engine():
+    runtime = args.get("runtime", "simple-transformers")
+    if runtime == "vllm":
+        try:
+            from vllm import EngineArgs, LLMEngine
+
+            engine_args = EngineArgs(
+                model=args["model"],
+                tensor_parallel_size=int(args.get("tensor_parallel_size", 1)),
+                gpu_memory_utilization=float(args.get("gpu_memory_utilization", 0.90)),
+            )
+            return ("vllm-step", LLMEngine.from_engine_args(engine_args))
+        except Exception:
+            from vllm import LLM
+
+            return (
+                "vllm",
+                LLM(
+                    model=args["model"],
+                    tensor_parallel_size=int(args.get("tensor_parallel_size", 1)),
+                    gpu_memory_utilization=float(args.get("gpu_memory_utilization", 0.90)),
+                ),
+            )
+    return ("transformers", pipeline(PIPELINES[args["task"]], model=args["model"], device=device()))
+
+
+def _answer_vllm_step(engine, data, name):
+    """True incremental token streaming & live cancellation via vLLM LLMEngine.step()."""
+    from vllm import SamplingParams
+
+    prompt = _extract_prompt(data)
     tokens = max(1, min(int(data.get("max_new_tokens") or data.get("max_tokens") or 128), MAX_NEW_TOKENS))
     temp = float(data.get("temperature", 0.7))
+    stream = bool(data.get("stream", False))
+    req_id = name[:-5] if name.endswith(".json") else name
+    engine.add_request(req_id, prompt, SamplingParams(max_tokens=tokens, temperature=temp))
+    emitted = ""
+    cancelled = False
+    while engine.has_unfinished_requests():
+        if _is_cancelled(name):
+            try:
+                engine.abort_request(req_id)
+            except Exception:
+                pass
+            cancelled = True
+            break
+        step_outputs = engine.step()
+        for req_out in step_outputs:
+            if getattr(req_out, "request_id", None) != req_id:
+                continue
+            full_text = req_out.outputs[0].text if req_out.outputs else ""
+            delta = full_text[len(emitted) :]
+            if delta:
+                emitted = full_text
+                if stream:
+                    _append_chunk(name, [delta], done=False)
+            if getattr(req_out, "finished", False):
+                break
+    if stream:
+        _append_chunk(name, [], done=True, error="Client disconnected" if cancelled else None)
+    result = {"text": emitted, "runtime": "vllm"}
+    if cancelled:
+        result["cancelled"] = True
+    return result
+
+
+def _answer_vllm(engine, data, name):
+    from vllm import SamplingParams
+
+    prompt = _extract_prompt(data)
+    tokens = max(1, min(int(data.get("max_new_tokens") or data.get("max_tokens") or 128), MAX_NEW_TOKENS))
+    temp = float(data.get("temperature", 0.7))
+    stream = bool(data.get("stream", False))
     outputs = engine.generate([prompt], SamplingParams(max_tokens=tokens, temperature=temp))
     text = outputs[0].outputs[0].text if outputs and outputs[0].outputs else ""
+    if stream:
+        _append_chunk(name, [text] if text else [], done=True)
     return {"text": text, "runtime": "vllm"}
 
 
@@ -126,10 +249,22 @@ while True:
         try:
             with open(path, encoding="utf-8") as handle:
                 payload = json.load(handle)
-                out = _answer_vllm(run, payload) if engine_kind == "vllm" else answer(run, payload)
-                body = {"output": out}
+            if engine_kind == "vllm-step":
+                out = _answer_vllm_step(run, payload, name)
+            elif engine_kind == "vllm":
+                out = _answer_vllm(run, payload, name)
+            elif payload.get("stream") and args["task"] == "text-generation":
+                out = _answer_transformers_stream(run, payload, name)
+            else:
+                out = answer(run, payload)
+            body = {"output": out}
         except Exception as exc:  # a bad request must not stop the replica
             body = {"error": f"{type(exc).__name__}: {exc}"[:1000]}
         write(name, body)
-        os.remove(path)
+        for stale in (path, _cancel_path(name)):
+            try:
+                os.remove(stale)
+            except FileNotFoundError:
+                pass
+
 

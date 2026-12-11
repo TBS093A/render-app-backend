@@ -65,6 +65,46 @@ class RetryDecision:
     explanation: str = ""
 
 
+def classify_failure(error: str | None, attempt_status: str = "FAILED") -> FailureReason:
+    """Classify an attempt failure message & status into a typed ``FailureReason`` (T05)."""
+    status_upper = (attempt_status or "").upper()
+    if status_upper == "LOST":
+        return FailureReason.HARDWARE
+    if status_upper == "PREEMPTED":
+        return FailureReason.PREEMPTION
+    msg = (error or "").lower()
+    if not msg:
+        return FailureReason.HARDWARE
+    if any(k in msg for k in ("out of memory", "cuda oom", "outofmemoryerror", "cublas_status_alloc_failed", "oomkilled")):
+        return FailureReason.OOM
+    if any(k in msg for k in ("nccl", "allreduce", "rendezvous", "gloo")):
+        return FailureReason.NCCL
+    if any(k in msg for k in ("download failed", "upload failed", "presign", "s3 ", "minio", "connection reset", "broken pipe")):
+        return FailureReason.TRANSFER
+    if any(k in msg for k in ("xid", "ecc", "gpu fell off", "nvml", "hardware fault", "lease expired")):
+        return FailureReason.HARDWARE
+    if any(k in msg for k in ("validationerror", "invalid params", "invalid config", "invalid configuration", "schema validation")):
+        return FailureReason.VALIDATION_ERROR
+    if any(
+        k in msg
+        for k in (
+            "syntaxerror",
+            "importerror",
+            "modulenotfounderror",
+            "filenotfounderror",
+            "keyerror",
+            "typeerror",
+            "valueerror",
+            "user error",
+            "config error",
+            "unrecognized arguments",
+            "no such file or directory",
+        )
+    ):
+        return FailureReason.USER_ERROR
+    return FailureReason.HARDWARE
+
+
 def evaluate_retry(
     *,
     reason: FailureReason,
