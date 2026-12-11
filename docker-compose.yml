@@ -66,6 +66,9 @@ services:
       # separate keys (xgpu.security.keys); required and distinct when XGPU_ENV=production
       XGPU_ENV: ${XGPU_ENV:-development}
       XGPU_DELEGATION_SECRET: ${XGPU_DELEGATION_SECRET:-}
+      # plugins offered for install: xgpu-plugin-* repositories of these GitHub owners
+      XGPU_PLUGIN_GITHUB_OWNERS: ${XGPU_PLUGIN_GITHUB_OWNERS:-TBS093A}
+      XGPU_GITHUB_TOKEN: ${XGPU_GITHUB_TOKEN:-}
       XGPU_SECRET_ENCRYPTION_KEY: ${XGPU_SECRET_ENCRYPTION_KEY:-}
       REDIS_URL: redis://redis:6379
       MINIO_URL: minio:9000
