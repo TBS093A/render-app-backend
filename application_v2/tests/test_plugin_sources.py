@@ -128,8 +128,10 @@ class _Source:
         raise PluginSourceError(f"{repo} is not offered")
 
 
-def _release(version: str) -> PluginRelease:
-    return PluginRelease("acme/xgpu-plugin-echo", f"v{version}", True, _manifest(version), "https://github.com/acme/xgpu-plugin-echo")
+def _release(version: str, ref: str | None = None) -> PluginRelease:
+    return PluginRelease(
+        "acme/xgpu-plugin-echo", ref or f"v{version}", True, _manifest(version), "https://github.com/acme/xgpu-plugin-echo"
+    )
 
 
 def test_admin_sees_github_plugins_installs_one_and_sees_an_update(api):
@@ -154,6 +156,37 @@ def test_admin_sees_github_plugins_installs_one_and_sees_an_update(api):
     assert entry["installed_version"] == "1.0.0" and entry["update_available"]
     upgraded = api.client.post("/plugins/install", json={"repo": "acme/xgpu-plugin-echo"}, headers=root)
     assert upgraded.status_code == 201 and upgraded.json()["version"] == "1.1.0"
+
+
+def test_a_new_release_with_the_same_contract_version_is_an_update(api):
+    """Plugin releases keep the manifest (contract) version; the release tag tells them apart."""
+    source = _Source([_release("1.0.0", ref="v0.4.1")])
+    api.client.app.state.plugin_source = source
+    root = api.login("root", "root-password")
+
+    installed = api.client.post("/plugins/install", json={"repo": "acme/xgpu-plugin-echo"}, headers=root)
+    assert installed.status_code == 201, installed.text
+    assert (installed.json()["source_repo"], installed.json()["source_ref"]) == ("acme/xgpu-plugin-echo", "v0.4.1")
+    [entry] = api.client.get("/plugins/available", headers=root).json()["items"]
+    assert entry["installed_ref"] == "v0.4.1" and not entry["update_available"]
+
+    source._releases = [_release("1.0.0", ref="v0.4.2")]
+    [entry] = api.client.get("/plugins/available", headers=root).json()["items"]
+    assert entry["installed_version"] == entry["version"] == "1.0.0" and entry["update_available"]
+    upgraded = api.client.post("/plugins/install", json={"repo": "acme/xgpu-plugin-echo"}, headers=root)
+    assert upgraded.json()["source_ref"] == "v0.4.2"
+    assert not api.client.get("/plugins/available", headers=root).json()["items"][0]["update_available"]
+
+
+def test_a_hand_registered_plugin_is_compared_by_version_only(api):
+    root = api.login("root", "root-password")
+    registered = api.client.post("/plugins/register", json={"manifest": _manifest("1.0.0")}, headers=root)
+    assert registered.status_code == 201, registered.text
+    assert registered.json()["source_ref"] is None
+
+    api.client.app.state.plugin_source = _Source([_release("1.0.0", ref="v0.9.0")])
+    [entry] = api.client.get("/plugins/available", headers=root).json()["items"]
+    assert entry["installed_ref"] is None and not entry["update_available"]
 
 
 def test_plugin_install_is_admin_only_and_reports_source_errors(api):

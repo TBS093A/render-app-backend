@@ -136,9 +136,13 @@ def register_plugin(
     *,
     base_url: str | None,
     actor: tuple[str, str],
+    source: tuple[str, str] | None = None,
     now: datetime | None = None,
 ) -> PluginInstallation:
-    """Validate a PLG01 manifest and register (or upgrade) the plugin in the registry."""
+    """Validate a PLG01 manifest and register (or upgrade) the plugin in the registry.
+
+    ``source`` is the (repository, ref) the manifest was read from; None for a hand-registered one.
+    """
     now = now or datetime.utcnow()
     try:
         manifest = parse_manifest(manifest_raw)
@@ -152,6 +156,7 @@ def register_plugin(
 
     existing = db.query(PluginInstallation).filter(PluginInstallation.plugin_id == manifest.id).first()
     canonical = manifest.model_dump(mode="json")
+    source_repo, source_ref = source or (None, None)
     if existing is None:
         row = PluginInstallation(
             plugin_id=manifest.id,
@@ -160,6 +165,8 @@ def register_plugin(
             kind=manifest.kind.value,
             tool_namespace=manifest.tool_namespace,
             base_url=base_url,
+            source_repo=source_repo,
+            source_ref=source_ref,
             manifest=canonical,
             state=PluginState.INSTALLED,
             health_status=PluginHealthStatus.UNKNOWN,
@@ -172,8 +179,15 @@ def register_plugin(
         action = "plugin.registered"
         before = None
     else:
-        before = {"version": existing.version, "state": existing.state.value, "base_url": existing.base_url}
+        before = {
+            "version": existing.version,
+            "source_ref": existing.source_ref,
+            "state": existing.state.value,
+            "base_url": existing.base_url,
+        }
         existing.name = manifest.name
+        existing.source_repo = source_repo
+        existing.source_ref = source_ref
         existing.version = manifest.version
         existing.kind = manifest.kind.value
         existing.tool_namespace = manifest.tool_namespace
@@ -193,7 +207,12 @@ def register_plugin(
         resource_type="plugin",
         resource_id=row.plugin_id,
         before=before,
-        after={"version": row.version, "state": row.state.value, "tool_namespace": row.tool_namespace},
+        after={
+            "version": row.version,
+            "source_ref": row.source_ref,
+            "state": row.state.value,
+            "tool_namespace": row.tool_namespace,
+        },
         now=now,
     )
     return row

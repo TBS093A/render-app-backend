@@ -68,6 +68,11 @@ class PluginInstallation(Base):
     kind = Column(String(32), nullable=False, default="integration")
     tool_namespace = Column(String(32), unique=True, nullable=False, index=True)
     base_url = Column(String(512), nullable=True)
+    # GitHub repository and tag/branch the manifest came from (install from GitHub); null when the
+    # manifest was registered by hand. The manifest version is the contract version and does not
+    # change per release, so upgrades are detected on source_ref.
+    source_repo = Column(String(200), nullable=True)
+    source_ref = Column(String(200), nullable=True)
     manifest = Column(JSON, nullable=False)
     state = Column(
         Enum(PluginState, name="plugin_state"),
