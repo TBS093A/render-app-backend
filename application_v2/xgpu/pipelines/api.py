@@ -1,9 +1,9 @@
-"""User-facing pipeline API: submit steps as one request, list, inspect, cancel."""
+"""User-facing pipeline API: submit linear or DAG steps, list, inspect, cancel."""
 
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, Header, Response
 from pydantic import BaseModel, Field
@@ -27,8 +27,14 @@ router = APIRouter(tags=["pipelines"])
 
 
 class StepSpec(BaseModel):
+    id: str | None = Field(default=None, max_length=64, description="Optional DAG step identifier")
     workload_type: str
     params: dict[str, Any] = Field(default_factory=dict)
+    depends_on: list[str] | None = Field(default=None, description="Upstream DAG step ids (enables DAG mode)")
+    bindings: dict[str, str] | None = Field(
+        default=None, description="Optional param bindings: {'param': 'upstream_step_id.result_key'}"
+    )
+    error_policy: Literal["FAIL_PIPELINE", "CONTINUE_ON_ERROR"] = "FAIL_PIPELINE"
 
 
 class PipelineCreateSchema(BaseModel):
@@ -46,6 +52,7 @@ class PipelineSchema(BaseModel):
     id: str
     user_id: int
     name: str | None
+    mode: str = "linear"
     status: str
     current_step: int
     priority: int
@@ -65,6 +72,7 @@ def _present(pipeline: Pipeline) -> PipelineSchema:
         id=pipeline.id,
         user_id=pipeline.user_id,
         name=pipeline.name,
+        mode=pipeline.mode or "linear",
         status=JobStatus(pipeline.status).value,
         current_step=pipeline.current_step,
         priority=pipeline.priority,
@@ -85,8 +93,8 @@ def create_pipeline(
     db: Session = Depends(get_db),
     storage: Storage = Depends(get_storage),
 ):
-    """Run the steps one after another; each step gets the params it takes from the result of the
-    step before it (see ``chains_from`` in ``GET /workloads``). The first step starts right away."""
+    """Run steps sequentially (linear mode) or as an acyclic dependency graph (DAG mode when
+    steps specify ``id`` or ``depends_on``). Ready root steps start as real jobs right away."""
     pipeline = submit_once(
         db,
         response,
@@ -96,7 +104,7 @@ def create_pipeline(
             db,
             storage,
             current_user,
-            [step.model_dump() for step in data.steps],
+            [step.model_dump(exclude_none=True) for step in data.steps],
             name=data.name,
             priority=data.priority,
             idempotency_key=idempotency_key,
