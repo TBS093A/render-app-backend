@@ -327,8 +327,12 @@ def assign_pending(
     timeout_seconds: int,
     min_reputation: float = 0.0,
     preemption: bool = False,
+    telemetry_store=None,
 ) -> tuple[int, int]:
     """Place pending groups; returns (tasks assigned, guest attempts preempted for them)."""
+    from xgpu.telemetry.sql_store import SqlTelemetryStore
+    from xgpu.telemetry.tracing import child_context, record_span
+
     servers, pools_by_id = load_candidates(db, now, timeout_seconds)
     groups = (
         db.query(TaskGroup)
@@ -368,6 +372,7 @@ def assign_pending(
     assigned = preempted = 0
     pending_reason_counts: _Counter[str] = _Counter()
     remaining_pending = 0
+    span_store = telemetry_store
     for group in groups:
         job = group.job
         try:
@@ -451,6 +456,7 @@ def assign_pending(
                 # Defensive guard: should never happen because placement checked fits().
                 continue
             gpu_uuids = [g.uuid for g in selected_gpus]
+            sched_trace = child_context(job.traceparent)
             attempt = Attempt(
                 task_id=task.id,
                 server_id=candidate.server_id,
@@ -460,9 +466,32 @@ def assign_pending(
                 allocated_cpu_cores=float(effective_req.cpu_cores),
                 allocated_ram_mb=int(effective_req.ram_mb),
                 allocated_gpu_uuids=gpu_uuids,
+                traceparent=sched_trace.traceparent if sched_trace is not None else None,
             )
             db.add(attempt)
             db.flush()  # materialise attempt.id for DeviceLease FK & partial unique index enforcement
+            if sched_trace is not None:
+                if span_store is None:
+                    span_store = SqlTelemetryStore()
+                wait_ms = max(0.0, (now - job.created_at).total_seconds() * 1000.0) if job.created_at else 0.0
+                record_span(
+                    span_store,
+                    trace_id=sched_trace.trace_id,
+                    span_id=sched_trace.span_id,
+                    parent_span_id=sched_trace.parent_span_id,
+                    service="xgpu-scheduler",
+                    name="scheduler.assign",
+                    project_id=job.project_id,
+                    status="OK",
+                    attributes={
+                        "job_id": job.id,
+                        "task_id": task.id,
+                        "attempt_id": attempt.id,
+                        "server_id": candidate.server_id,
+                    },
+                    started_at=now,
+                    duration_ms=round(wait_ms, 3),
+                )
             for gpu in selected_gpus:
                 db.add(
                     DeviceLease(
@@ -528,7 +557,7 @@ def aggregate_active_jobs(db: Session, storage: Storage, now: datetime) -> list[
     return finished
 
 
-def reconcile(db: Session, storage: Storage, now: datetime | None = None) -> ReconcileReport:
+def reconcile(db: Session, storage: Storage, now: datetime | None = None, *, telemetry_store=None) -> ReconcileReport:
     """One scheduler pass inside the caller's transaction."""
     settings = get_settings()
     now = now or datetime.utcnow()
@@ -551,6 +580,7 @@ def reconcile(db: Session, storage: Storage, now: datetime | None = None) -> Rec
             settings.heartbeat_timeout_seconds,
             settings.min_reputation,
             settings.preemption,
+            telemetry_store=telemetry_store,
         )
         report.finished_jobs = aggregate_active_jobs(db, storage, now)
         db.flush()
@@ -566,11 +596,11 @@ def reconcile(db: Session, storage: Storage, now: datetime | None = None) -> Rec
         scheduler_pass_duration.observe(max(0.0, time.perf_counter() - started))
 
 
-def run_once(storage: Storage, now: datetime | None = None) -> ReconcileReport:
+def run_once(storage: Storage, now: datetime | None = None, *, telemetry_store=None) -> ReconcileReport:
     from xgpu.db import unit_of_work
 
     with unit_of_work() as db:
-        return reconcile(db, storage, now)
+        return reconcile(db, storage, now, telemetry_store=telemetry_store)
 
 
 __all__ = ["ReconcileReport", "load_candidates", "reconcile", "run_once"]

@@ -76,9 +76,11 @@ def submit_job(
     sweep_trial: int | None = None,
     endpoint_id: str | None = None,
     revision_id: str | None = None,
+    traceparent: str | None = None,
 ) -> Job:
     from xgpu.scheduling.selectors import PlacementConstraints
     from xgpu.secrets.models import SecretRef
+    from xgpu.telemetry.tracing import get_trace_context
     from xgpu.tenancy.models import Project
 
     workload = get_workload(workload_type)
@@ -120,6 +122,9 @@ def submit_job(
     resolved = workload.resolve(db, params, storage)
     groups = workload.plan(params, resolved)
     stored = {**params.model_dump(mode="json"), **resolved}
+    if traceparent is None:
+        ctx = get_trace_context()
+        traceparent = ctx.traceparent if ctx is not None else None
     job = Job(
         user_id=user.id,
         project_id=project_id,
@@ -136,6 +141,7 @@ def submit_job(
         sweep_trial=sweep_trial,
         endpoint_id=endpoint_id,
         revision_id=revision_id,
+        traceparent=traceparent,
     )
     db.add(job)
     db.flush()

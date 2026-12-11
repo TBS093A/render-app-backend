@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import time
 from datetime import datetime
 from typing import Any
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -221,6 +222,7 @@ def placement_plan(
 @router.post("/jobs", response_model=JobDetailSchema, status_code=201)
 def create_job(
     data: JobCreateSchema,
+    request: Request,
     response: Response,
     idempotency_key: str | None = Header(default=None, max_length=128),
     principal: Principal = Depends(require_principal("jobs:submit")),
@@ -229,6 +231,9 @@ def create_job(
 ):
     """Submit a job. With an ``Idempotency-Key`` header a retried request (e.g. after a dropped
     connection) returns the job created by the first one, with status 200 instead of 201."""
+    from xgpu.telemetry.tracing import get_trace_context, record_span
+
+    started_at = time.perf_counter()
     target_project_id = data.project_id if data.project_id is not None else principal.project_id
     require_project_access(db, principal, target_project_id, write=True)
     user = _backing_user(principal)
@@ -252,6 +257,20 @@ def create_job(
             actor=principal,
         ),
     )
+    trace_ctx = get_trace_context()
+    if trace_ctx is not None and response.status_code != 200:
+        record_span(
+            getattr(request.app.state, "telemetry_store", None),
+            trace_id=trace_ctx.trace_id,
+            span_id=trace_ctx.span_id,
+            parent_span_id=trace_ctx.parent_span_id,
+            service="xgpu-backend",
+            name="api.submit_job",
+            project_id=job.project_id,
+            status="OK",
+            attributes={"job_id": job.id, "workload_type": job.workload_type},
+            duration_ms=(time.perf_counter() - started_at) * 1000.0,
+        )
     return _detail(job)
 
 

@@ -58,6 +58,8 @@ class Job(Base):
     placement = Column(JSON, nullable=True)
     # Authorized project-scoped secret names (never values, G04)
     secret_refs = Column(JSON, nullable=True)
+    # W3C Trace Context traceparent captured on submission for end-to-end tracing
+    traceparent = Column(String(128), nullable=True)
 
     __table_args__ = (UniqueConstraint("user_id", "idempotency_key", name="uq_jobs_user_idempotency_key"),)
 
@@ -143,6 +145,8 @@ class Attempt(Base):
     checkpoint_requested_at = Column(DateTime, nullable=True)
     checkpoint_deadline_at = Column(DateTime, nullable=True)
     checkpoint_reason = Column(Text, nullable=True)
+    # W3C Trace Context child traceparent created by scheduler for agent execution
+    traceparent = Column(String(128), nullable=True)
 
     task = relationship("Task", back_populates="attempt_list")
     server = relationship("Server")

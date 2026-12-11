@@ -81,4 +81,5 @@ def import_all_models() -> None:
     from xgpu import quotas_policy as _quotas_policy  # noqa: F401
     from xgpu.secrets import models as _secrets  # noqa: F401
     from xgpu.sweeps import models as _sweeps  # noqa: F401
+    from xgpu.telemetry import models as _telemetry  # noqa: F401
     from xgpu.tenancy import models as _tenancy  # noqa: F401
