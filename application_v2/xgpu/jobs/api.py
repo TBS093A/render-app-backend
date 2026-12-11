@@ -386,7 +386,7 @@ def job_logs(
                 "attempt_id": attempt.id,
                 "task_id": attempt.task_id,
                 "status": attempt.status.value,
-                "log_tail": list(attempt.log_tail or []),
+                "log_tail": (attempt.log_tail or "").splitlines(),  # stored as one newline-joined text
                 "log_url": log_url,
             }
         )
