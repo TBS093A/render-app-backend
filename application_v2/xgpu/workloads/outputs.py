@@ -156,7 +156,7 @@ def publish_accepted_outputs(storage, job, base_prefix: str) -> dict:
         "accepted_attempts": accepted_attempts,
         "files": files,
     }
-    storage.put(published_manifest_key(job), json.dumps(manifest, sort_keys=True).encode("utf-8"))
+    storage.put_bytes(published_manifest_key(job), json.dumps(manifest, sort_keys=True).encode("utf-8"))
     return manifest
 
 
