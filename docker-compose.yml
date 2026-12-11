@@ -112,6 +112,7 @@ services:
     depends_on: [backend]
     environment:
       XGPU_BACKEND_UPSTREAM: http://backend:9090
+      XGPU_BACKEND_RESOLVER: 127.0.0.11  # Docker DNS: nginx follows a recreated backend (new IP)
     ports:
       - "${XGPU_PORT:-8080}:8080"
     restart: unless-stopped
