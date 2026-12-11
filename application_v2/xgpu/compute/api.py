@@ -16,6 +16,7 @@ from xgpu.authz.policy import SERVERS, visible
 from xgpu.compute.lifecycle import LifecycleTransitionError, NodeLifecycleState, validate_lifecycle_transition
 from xgpu.compute.models import ComputePool, Server, ServerStatus, ServerType
 from xgpu.compute.pools import can_manage_pool
+from xgpu.compute.runtime_state import fetch_active_workloads_by_server
 from xgpu.compute.schemas import (
     NodeDrainRequestSchema,
     NodeLifecycleReasonSchema,
@@ -35,6 +36,20 @@ from xgpu.jobs.models import Attempt
 from xgpu.pagination import Page, PageParams, paginate
 
 router = APIRouter(tags=["servers"])
+
+
+def _serialize_servers(db: Session, servers: list[Server]) -> list[ServerResponseSchema]:
+    workloads_by_server = fetch_active_workloads_by_server(db, [s.id for s in servers])
+    result: list[ServerResponseSchema] = []
+    for server in servers:
+        payload = ServerResponseSchema.model_validate(server).model_dump()
+        payload["active_workloads"] = workloads_by_server.get(server.id, [])
+        result.append(ServerResponseSchema(**payload))
+    return result
+
+
+def _serialize_server(db: Session, server: Server) -> ServerResponseSchema:
+    return _serialize_servers(db, [server])[0]
 
 
 def _with_token(server: Server, token: str) -> ServerWithTokenSchema:
@@ -161,7 +176,7 @@ def update_server(
         setattr(server, field, value)
     db.commit()
     db.refresh(server)
-    return ServerResponseSchema.model_validate(server)
+    return _serialize_server(db, server)
 
 
 @router.delete("/servers/{server_id}")
@@ -181,12 +196,17 @@ def get_servers(
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
-    return paginate(visible(db, current_user, SERVERS), params, Server.id, ServerResponseSchema.model_validate)
+    return paginate(
+        visible(db, current_user, SERVERS),
+        params,
+        Server.id,
+        present_batch=lambda items: _serialize_servers(db, items),
+    )
 
 
 @router.get("/servers/{server_id}", response_model=ServerResponseSchema)
 def get_server(server_id: int, current_user: User = Depends(get_current_active_user), db: Session = Depends(get_db)):
-    return ServerResponseSchema.model_validate(load_readable(db, current_user, SERVERS, server_id))
+    return _serialize_server(db, load_readable(db, current_user, SERVERS, server_id))
 
 
 # --- Node Lifecycle Operations (S05) ------------------------------------------------------------

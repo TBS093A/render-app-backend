@@ -21,6 +21,7 @@ from xgpu.admission.images import ImageAdmissionDenied, ImageAdmissionMode, chec
 from xgpu.auth.deps import get_current_server
 from xgpu.compute.lifecycle import NodeLifecycleState
 from xgpu.compute.models import Server, ServerStatus
+from xgpu.compute.runtime_state import extract_gpu_samples_from_metrics, fetch_active_workloads_by_server
 from xgpu.config import get_settings
 from xgpu.db import get_db
 from xgpu.events.outbox import emit, server_topic
@@ -66,6 +67,26 @@ class AgentShutdownSchema(BaseModel):
 def _mark_alive(server: Server, now: datetime) -> None:
     server.last_heartbeat_at = now
     server.status = ServerStatus.ONLINE
+
+
+@router.get("/status")
+def agent_node_status(
+    server: Server = Depends(get_current_server),
+    db: Session = Depends(get_db),
+):
+    """Live node summary and active workloads for desktop tray / agent inspection."""
+    active = fetch_active_workloads_by_server(db, [server.id]).get(server.id, [])
+    return {
+        "server_id": server.id,
+        "name": server.name,
+        "status": server.status.value if hasattr(server.status, "value") else str(server.status),
+        "lifecycle_state": (server.lifecycle_state or NodeLifecycleState.SCHEDULABLE).value,
+        "site": server.site,
+        "tasks_limit": server.tasks_limit,
+        "last_heartbeat_at": server.last_heartbeat_at.isoformat() if server.last_heartbeat_at else None,
+        "last_metrics": server.last_metrics,
+        "active_workloads": [w.model_dump(mode="json") for w in active],
+    }
 
 
 @router.put("/self")
@@ -171,16 +192,21 @@ def _assignment_payload(db: Session, attempt: Attempt, storage: Storage) -> dict
 @router.post("/heartbeat")
 def heartbeat(
     data: HeartbeatSchema,
+    request: Request,
     server: Server = Depends(get_current_server),
     db: Session = Depends(get_db),
     storage: Storage = Depends(get_storage),
 ):
+    import logging
+
     settings = get_settings()
     now = datetime.utcnow()
     _mark_alive(server, now)
+    gpu_samples = []
     if data.metrics is not None:
         server.last_metrics = data.metrics
         emit(db, server_topic(server.id), "server.metrics", server_id=server.id, metrics=data.metrics)
+        gpu_samples = extract_gpu_samples_from_metrics(server, data.metrics, sampled_at=now)
 
     running_ids = set(data.running_attempt_ids)
     reported, busy = {}, set()
@@ -241,15 +267,35 @@ def heartbeat(
             assignments.append(_assignment_payload(db, attempt, storage))
         except ImageAdmissionDenied as exc:  # SEC08: never hand the node an unadmitted image
             service.fail_attempt(db, storage, attempt, now, f"admission denied: {exc}")
+    server_id = server.id
+    project_id = server.project_id
+    lifecycle_value = (server.lifecycle_state or NodeLifecycleState.SCHEDULABLE).value
+    tasks_limit = server.tasks_limit
     db.commit()
+
+    # Best-effort telemetry persistence AFTER lease commit so observability issues never break heartbeats.
+    if gpu_samples:
+        telemetry_store = getattr(request.app.state, "telemetry_store", None)
+        if telemetry_store is not None:
+            try:
+                telemetry_store.record_gpu_samples(
+                    server_id=server_id,
+                    project_id=project_id,
+                    samples=gpu_samples,
+                )
+            except Exception:
+                logging.getLogger(__name__).warning(
+                    "Failed to record heartbeat GPU telemetry for server %s", server_id, exc_info=True
+                )
+
     return {
         "assignments": assignments,
         "cancel": stop,
         "checkpoint": checkpoints,
-        "lifecycle_state": (server.lifecycle_state or NodeLifecycleState.SCHEDULABLE).value,
+        "lifecycle_state": lifecycle_value,
         "heartbeat_interval_seconds": max(1, settings.lease_seconds // 4),
         # the owner can change it at any time (PUT /servers/{id}); agents size their slots by it
-        "tasks_limit": server.tasks_limit,
+        "tasks_limit": tasks_limit,
     }
 
 
