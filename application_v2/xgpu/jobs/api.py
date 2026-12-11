@@ -349,13 +349,23 @@ def refresh_job_transfer_links(
     db: Session = Depends(get_db),
     storage: Storage = Depends(get_storage),
 ):
-    """Re-mint presigned output download links for a readable job under explicit scope & tenant checks (G01/G03)."""
+    """Re-mint presigned output download links from the published manifest (ignoring failed retry attempts)."""
+    from xgpu.workloads.outputs import read_published_manifest
+
     job = load_readable(db, principal, JOBS, job_id)
     prefix = get_workload(job.workload_type).output_prefix(job)
-    keys = storage.list(prefix) if prefix else []
+    manifest = read_published_manifest(storage, job) if prefix else None
+    if manifest is not None and manifest.get("files"):
+        keys = [entry["key"] for entry in manifest["files"] if entry.get("key")]
+    elif prefix:
+        attempts_root = prefix.rstrip("/") + "/attempts/"
+        keys = [key for key in storage.list(prefix) if not key.startswith(attempts_root)]
+    else:
+        keys = []
     return {
         "job_id": job.id,
         "project_id": job.project_id,
+        "manifest_backed": manifest is not None,
         "files": [{"key": key, "url": storage.presign_get(key)} for key in keys],
     }
 

@@ -54,6 +54,7 @@ class AttemptEventSchema(BaseModel):
     progress: float | None = Field(default=None, ge=0.0, le=1.0)
     log_lines: list[str] | None = Field(default=None, max_length=1000)
     error: str | None = Field(default=None, max_length=10_000)
+    ready: bool | None = None
 
 
 class AgentShutdownSchema(BaseModel):
@@ -359,10 +360,19 @@ def attempt_event(
     attempt_tp_raw = attempt.traceparent
     started_at = attempt.started_at or now
     try:
-        if event.status == "RUNNING" or (event.status is None and attempt.status == AttemptStatus.ASSIGNED):
+        if (
+            event.status == "RUNNING"
+            or event.ready is True
+            or (event.status is None and attempt.status == AttemptStatus.ASSIGNED)
+        ):
             service.start_attempt(db, attempt, now, get_settings().lease_seconds)
             started_at = attempt.started_at or started_at
         service.report_progress(db, attempt, event.progress, event.log_lines)
+        if attempt.ready_at is None and (
+            event.ready is True
+            or any(str(line).lstrip().startswith("Ready (") for line in (event.log_lines or ()))
+        ):
+            attempt.ready_at = now
         if event.status == "SUCCEEDED":
             service.complete_attempt(db, storage, attempt, now)
         elif event.status == "FAILED":

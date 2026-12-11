@@ -741,16 +741,12 @@ def build_resume_prompt(spec: WatchSpec, report_path: pathlib.Path, report: Fail
     if report.codex_findings:
         reasons.append(f"{len(report.codex_findings)} unresolved Codex Review finding(s)")
     summary = "; ".join(reasons) or "pre-merge failure"
-    codex_hint = (
-        " After pushing fixes, comment '@codex review' on the PR if Codex findings were addressed."
-        if report.codex_findings
-        else ""
-    )
     return (
         f"PR #{spec.pr_number} ({spec.repo}, commit {spec.commit_sha[:12]}, run {report.run_id}) requires attention "
         f"({summary}). "
         f"Read the structured report at {report_path}, verify git HEAD matches {spec.commit_sha[:12]}, "
-        f"fix every root cause cleanly (DRY, with tests), push the fix,{codex_hint} and end your turn."
+        f"fix every root cause cleanly (DRY, with tests), push the fix, re-attach the detached watcher on the new HEAD SHA "
+        f"(do NOT comment '@codex review' — Codex runs once per PR), and end your turn."
     )
 
 
@@ -1252,9 +1248,9 @@ def _build_parser() -> argparse.ArgumentParser:
     return p
 
 
-def _spec_from_args(args: argparse.Namespace) -> WatchSpec:
+def _spec_from_args(args: argparse.Namespace, *, autodetect_run_id: bool = True) -> WatchSpec:
     run_id = args.run_id
-    if args.cmd == "watch" and run_id == 0:
+    if args.cmd == "watch" and run_id == 0 and autodetect_run_id:
         run_id = _autodetect_run_id(args.repo, args.sha, workflow=args.workflow)
     tools = tuple(t.strip() for t in args.allowed_tools.split(",") if t.strip())
     return WatchSpec(
@@ -1316,14 +1312,16 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         return 0
 
-    spec = _spec_from_args(args)
+    detaching = args.cmd == "watch" and bool(args.detach)
+    spec = _spec_from_args(args, autodetect_run_id=not detaching)
     store = WatcherStateStore(spec.resolved_state_dir())
 
-    if args.cmd == "watch" and args.detach:
+    if detaching:
         child_argv = rewrite_detached_argv(raw_argv, spec)
         log_dir = spec.resolved_state_dir() / "logs"
         log_dir.mkdir(parents=True, exist_ok=True)
-        log_file = log_dir / f"pr-{spec.pr_number}-run-{spec.run_id}.log"
+        log_suffix = f"run-{spec.run_id}" if spec.run_id > 0 else f"sha-{spec.commit_sha[:12]}"
+        log_file = log_dir / f"pr-{spec.pr_number}-{log_suffix}.log"
         with open(log_file, "ab") as fh:
             proc = subprocess.Popen(
                 [sys.executable, str(pathlib.Path(__file__).resolve()), *child_argv],

@@ -30,8 +30,13 @@ attempt_retries = Counter(
 )
 inference_ttft_seconds = Histogram(
     "xgpu_inference_ttft_seconds",
-    "Inference time-to-first-token (TTFT) in seconds",
+    "Inference streaming time-to-first-token (TTFT) in seconds",
     buckets=(0.02, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0),
+)
+inference_request_duration_seconds = Histogram(
+    "xgpu_inference_request_duration_seconds",
+    "End-to-end inference request completion duration in seconds (non-streaming)",
+    buckets=(0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0),
 )
 telemetry_buffer_dropped = Counter(
     "xgpu_telemetry_buffer_dropped_total",

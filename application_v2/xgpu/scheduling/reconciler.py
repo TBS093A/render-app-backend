@@ -316,6 +316,7 @@ def _clear_pending_decision(group: TaskGroup, now: datetime) -> None:
     group.pending_reason = None
     group.pending_detail = None
     group.pending_histogram = None
+    group.retry_after_at = None
     group.last_schedule_attempt_at = now
 
 
@@ -375,9 +376,19 @@ def assign_pending(
     span_store = telemetry_store
     for group in groups:
         job = group.job
+        if group.retry_after_at is not None and group.retry_after_at > now:
+            group.pending_detail = f"Waiting for retry backoff until {group.retry_after_at.isoformat()}Z"
+            group.last_schedule_attempt_at = now
+            remaining_pending += 1
+            continue
         try:
             workload = get_workload(job.workload_type)
             requirements = workload.requirements(workload.parse(job.params))
+            if group.min_gpu_memory_mb_override:
+                requirements = replace(
+                    requirements,
+                    min_gpu_memory_mb=max(int(requirements.min_gpu_memory_mb or 0), int(group.min_gpu_memory_mb_override)),
+                )
             placement = PlacementConstraints.from_dict(job.placement)
         except (WorkloadError, ValueError) as exc:
             logger.error("Job %s has invalid workload/params/placement: %s", job.id, exc)
@@ -567,7 +578,10 @@ def reconcile(db: Session, storage: Storage, now: datetime | None = None, *, tel
     started = time.perf_counter()
     report.ran = True
     try:
+        from xgpu.billing.budgets import evaluate_active_project_budgets
+
         report.metered = billing.meter_usage(db, now)
+        evaluate_active_project_budgets(db, now)
         report.checkpoint_hard_stopped = enforce_checkpoint_deadlines(db, now)
         report.lost = expire_leases(db, storage, now)
         report.drained_servers = advance_drains(db, now)

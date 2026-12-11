@@ -1,6 +1,8 @@
 import uuid
 from datetime import datetime
 
+from decimal import Decimal
+
 from sqlalchemy import (
     JSON,
     Boolean,
@@ -11,6 +13,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    Numeric,
     String,
     Text,
     UniqueConstraint,
@@ -60,6 +63,10 @@ class Job(Base):
     secret_refs = Column(JSON, nullable=True)
     # W3C Trace Context traceparent captured on submission for end-to-end tracing
     traceparent = Column(String(128), nullable=True)
+    # Estimated project budget reserved atomically on submission (released on terminal state)
+    budget_reserved_amount = Column(Numeric(14, 4), nullable=False, default=Decimal("0.0000"), server_default="0")
+    # Pinned dataset bindings [{"dataset_id": int, "version": int | None}] for active-job delete protection
+    dataset_refs = Column(JSON, nullable=True)
 
     __table_args__ = (UniqueConstraint("user_id", "idempotency_key", name="uq_jobs_user_idempotency_key"),)
 
@@ -87,6 +94,9 @@ class TaskGroup(Base):
     pending_detail = Column(String(500), nullable=True)
     pending_histogram = Column(JSON, nullable=True)
     last_schedule_attempt_at = Column(DateTime, nullable=True)
+    # Typed retry backoff & OOM VRAM escalation override (T05)
+    retry_after_at = Column(DateTime, nullable=True)
+    min_gpu_memory_mb_override = Column(Integer, nullable=True)
 
     job = relationship("Job", back_populates="groups")
     tasks = relationship("Task", back_populates="group", order_by="Task.rank")
@@ -147,6 +157,8 @@ class Attempt(Base):
     checkpoint_reason = Column(Text, nullable=True)
     # W3C Trace Context child traceparent created by scheduler for agent execution
     traceparent = Column(String(128), nullable=True)
+    # Explicit readiness timestamp once a serving replica finishes loading its model weights
+    ready_at = Column(DateTime, nullable=True)
 
     task = relationship("Task", back_populates="attempt_list")
     server = relationship("Server")

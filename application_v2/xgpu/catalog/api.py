@@ -384,11 +384,14 @@ def _active_jobs_using_dataset(db: Session, dataset_id: int) -> list[str]:
     )
     in_use: list[str] = []
     for job in active_jobs:
+        pinned = job.dataset_refs or []
+        if any(isinstance(ref, dict) and ref.get("dataset_id") == dataset_id for ref in pinned):
+            in_use.append(job.id)
+            continue
         params = job.params or {}
-        if (
-            params.get("dataset_id") == dataset_id
-            or params.get("code_dataset_id") == dataset_id
-            or params.get("background_dataset_id") == dataset_id
+        if any(
+            (key == "dataset_id" or key.endswith("_dataset_id")) and value == dataset_id
+            for key, value in params.items()
         ):
             in_use.append(job.id)
     return in_use
