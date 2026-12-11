@@ -27,6 +27,7 @@ from xgpu.events.outbox import emit, server_topic
 from xgpu.jobs import service
 from xgpu.jobs.domain import ATTEMPT_ACTIVE, AttemptStatus, InvalidTransition
 from xgpu.jobs.models import Attempt, Task
+from xgpu.scheduling.node_queue import node_work
 from xgpu.storage.base import Storage
 from xgpu.storage.deps import get_storage
 from xgpu.workloads.base import AssignmentContext, get_workload
@@ -69,6 +70,23 @@ class AgentShutdownSchema(BaseModel):
 def _mark_alive(server: Server, now: datetime) -> None:
     server.last_heartbeat_at = now
     server.status = ServerStatus.ONLINE
+
+
+@router.get("/work")
+def node_work_view(
+    limit: int = 50,
+    server: Server = Depends(get_current_server),
+    db: Session = Depends(get_db),
+):
+    """For the node's own UI (the desktop): what it runs now and the pending work it could take.
+    Read-only, unlike the heartbeat: it neither marks the node alive nor assigns anything."""
+    work = node_work(db, server, limit=max(1, min(limit, 200)))
+    return {
+        "server_id": server.id,
+        "tasks_limit": server.tasks_limit,
+        "active": [w.model_dump() for w in work.active],
+        "queue": [asdict(q) for q in work.queue],
+    }
 
 
 @router.put("/self")

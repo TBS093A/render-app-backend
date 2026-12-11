@@ -61,7 +61,7 @@ from xgpu.storage.base import Storage
 from xgpu.sweeps.service import advance_sweeps
 from xgpu.verification.limits import group_limits
 from xgpu.verification.service import judge_checks
-from xgpu.workloads.base import WorkloadError, get_workload
+from xgpu.workloads.base import Requirements, WorkloadError, get_workload
 
 logger = logging.getLogger(__name__)
 
@@ -225,45 +225,69 @@ def load_candidates(
     result: dict[int, tuple[Server, Candidate]] = {}
     for server in servers:
         active, used_cpu, used_ram = active_usage.get(server.id, (0, 0.0, 0))
-        devices = server.gpu_devices()
-        taken = leased_uuids.get(server.id, set())
-        free_devices = tuple(g for g in devices if g.uuid not in taken)
-        total_cpu = server.cpu_cores_total
-        total_ram = server.ram_mb_total
-        capacity = ResourceCapacity(
-            total_cpu_cores=total_cpu,
-            free_cpu_cores=max(0.0, total_cpu - used_cpu),
-            total_ram_mb=total_ram,
-            free_ram_mb=max(0, total_ram - used_ram),
-            gpus=devices,
-            free_gpus=free_devices,
-        )
-        pool = server.pool
-        if pool is not None:
-            pools_by_id[pool.id] = pool
+        if server.pool is not None:
+            pools_by_id[server.pool.id] = server.pool
         result[server.id] = (
             server,
-            Candidate(
-                server_id=server.id,
-                owner_id=server.user_id,
-                site=server.site or "default",
-                is_shared=bool(server.is_shared),
-                capabilities=frozenset(server.capabilities or []),
-                free_slots=max(0, (server.tasks_limit or 1) - active),
-                active=active,
-                gpu_memory_mb=capacity.max_free_gpu_memory_mb,
-                reputation=server.reputation,
-                address=server.address,
-                capacity=capacity,
-                pool_name=pool.name if pool is not None else None,
-                pool_workload_kind=pool.workload_kind.value if pool is not None else "general",
-                pool_access_allowed=True,
-                region=server.effective_region,
-                labels=server.effective_labels,
-                taints=server.effective_taints,
-            ),
+            candidate_of(server, active=active, used_cpu=used_cpu, used_ram=used_ram, leased=leased_uuids[server.id]),
         )
     return result, pools_by_id
+
+
+def candidate_of(
+    server: Server,
+    *,
+    active: int = 0,
+    used_cpu: float = 0.0,
+    used_ram: int = 0,
+    leased: set[str] | frozenset[str] = frozenset(),
+) -> Candidate:
+    """The placement view of ``server`` given what it already runs (by default: idle)."""
+    devices = server.gpu_devices()
+    free_devices = tuple(g for g in devices if g.uuid not in leased)
+    total_cpu = server.cpu_cores_total
+    total_ram = server.ram_mb_total
+    capacity = ResourceCapacity(
+        total_cpu_cores=total_cpu,
+        free_cpu_cores=max(0.0, total_cpu - used_cpu),
+        total_ram_mb=total_ram,
+        free_ram_mb=max(0, total_ram - used_ram),
+        gpus=devices,
+        free_gpus=free_devices,
+    )
+    pool = server.pool
+    return Candidate(
+        server_id=server.id,
+        owner_id=server.user_id,
+        site=server.site or "default",
+        is_shared=bool(server.is_shared),
+        capabilities=frozenset(server.capabilities or []),
+        free_slots=max(0, (server.tasks_limit or 1) - active),
+        active=active,
+        gpu_memory_mb=capacity.max_free_gpu_memory_mb,
+        reputation=server.reputation,
+        address=server.address,
+        capacity=capacity,
+        pool_name=pool.name if pool is not None else None,
+        pool_workload_kind=pool.workload_kind.value if pool is not None else "general",
+        pool_access_allowed=True,
+        region=server.effective_region,
+        labels=server.effective_labels,
+        taints=server.effective_taints,
+    )
+
+
+def group_requirements(group: TaskGroup) -> tuple[Requirements, PlacementConstraints]:
+    """What a pending group needs from a node (raises WorkloadError / ValueError on bad params)."""
+    job = group.job
+    workload = get_workload(job.workload_type)
+    requirements = workload.requirements(workload.parse(job.params))
+    if group.min_gpu_memory_mb_override:
+        requirements = replace(
+            requirements,
+            min_gpu_memory_mb=max(int(requirements.min_gpu_memory_mb or 0), int(group.min_gpu_memory_mb_override)),
+        )
+    return requirements, PlacementConstraints.from_dict(job.placement)
 
 
 def _candidates(db: Session, now: datetime, timeout_seconds: int) -> dict[int, tuple[Server, Candidate]]:
@@ -383,13 +407,7 @@ def assign_pending(
             continue
         try:
             workload = get_workload(job.workload_type)
-            requirements = workload.requirements(workload.parse(job.params))
-            if group.min_gpu_memory_mb_override:
-                requirements = replace(
-                    requirements,
-                    min_gpu_memory_mb=max(int(requirements.min_gpu_memory_mb or 0), int(group.min_gpu_memory_mb_override)),
-                )
-            placement = PlacementConstraints.from_dict(job.placement)
+            requirements, placement = group_requirements(group)
         except (WorkloadError, ValueError) as exc:
             logger.error("Job %s has invalid workload/params/placement: %s", job.id, exc)
             continue
