@@ -75,5 +75,5 @@ def test_the_views_become_a_render_of_the_catalog(api, storage):
     result = api.job(alice, job["id"])["result"]
     assert result["views"] == 2 and result["thumbnail"] == prefix + "view_0001.png"
     render = api.client.get(f"/3d/renders/{result['render_id']}", headers=alice).json()
-    assert (render["model_id"], render["path"]) == (model["id"], prefix)
+    assert render["model_id"] == model["id"] and prefix.startswith(render["path"])
     assert render["name"].startswith("chair-")

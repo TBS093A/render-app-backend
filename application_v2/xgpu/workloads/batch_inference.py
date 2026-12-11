@@ -145,10 +145,15 @@ class BatchInference(AiModelWorkload):
     # --- result verification: one random file of the chunk, inferred again elsewhere -----------
 
     def compare(self, storage, job, task, check) -> str | None:
+        from xgpu.workloads.outputs import resolve_task_output_key
+
         index = check.spec["start"]
+        original_key = resolve_task_output_key(
+            storage, self.output_prefix(job), task, results_file(task.spec["start"], task.spec["end"])
+        )
         return compare_stored_records(
             storage,
-            self.output_prefix(job) + results_file(task.spec["start"], task.spec["end"]),
+            original_key,
             check_prefix(job, check) + results_file(index, index),
             index,
         )

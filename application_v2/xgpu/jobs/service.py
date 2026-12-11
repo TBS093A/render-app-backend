@@ -453,7 +453,13 @@ def aggregate_job(db: Session, storage: Storage, job: Job, now: datetime) -> Non
         return
     awaiting_verdict = any(task.verification == Verification.PENDING for task in work)
     if statuses and all(status == TaskStatus.SUCCEEDED for status in statuses) and not awaiting_verdict:
-        job.result = get_workload(job.workload_type).finalize(db, storage, job)
+        workload = get_workload(job.workload_type)
+        prefix = workload.output_prefix(job)
+        if prefix:
+            from xgpu.workloads.outputs import publish_accepted_outputs
+
+            publish_accepted_outputs(storage, job, prefix)
+        job.result = workload.finalize(db, storage, job)
         transition(job, JobStatus.SUCCEEDED)
         job.finished_at = now
         emit(db, job_topic(job.id), "job.succeeded", job_id=job.id, result=job.result)

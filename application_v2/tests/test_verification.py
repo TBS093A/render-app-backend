@@ -216,8 +216,8 @@ def test_disagreeing_check_rejects_the_result_and_reruns_elsewhere(api):
     assert api.heartbeat(farm.bob_node)["assignments"] == []
     api.schedule()
     (rerun,) = api.heartbeat(farm.carol_node)["assignments"]
-    assert rerun["outputs"]["prefix"] == farm.renders
-    api.storage.put(farm.renders + "frame_0001.png", png())
+    assert rerun["outputs"]["prefix"] == f"{farm.renders}attempts/{rerun['attempt_id']}/"
+    api.storage.put(rerun["outputs"]["prefix"] + "frame_0001.png", png())
     _run(api, farm.carol_node, rerun)
     assert farm.work_task()["verification"] == "PENDING"
     assert len(farm.details()["tasks"]) == 3  # work + two checks

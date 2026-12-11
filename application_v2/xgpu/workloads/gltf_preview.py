@@ -107,13 +107,21 @@ class GltfPreview(Workload):
         )
 
     def finalize(self, db, storage, job) -> dict:
+        from xgpu.workloads.outputs import resolve_task_output_key
+
         params: GltfPreviewParams = self.parse(job.params)
         render = register_render(db, job, params.model_id, params.name)
+        work_task = next((t for t in job.tasks if not t.is_check), None)
+        thumbnail = (
+            resolve_task_output_key(storage, render.path, work_task, view_file(1))
+            if work_task is not None
+            else render.path + view_file(1)
+        )
         return {
             "render_id": render.id,
             "path": render.path,
             "views": params.views,
-            "thumbnail": render.path + view_file(1),
+            "thumbnail": thumbnail,
         }
 
 

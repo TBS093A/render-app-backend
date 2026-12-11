@@ -82,7 +82,12 @@ def _verdict(db: Session, storage: Storage, task: Task, check: Task, now: dateti
 
 
 def judge_checks(db: Session, storage: Storage, now: datetime) -> int:
-    """Reconciler step: decide every checked task whose check task has finished."""
+    """Reconciler step: decide every checked task whose check task has finished or passed deadline."""
+    from datetime import timedelta
+
+    from xgpu.config import get_settings
+
+    deadline = timedelta(seconds=max(1, get_settings().verify_deadline_seconds))
     pending = (
         db.query(Task)
         .join(Job, Job.id == Task.job_id)
@@ -96,6 +101,19 @@ def judge_checks(db: Session, storage: Storage, now: datetime) -> int:
     for task in pending:
         check = latest_check(db, task)
         if check is not None and check.status not in TASK_TERMINAL:
+            original = succeeded_attempt(task)
+            reference_time = (original.finished_at if original and original.finished_at else task.job.created_at)
+            if reference_time is None or (now - reference_time) < deadline:
+                continue
+            # Verification deadline exceeded (e.g. no second checker node available): cancel pending check
+            # and resolve explicitly as INCONCLUSIVE so the job never hangs forever.
+            jobs._cancel_active_attempts(db, [check], now)
+            transition(check, TaskStatus.CANCELLED)
+            if check.group is not None and check.group.status not in TASK_TERMINAL:
+                transition(check.group, TaskStatus.CANCELLED)
+            inconclusive(db, task, f"verification deadline exceeded ({int(deadline.total_seconds())}s, no checker available)")
+            decided += 1
+            jobs.aggregate_job(db, storage, task.job, now)
             continue
         if check is None:
             inconclusive(db, task, "the check task is gone")

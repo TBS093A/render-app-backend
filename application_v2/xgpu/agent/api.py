@@ -111,6 +111,20 @@ def _build_assignment(db: Session, attempt: Attempt, storage: Storage):
     assignment = workload.build_assignment(
         AssignmentContext(job=job, task=task, attempt=attempt, peers=peers, storage=storage)
     )
+    if (
+        not task.is_check
+        and assignment.outputs
+        and assignment.outputs.get("prefix")
+        and not assignment.outputs.get("sync_dirs")
+    ):
+        from xgpu.workloads.outputs import attempt_output_prefix
+
+        iso_prefix = attempt_output_prefix(assignment.outputs["prefix"], attempt.id)
+        assignment.outputs = {
+            **assignment.outputs,
+            "prefix": iso_prefix,
+            "upload": storage.presign_post(iso_prefix),
+        }
     return job, task, workload, assignment
 
 

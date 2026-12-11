@@ -52,7 +52,7 @@ def test_video_encode_end_to_end(api):
     assert command[command.index("-framerate") + 1] == "30"
     assert command[command.index("-c:v") + 1] == "libx264"
     assert "/work/in/frames/%06d.png" in command
-    assert assignment["outputs"]["prefix"] == render["path"] + "video/"
+    assert assignment["outputs"]["prefix"] == f"{render['path']}video/attempts/{assignment['attempt_id']}/"
     assert assignment["progress"] == {"pattern": r"^frame=(\d+)", "kind": "frame", "frame_start": 1, "frame_end": 3}
 
     api.event(node, assignment["attempt_id"], status="RUNNING")

@@ -216,8 +216,11 @@ class BlenderSynthetic(BlenderWorkload):
         return {"start": index, "end": index}
 
     def compare(self, storage, job, task, check) -> str | None:
+        from xgpu.workloads.outputs import resolve_task_output_key
+
         name = image_file(check.spec["start"])
-        return compare_stored_frames(storage, self.output_prefix(job) + name, check_prefix(job, check) + name)
+        original_key = resolve_task_output_key(storage, self.output_prefix(job), task, name)
+        return compare_stored_frames(storage, original_key, check_prefix(job, check) + name)
 
     def finalize(self, db, storage, job) -> dict:
         """The output becomes a sealed dataset of the job's owner (usable as input of other jobs)."""
