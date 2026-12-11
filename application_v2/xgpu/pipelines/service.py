@@ -156,6 +156,7 @@ def _submit_step(db: Session, storage: Storage, pipeline: Pipeline, index: int, 
         pipeline.priority,
         pipeline_id=pipeline.id,
         pipeline_step=index,
+        project_id=pipeline.project_id,
     )
     pipeline.jobs.append(job)  # keep the loaded collection in step with the new row
     return job
@@ -203,6 +204,7 @@ def create_pipeline(
     name: str | None = None,
     priority: int = 0,
     idempotency_key: str | None = None,
+    project_id: int | None = None,
 ) -> Pipeline:
     check_priority(user, priority)
     dag_mode = is_dag_steps(steps)
@@ -218,6 +220,7 @@ def create_pipeline(
 
     pipeline = Pipeline(
         user_id=user.id,
+        project_id=project_id,
         name=name,
         steps=stored_steps,
         mode="dag" if dag_mode else "linear",
