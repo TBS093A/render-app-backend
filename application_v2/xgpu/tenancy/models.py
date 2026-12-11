@@ -71,6 +71,7 @@ KNOWN_SCOPES: frozenset[str] = frozenset(
         "plugins:invoke",
         "plugins:admin",
         "inference:invoke",
+        "endpoints:manage",
         "transfer:refresh",
         "admin:users",
     }
