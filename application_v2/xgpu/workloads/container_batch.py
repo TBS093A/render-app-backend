@@ -105,6 +105,7 @@ class ContainerBatch(Workload):
     name = "container-batch"
     params_model = ContainerBatchParams
     checkpoint_grace_seconds = 60
+    user_supplied_image = True
     description = (
         "Run a command in an allowed image (GROMACS, OpenFOAM, Python...), once or as many "
         "replicas with their own seeds (Monte Carlo). The outputs become a dataset."
