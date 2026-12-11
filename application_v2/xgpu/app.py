@@ -50,10 +50,10 @@ def run_migrations() -> None:
     command.upgrade(config, "head")
 
 
-def _scheduler_pass(storage: Storage) -> None:
+def _scheduler_pass(storage: Storage, telemetry_store=None) -> None:
     from xgpu.scheduling.reconciler import run_once
 
-    report = run_once(storage)
+    report = run_once(storage, telemetry_store=telemetry_store)
     if report.ran:
         scheduler_passes.inc()
         scheduler_assigned.inc(report.assigned)
@@ -124,12 +124,13 @@ def create_app(
         if settings.background_loops:
             bus_ = app.state.bus
             storage_ = app.state.storage
+            telemetry_store_ = app.state.telemetry_store
 
             def relay() -> None:
                 outbox_published.inc(relay_outbox(bus_))
 
             def schedule() -> None:
-                _scheduler_pass(storage_)
+                _scheduler_pass(storage_, telemetry_store_)
 
             tasks += [
                 asyncio.create_task(_loop("scheduler", settings.scheduler_interval_seconds, schedule, loop_tracker)),
@@ -151,10 +152,10 @@ def create_app(
     from xgpu.secrets.store import build_secret_store
     from xgpu.security.policy_broker import ToolPolicyBroker
     from xgpu.security.sandbox import ExecutorSupervisor
-    from xgpu.telemetry.ports import InMemoryTelemetryStore
+    from xgpu.telemetry.sql_store import build_telemetry_store
 
     app.state.secret_store = build_secret_store()
-    app.state.telemetry_store = InMemoryTelemetryStore()
+    app.state.telemetry_store = build_telemetry_store(settings)
     app.state.policy_broker = ToolPolicyBroker()
     app.state.executor_supervisor = ExecutorSupervisor()
     app.state.loop_tracker = loop_tracker
@@ -172,16 +173,21 @@ def create_app(
     import uuid as _uuid
 
     from xgpu.audit.context import reset_request_id, set_request_id
+    from xgpu.telemetry.tracing import reset_trace_context, set_trace_context, start_trace_from_header
 
     @app.middleware("http")
     async def request_id_middleware(request, call_next):
         req_id = (request.headers.get("X-Request-Id") or str(_uuid.uuid4()))[:64]
+        trace_ctx = start_trace_from_header(request.headers.get("traceparent"))
         token = set_request_id(req_id)
+        trace_token = set_trace_context(trace_ctx)
         try:
             response = await call_next(request)
             response.headers["X-Request-Id"] = req_id
+            response.headers["traceparent"] = trace_ctx.traceparent
             return response
         finally:
+            reset_trace_context(trace_token)
             reset_request_id(token)
 
     app.add_middleware(

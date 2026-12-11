@@ -132,7 +132,7 @@ def _assignment_payload(db: Session, attempt: Attempt, storage: Storage) -> dict
     job, task, workload, assignment = _build_assignment(db, attempt, storage)
     settings = get_settings()
     req = workload.requirements(workload.parse(job.params))
-    return {
+    payload = {
         "protocol_version": 2,
         "attempt_id": attempt.id,
         "job_id": job.id,
@@ -154,6 +154,9 @@ def _assignment_payload(db: Session, attempt: Attempt, storage: Storage) -> dict
         "log": {"upload": storage.presign_put(service.attempt_log_key(job, attempt.id))},
         **asdict(assignment),
     }
+    if attempt.traceparent:
+        payload["traceparent"] = attempt.traceparent
+    return payload
 
 
 @router.post("/heartbeat")
@@ -334,10 +337,13 @@ def resolve_attempt_secrets(
 def attempt_event(
     attempt_id: int,
     event: AttemptEventSchema,
+    request: Request,
     server: Server = Depends(get_current_server),
     db: Session = Depends(get_db),
     storage: Storage = Depends(get_storage),
 ):
+    from xgpu.telemetry.tracing import new_span_id, parse_traceparent, record_span
+
     attempt = service.lock_attempt(db, attempt_id)
     if attempt is None or attempt.server_id != server.id:
         raise HTTPException(status_code=404, detail="Attempt not found")
@@ -346,9 +352,16 @@ def attempt_event(
 
     now = datetime.utcnow()
     _mark_alive(server, now)
+    job = attempt.task.job
+    job_id = job.id
+    project_id = job.project_id
+    task_id = attempt.task_id
+    attempt_tp_raw = attempt.traceparent
+    started_at = attempt.started_at or now
     try:
         if event.status == "RUNNING" or (event.status is None and attempt.status == AttemptStatus.ASSIGNED):
             service.start_attempt(db, attempt, now, get_settings().lease_seconds)
+            started_at = attempt.started_at or started_at
         service.report_progress(db, attempt, event.progress, event.log_lines)
         if event.status == "SUCCEEDED":
             service.complete_attempt(db, storage, attempt, now)
@@ -360,6 +373,43 @@ def attempt_event(
         db.rollback()
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     db.commit()
+
+    if event.status in ("SUCCEEDED", "FAILED"):
+        attempt_tp = parse_traceparent(attempt_tp_raw)
+        req_tp = parse_traceparent(request.headers.get("traceparent"))
+        trace_id: str | None = None
+        span_id: str | None = None
+        parent_span_id: str | None = None
+        if attempt_tp is not None:
+            trace_id = attempt_tp[0]
+            parent_span_id = attempt_tp[1]
+            if req_tp is not None and req_tp[0] == trace_id and req_tp[1] != parent_span_id:
+                span_id = req_tp[1]
+            else:
+                span_id = new_span_id()
+        elif req_tp is not None:
+            trace_id = req_tp[0]
+            span_id = req_tp[1]
+        if trace_id is not None and span_id is not None:
+            duration_ms = max(0.0, (now - started_at).total_seconds() * 1000.0)
+            record_span(
+                getattr(request.app.state, "telemetry_store", None),
+                trace_id=trace_id,
+                span_id=span_id,
+                parent_span_id=parent_span_id,
+                service="xgpu-agent",
+                name="agent.execute",
+                project_id=project_id,
+                status="OK" if event.status == "SUCCEEDED" else "ERROR",
+                attributes={
+                    "job_id": job_id,
+                    "task_id": task_id,
+                    "attempt_id": attempt.id,
+                    "server_id": server.id,
+                },
+                started_at=started_at,
+                duration_ms=round(duration_ms, 3),
+            )
     return {"accepted": True, "stop": attempt.status not in ATTEMPT_ACTIVE, "status": attempt.status}
 
 

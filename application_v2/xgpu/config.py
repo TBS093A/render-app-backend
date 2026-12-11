@@ -77,6 +77,11 @@ class Settings:
     # "redis" (default) or "memory" (single process, tests)
     event_bus_backend: str = field(default_factory=lambda: os.getenv("XGPU_EVENT_BUS", "redis"))
 
+    # Durable telemetry storage ("sql" default, or "memory") + optional Loki/Tempo read backends
+    telemetry_backend: str = field(default_factory=lambda: os.getenv("XGPU_TELEMETRY_BACKEND", "sql"))
+    loki_url: str = field(default_factory=lambda: os.getenv("XGPU_LOKI_URL", ""))
+    tempo_url: str = field(default_factory=lambda: os.getenv("XGPU_TEMPO_URL", ""))
+
     # Background loops; disabled in tests, which drive them explicitly.
     background_loops: bool = field(default_factory=lambda: _bool("XGPU_BACKGROUND_LOOPS", True))
     scheduler_interval_seconds: float = field(default_factory=lambda: _float("XGPU_SCHEDULER_INTERVAL", 2.0))

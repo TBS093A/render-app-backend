@@ -32,16 +32,19 @@ from xgpu.events.outbox import emit, server_topic
 from xgpu.jobs.models import DeviceLease
 from xgpu.secrets.masking import mask_text
 from xgpu.telemetry.gpu_health import DeviceHealthSample, evaluate_gpu_health
-from xgpu.telemetry.ports import InMemoryTelemetryStore, LogRecord, TraceSpan
+from xgpu.telemetry.ports import LogRecord, TraceSpan
 from xgpu.tenancy.service import require_project_access
 
 router = APIRouter(prefix="/telemetry/v1", tags=["telemetry"])
 
 
-def get_telemetry_store(request: Request) -> InMemoryTelemetryStore:
+def get_telemetry_store(request: Request) -> Any:
     store = getattr(request.app.state, "telemetry_store", None)
     if store is None:
-        store = InMemoryTelemetryStore()
+        from xgpu.config import get_settings
+        from xgpu.telemetry.sql_store import build_telemetry_store
+
+        store = build_telemetry_store(get_settings())
         request.app.state.telemetry_store = store
     return store
 
@@ -111,7 +114,7 @@ def ingest_gpu_health(
     data: GpuHealthIngestSchema,
     principal: Principal = Depends(require_principal()),
     db: Session = Depends(get_db),
-    store: InMemoryTelemetryStore = Depends(get_telemetry_store),
+    store: Any = Depends(get_telemetry_store),
 ):
     """Ingest per-device GPU telemetry, correlate with active DeviceLeases, and auto-quarantine on critical faults (O01)."""
     server = db.get(Server, data.server_id)
@@ -210,7 +213,7 @@ def ingest_log(
     data: LogIngestSchema,
     principal: Principal = Depends(require_principal()),
     db: Session = Depends(get_db),
-    store: InMemoryTelemetryStore = Depends(get_telemetry_store),
+    store: Any = Depends(get_telemetry_store),
 ):
     project_id = _resolve_authorized_project(db, principal, data.project_id)
     cleaned = mask_text(data.message, tuple(data.redact_values)) if data.redact_values else data.message
@@ -234,7 +237,7 @@ def ingest_trace_span(
     data: TraceSpanIngestSchema,
     principal: Principal = Depends(require_principal()),
     db: Session = Depends(get_db),
-    store: InMemoryTelemetryStore = Depends(get_telemetry_store),
+    store: Any = Depends(get_telemetry_store),
 ):
     project_id = _resolve_authorized_project(db, principal, data.project_id)
     span = TraceSpan(
@@ -252,6 +255,74 @@ def ingest_trace_span(
     return span.to_dict()
 
 
+@router.post("/otlp/v1/logs")
+def ingest_otlp_logs(
+    payload: dict[str, Any],
+    project_id: int | None = None,
+    principal: Principal = Depends(require_principal()),
+    db: Session = Depends(get_db),
+    store: Any = Depends(get_telemetry_store),
+):
+    """Standard OpenTelemetry OTLP/HTTP JSON log ingestion endpoint (``otlphttp`` exporter)."""
+    from xgpu.telemetry.otlp import decode_otlp_logs
+
+    auth_project = _resolve_authorized_project(db, principal, project_id)
+    records = decode_otlp_logs(payload, project_id=auth_project)
+    for rec in records:
+        store.append_log(rec)
+    return {"partialSuccess": {}, "accepted": len(records)}
+
+
+@router.post("/otlp/v1/traces")
+def ingest_otlp_traces(
+    payload: dict[str, Any],
+    project_id: int | None = None,
+    principal: Principal = Depends(require_principal()),
+    db: Session = Depends(get_db),
+    store: Any = Depends(get_telemetry_store),
+):
+    """Standard OpenTelemetry OTLP/HTTP JSON trace ingestion endpoint (``otlphttp`` exporter)."""
+    from xgpu.telemetry.otlp import decode_otlp_traces
+
+    auth_project = _resolve_authorized_project(db, principal, project_id)
+    spans = decode_otlp_traces(payload, project_id=auth_project)
+    for span in spans:
+        store.append_span(span)
+    return {"partialSuccess": {}, "accepted": len(spans)}
+
+
+@router.post("/otlp/v1/metrics")
+def ingest_otlp_metrics(
+    payload: dict[str, Any],
+    project_id: int | None = None,
+    principal: Principal = Depends(require_principal()),
+    db: Session = Depends(get_db),
+    store: Any = Depends(get_telemetry_store),
+):
+    """Standard OpenTelemetry OTLP/HTTP JSON GPU/DCGM metrics ingestion endpoint (``otlphttp`` exporter)."""
+    from xgpu.telemetry.otlp import decode_otlp_metrics
+
+    auth_project = _resolve_authorized_project(db, principal, project_id)
+    grouped = decode_otlp_metrics(payload, project_id=auth_project)
+    accepted = 0
+    for server_id, samples in grouped.items():
+        target_project = auth_project
+        if server_id > 0:
+            server = db.get(Server, server_id)
+            if server is None:
+                raise HTTPException(status_code=404, detail=f"Server {server_id} not found")
+            if server.project_id is not None:
+                require_project_access(db, principal, server.project_id, write=True)
+                if auth_project is not None and server.project_id != auth_project:
+                    raise HTTPException(status_code=403, detail="Cross-project server metrics denied")
+                target_project = server.project_id
+            elif not principal.is_admin and server.user_id != principal.user_id:
+                raise HTTPException(status_code=403, detail="Not enough permissions for this server")
+        store.record_gpu_samples(server_id=server_id, project_id=target_project, samples=samples)
+        accepted += len(samples)
+    return {"partialSuccess": {}, "accepted": accepted}
+
+
 @router.get("/metrics")
 def query_metrics(
     project_id: int | None = None,
@@ -260,7 +331,7 @@ def query_metrics(
     limit: int = 100,
     principal: Principal = Depends(require_principal()),
     db: Session = Depends(get_db),
-    store: InMemoryTelemetryStore = Depends(get_telemetry_store),
+    store: Any = Depends(get_telemetry_store),
 ):
     """Tenant-isolated Metrics QueryGateway (ignores spoofed X-Tenant-Id / X-Scope-OrgID headers, OBS02)."""
     auth_project = _resolve_authorized_project(db, principal, project_id)
@@ -282,7 +353,7 @@ def query_logs(
     limit: int = 100,
     principal: Principal = Depends(require_principal()),
     db: Session = Depends(get_db),
-    store: InMemoryTelemetryStore = Depends(get_telemetry_store),
+    store: Any = Depends(get_telemetry_store),
 ):
     """Tenant-isolated Logs QueryGateway preserving multiline tracebacks (OBS02)."""
     auth_project = _resolve_authorized_project(db, principal, project_id)
@@ -302,7 +373,7 @@ def query_trace(
     project_id: int | None = None,
     principal: Principal = Depends(require_principal()),
     db: Session = Depends(get_db),
-    store: InMemoryTelemetryStore = Depends(get_telemetry_store),
+    store: Any = Depends(get_telemetry_store),
 ):
     """Tenant-isolated end-to-end trace lookup (submit -> scheduler -> agent/plugin, O02 + OBS02)."""
     auth_project = _resolve_authorized_project(db, principal, project_id)
@@ -318,7 +389,7 @@ def query_alerts(
     limit: int = 100,
     principal: Principal = Depends(require_principal()),
     db: Session = Depends(get_db),
-    store: InMemoryTelemetryStore = Depends(get_telemetry_store),
+    store: Any = Depends(get_telemetry_store),
 ):
     auth_project = _resolve_authorized_project(db, principal, project_id)
     items = store.list_alerts(
@@ -335,7 +406,7 @@ def host_telemetry_summary(
     server_id: int,
     principal: Principal = Depends(require_principal()),
     db: Session = Depends(get_db),
-    store: InMemoryTelemetryStore = Depends(get_telemetry_store),
+    store: Any = Depends(get_telemetry_store),
 ):
     """Host screen telemetry summary: CPU/RAM/GPU metrics (marking unsupported explicitly), alerts & logs (E3)."""
     server = load_readable(db, principal, SERVERS, server_id)
@@ -437,7 +508,7 @@ def correlated_error_timeline(
     limit: int = 100,
     principal: Principal = Depends(require_principal()),
     db: Session = Depends(get_db),
-    store: InMemoryTelemetryStore = Depends(get_telemetry_store),
+    store: Any = Depends(get_telemetry_store),
     collector=Depends(get_k8s_event_collector),
 ):
     """Unified correlated Error Timeline separating k8s_events, api_audit, and domain_events (OBS03)."""

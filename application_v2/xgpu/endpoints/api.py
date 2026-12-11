@@ -34,6 +34,7 @@ from xgpu.endpoints.runtimes import format_embeddings_response
 from xgpu.identity.models import User
 from xgpu.jobs import service as jobs
 from xgpu.jobs.domain import ATTEMPT_ACTIVE
+from xgpu.observability import inference_ttft_seconds
 from xgpu.pagination import Page, PageParams, paginate
 from xgpu.storage.base import Storage
 from xgpu.storage.deps import get_storage
@@ -373,6 +374,7 @@ def invoke(
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
+    started_at = time.perf_counter()
     endpoint = load_readable(db, current_user, ENDPOINTS, endpoint_id)
     request = service.submit_request(
         db, endpoint, data.input, datetime.utcnow(), routing_key=data.routing_key
@@ -383,7 +385,9 @@ def invoke(
     request = _wait_for(
         db, request.id, min(data.wait_seconds, get_settings().endpoint_max_wait_seconds)
     )
-    if request.status in REQUEST_OPEN:
+    if request.status == RequestStatus.DONE:
+        inference_ttft_seconds.observe(max(0.0, time.perf_counter() - started_at))
+    elif request.status in REQUEST_OPEN:
         response.status_code = 202
     return RequestSchema.of(request)
 
@@ -438,6 +442,7 @@ async def chat_completions(
     db: Session = Depends(get_db),
 ):
     """OpenAI-compatible chat completions with live token-by-token SSE streaming (I02 + I03)."""
+    started_at = time.perf_counter()
     endpoint = _resolve_endpoint_by_model(db, current_user, data.model)
     prompt = "\n".join(f"{m.role}: {m.content}" for m in data.messages)
     req_payload = {
@@ -460,6 +465,7 @@ async def chat_completions(
 
         async def _sse_generator():
             sent = 0
+            ttft_recorded = False
             deadline = time.monotonic() + max_wait
             while True:
                 if await http_request.is_disconnected():
@@ -475,6 +481,9 @@ async def chat_completions(
                 while sent < len(chunks):
                     tok = chunks[sent]
                     sent += 1
+                    if not ttft_recorded:
+                        inference_ttft_seconds.observe(max(0.0, time.perf_counter() - started_at))
+                        ttft_recorded = True
                     evt = {
                         "id": request_id,
                         "object": "chat.completion.chunk",
@@ -486,6 +495,9 @@ async def chat_completions(
                 if status == RequestStatus.DONE:
                     # Non-streaming replica answered via output["text"] without incremental chunks
                     if sent == 0 and isinstance(output, dict) and output.get("text"):
+                        if not ttft_recorded:
+                            inference_ttft_seconds.observe(max(0.0, time.perf_counter() - started_at))
+                            ttft_recorded = True
                         evt = {
                             "id": request_id,
                             "object": "chat.completion.chunk",
@@ -494,6 +506,9 @@ async def chat_completions(
                             "choices": [{"index": 0, "delta": {"content": str(output["text"])}, "finish_reason": None}],
                         }
                         yield f"data: {json.dumps(evt)}\n\n"
+                    elif not ttft_recorded:
+                        inference_ttft_seconds.observe(max(0.0, time.perf_counter() - started_at))
+                        ttft_recorded = True
                     done_evt = {
                         "id": request_id,
                         "object": "chat.completion.chunk",
@@ -535,6 +550,7 @@ async def chat_completions(
         return {"id": done_req.id, "status": done_req.status.value, "revision_id": revision_id}
     if done_req.status == RequestStatus.FAILED:
         raise HTTPException(status_code=502, detail=done_req.error or "Inference failed")
+    inference_ttft_seconds.observe(max(0.0, time.perf_counter() - started_at))
     text = (done_req.output or {}).get("text", "") if isinstance(done_req.output, dict) else str(done_req.output)
     return {
         "id": done_req.id,
