@@ -73,6 +73,9 @@ class Assignment:
     # container writes into responses.
     relay: dict[str, str] | None = None
     network: dict[str, Any] | None = None
+    # A native node (no Docker): the Python environment the image would have brought,
+    # {"version", "torch", "packages"} (xgpu.workloads.python_runtime). Docker agents ignore it.
+    python: dict[str, Any] | None = None
 
 
 def upload_outputs(storage: Storage, prefix: str, local_dir: str = WORK_OUT) -> dict[str, Any]:

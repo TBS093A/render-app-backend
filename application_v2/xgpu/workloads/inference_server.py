@@ -31,6 +31,7 @@ from xgpu.workloads.base import (
     register,
 )
 from xgpu.workloads.inputs import folder_inputs
+from xgpu.workloads.python_runtime import python_runtime
 
 REQUESTS_DIR = f"{WORK_IN}/requests"
 RESPONSES_DIR = f"{WORK_OUT}/responses"
@@ -124,6 +125,8 @@ class InferenceServer(AiModelWorkload):
                 ctx.storage, stored["_model_prefix"], stored["_model_files"], MODEL_DIR
             ),
             relay={"requests": REQUESTS_DIR, "responses": RESPONSES_DIR},
+            # other runtimes (vllm, tgi, ...) are images of their own
+            python=python_runtime(params.python) if params.runtime == "simple-transformers" else None,
         )
 
     def check_spec(self, params, spec: dict, rng) -> dict | None:
