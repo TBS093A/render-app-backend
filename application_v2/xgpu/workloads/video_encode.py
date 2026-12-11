@@ -171,18 +171,40 @@ class VideoEncode(Workload):
         return job.params["_output_prefix"]  # the render's video/ folder, fixed at submission
 
     def finalize(self, db, storage, job) -> dict:
-        from xgpu.workloads.outputs import resolve_task_output_key
+        from xgpu.jobs.domain import AttemptStatus
+        from xgpu.workloads.outputs import append_published_manifest_entry, resolve_task_output_key
 
         params: VideoEncodeParams = self.parse(job.params)
+        out_file = self.output_file(params)
         work_task = next((t for t in job.tasks if not t.is_check), None)
-        video_key = (
-            resolve_task_output_key(storage, self.output_prefix(job), work_task, self.output_file(params))
+        winner = (
+            next((a for a in reversed(work_task.attempt_list) if a.status == AttemptStatus.SUCCEEDED), None)
             if work_task is not None
-            else self.output_prefix(job) + self.output_file(params)
+            else None
         )
+        canonical_key = self.output_prefix(job) + out_file
+        src_key = (
+            resolve_task_output_key(storage, self.output_prefix(job), work_task, out_file)
+            if work_task is not None
+            else canonical_key
+        )
+        if src_key != canonical_key:
+            storage.copy(src_key, canonical_key)
+
+        render = self._render(db, params)
+        if render.job_id:
+            append_published_manifest_entry(
+                storage,
+                render.user_id,
+                render.job_id,
+                name=f"{VIDEO_FOLDER}{out_file}",
+                key=canonical_key,
+                attempt_id=winner.id if winner is not None else None,
+                task_id=work_task.id if work_task is not None else None,
+            )
         return {
             "render_id": params.render_id,
-            "video": video_key,
+            "video": canonical_key,
             "frames": len(job.params["_frames"]),
         }
 

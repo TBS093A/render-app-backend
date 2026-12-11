@@ -55,7 +55,7 @@ services:
     restart: unless-stopped
 
   backend:
-    image: ghcr.io/tbs093a/xgpu-backend:${XGPU_BACKEND_TAG:-0.41.1}
+    image: ghcr.io/tbs093a/xgpu-backend:${XGPU_BACKEND_TAG:-0.42.1}
     depends_on:
       postgres: { condition: service_healthy }
       redis: { condition: service_healthy }
@@ -101,7 +101,7 @@ services:
     restart: unless-stopped
 
   frontend:
-    image: ghcr.io/tbs093a/xgpu-frontend:${XGPU_FRONTEND_TAG:-0.13.2}
+    image: ghcr.io/tbs093a/xgpu-frontend:${XGPU_FRONTEND_TAG:-0.13.3}
     depends_on: [backend]
     environment:
       XGPU_BACKEND_UPSTREAM: http://backend:9090
