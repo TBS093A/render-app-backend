@@ -165,6 +165,9 @@ def _assignment_payload(db: Session, attempt: Attempt, storage: Storage) -> dict
     }
     if attempt.traceparent:
         payload["traceparent"] = attempt.traceparent
+    if job.secret_refs:
+        # names only: the agent resolves values via POST /agent/v1/attempts/{id}/secrets (G04)
+        payload["secret_refs"] = list(job.secret_refs)
     return payload
 
 
