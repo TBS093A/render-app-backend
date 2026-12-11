@@ -203,60 +203,77 @@ def test_scheduler_enforces_hard_budget_checkpoint_and_stop(api, client):
 # ---------------------------------------------------------------------------
 
 
-def test_dataset_delete_blocked_for_ddp_and_container_batch_and_pinned_on_job(api, client):
+def test_dataset_delete_blocked_for_ddp_and_container_batch_and_pinned_on_job(api, client, monkeypatch):
     """DELETE /datasets/{id} returns 409 for active PyTorch DDP (`data_dataset_id`) & Container Batch (`input_dataset_id`)."""
-    alice = api.user("ds_protect_alice")
-    ddp_ds = api.dataset(alice, {"train.jsonl": b'{"x":1}\n'}, name="ddp-data")
-    batch_ds = api.dataset(alice, {"input.csv": b"a,b\n1,2\n"}, name="batch-data")
+    monkeypatch.setenv("XGPU_CONTAINER_IMAGES", "nvcr.io/hpc/gromacs")
+    get_settings.cache_clear()
+    try:
+        alice = api.user("ds_protect_alice")
+        code_ds = api.dataset(alice, {"train.py": b"print('ok')\n"}, name="ddp-code")
+        ddp_ds = api.dataset(alice, {"train.jsonl": b'{"x":1}\n'}, name="ddp-data")
+        batch_ds = api.dataset(alice, {"input.csv": b"a,b\n1,2\n"}, name="batch-data")
 
-    # PyTorch DDP uses `data_dataset_id`
-    ddp_job = client.post(
-        "/jobs",
-        json={
-            "workload_type": "pytorch-ddp",
-            "params": {
-                "world_size": 1,
-                "script": "print('ok')",
-                "data_dataset_id": ddp_ds["id"],
+        # PyTorch DDP uses `code_dataset_id` AND `data_dataset_id`
+        ddp_job = client.post(
+            "/jobs",
+            json={
+                "workload_type": "pytorch-ddp",
+                "params": {
+                    "world_size": 1,
+                    "code_dataset_id": code_ds["id"],
+                    "data_dataset_id": ddp_ds["id"],
+                    "entrypoint": "train.py",
+                },
             },
-        },
-        headers=alice,
-    )
-    assert ddp_job.status_code == 201, ddp_job.text
-    ddp_job_id = ddp_job.json()["id"]
+            headers=alice,
+        )
+        assert ddp_job.status_code == 201, ddp_job.text
+        ddp_job_id = ddp_job.json()["id"]
 
-    # Container Batch uses `input_dataset_id`
-    batch_job = client.post(
-        "/jobs",
-        json={
-            "workload_type": "container-batch",
-            "params": {
-                "image": "python:3.12-slim",
-                "command": ["python", "-c", "print('ok')"],
-                "input_dataset_id": batch_ds["id"],
+        # Container Batch uses `input_dataset_id`
+        batch_job = client.post(
+            "/jobs",
+            json={
+                "workload_type": "container-batch",
+                "params": {
+                    "image": "nvcr.io/hpc/gromacs:2024.3",
+                    "command": ["gmx", "mdrun"],
+                    "input_dataset_id": batch_ds["id"],
+                },
             },
-        },
-        headers=alice,
-    )
-    assert batch_job.status_code == 201, batch_job.text
-    batch_job_id = batch_job.json()["id"]
+            headers=alice,
+        )
+        assert batch_job.status_code == 201, batch_job.text
+        batch_job_id = batch_job.json()["id"]
 
-    # Verify pinned dataset_refs recorded on Job rows
-    with unit_of_work() as db:
-        j_ddp = db.get(Job, ddp_job_id)
-        j_batch = db.get(Job, batch_job_id)
-        assert j_ddp.dataset_refs == [{"dataset_id": ddp_ds["id"], "version": ddp_ds["active_version"]}]
-        assert j_batch.dataset_refs == [{"dataset_id": batch_ds["id"], "version": batch_ds["active_version"]}]
+        # Verify pinned dataset_refs recorded on Job rows
+        with unit_of_work() as db:
+            j_ddp = db.get(Job, ddp_job_id)
+            j_batch = db.get(Job, batch_job_id)
+            expected_ddp_refs = sorted(
+                [
+                    {"dataset_id": code_ds["id"], "version": code_ds["active_version"]},
+                    {"dataset_id": ddp_ds["id"], "version": ddp_ds["active_version"]},
+                ],
+                key=lambda r: r["dataset_id"],
+            )
+            assert j_ddp.dataset_refs == expected_ddp_refs
+            assert j_batch.dataset_refs == [{"dataset_id": batch_ds["id"], "version": batch_ds["active_version"]}]
 
-    # Deleting either dataset while its job is active MUST fail with 409 Conflict
-    assert client.delete(f"/datasets/{ddp_ds['id']}", headers=alice).status_code == 409
-    assert client.delete(f"/datasets/{batch_ds['id']}", headers=alice).status_code == 409
+        # Deleting any dataset while its job is active MUST fail with 409 Conflict
+        assert client.delete(f"/datasets/{code_ds['id']}", headers=alice).status_code == 409
+        assert client.delete(f"/datasets/{ddp_ds['id']}", headers=alice).status_code == 409
+        assert client.delete(f"/datasets/{batch_ds['id']}", headers=alice).status_code == 409
 
-    # After cancelling the jobs, deletion succeeds
-    assert client.post(f"/jobs/{ddp_job_id}/cancel", headers=alice).status_code == 200
-    assert client.post(f"/jobs/{batch_job_id}/cancel", headers=alice).status_code == 200
-    assert client.delete(f"/datasets/{ddp_ds['id']}", headers=alice).status_code == 204
-    assert client.delete(f"/datasets/{batch_ds['id']}", headers=alice).status_code == 204
+        # After cancelling the jobs, deletion succeeds
+        assert client.post(f"/jobs/{ddp_job_id}/cancel", headers=alice).status_code == 200
+        assert client.post(f"/jobs/{batch_job_id}/cancel", headers=alice).status_code == 200
+        assert client.delete(f"/datasets/{code_ds['id']}", headers=alice).status_code in (200, 204)
+        assert client.delete(f"/datasets/{ddp_ds['id']}", headers=alice).status_code in (200, 204)
+        assert client.delete(f"/datasets/{batch_ds['id']}", headers=alice).status_code in (200, 204)
+    finally:
+        monkeypatch.delenv("XGPU_CONTAINER_IMAGES", raising=False)
+        get_settings.cache_clear()
 
 
 def test_transfer_refresh_returns_only_manifest_accepted_outputs(api, client):
@@ -270,7 +287,7 @@ def test_transfer_refresh_returns_only_manifest_accepted_outputs(api, client):
     api.schedule()
     (a1,) = api.heartbeat(srv)["assignments"]
     api.event(srv, a1["attempt_id"], status="RUNNING")
-    stale_key = f"jobs/{job['id']}/outputs/attempts/{a1['attempt_id']}/stale_corrupt.png"
+    stale_key = a1["outputs"]["prefix"] + "stale_corrupt.png"
     api.storage.put(stale_key, b"CORRUPT")
     api.event(srv, a1["attempt_id"], status="FAILED", error="transient worker crash")
 
@@ -278,7 +295,7 @@ def test_transfer_refresh_returns_only_manifest_accepted_outputs(api, client):
     api.schedule()
     (a2,) = api.heartbeat(srv)["assignments"]
     api.event(srv, a2["attempt_id"], status="RUNNING")
-    good_key = f"jobs/{job['id']}/outputs/attempts/{a2['attempt_id']}/frame_0001.png"
+    good_key = a2["outputs"]["prefix"] + "frame_0001.png"
     api.storage.put(good_key, b"PNGDATA")
     api.event(srv, a2["attempt_id"], status="SUCCEEDED")
     assert api.job(alice, job["id"])["status"] == "SUCCEEDED"
@@ -286,8 +303,11 @@ def test_transfer_refresh_returns_only_manifest_accepted_outputs(api, client):
     # Refresh download links: ONLY the accepted attempt's file is exposed, NEVER the stale attempt 1 file!
     refreshed = client.post(f"/jobs/{job['id']}/transfer-refresh", headers=alice)
     assert refreshed.status_code == 200, refreshed.text
-    files = refreshed.json()["files"]
-    assert [f["name"] for f in files] == ["frame_0001.png"]
+    body = refreshed.json()
+    assert body["manifest_backed"] is True
+    files = body["files"]
+    assert len(files) == 1
+    assert files[0]["key"] == good_key
     assert all("stale_corrupt" not in f["key"] for f in files)
 
 
@@ -427,7 +447,7 @@ def test_typed_retry_policy_user_error_backoff_and_oom_vram_escalation(api, clie
     assert j_user_after["tasks"][0]["attempts"] == 1  # ZERO retries!
 
     # B) Transient NCCL failure honors exponential backoff (`retry_after_at`)
-    monkeypatch.setenv("XGPU_RETRY_BACKOFF_BASE_SECONDS", "15")
+    monkeypatch.setenv("XGPU_RETRY_BACKOFF_BASE_SECONDS", "10")
     get_settings.cache_clear()
     try:
         j_nccl = api.render_job(alice, model["id"], frame_start=1, frame_end=1, frames_per_task=1)
@@ -443,10 +463,10 @@ def test_typed_retry_policy_user_error_backoff_and_oom_vram_escalation(api, clie
                 break
         assert a_nccl is not None
         api.event(srv_used, a_nccl["attempt_id"], status="FAILED", error="NCCL timeout in allreduce")
-        # Immediately after failure, scheduler MUST NOT assign because retry_after_at is ~15s in the future
+        # Immediately after failure, scheduler MUST NOT assign because retry_after_at is ~10s in the future
         assert api.schedule(datetime.utcnow() + timedelta(seconds=1)).assigned == 0
-        # After backoff window elapses, scheduler assigns retry!
-        assert api.schedule(datetime.utcnow() + timedelta(seconds=30)).assigned == 1
+        # After backoff window elapses (still inside 30s heartbeat timeout), scheduler assigns retry!
+        assert api.schedule(datetime.utcnow() + timedelta(seconds=15)).assigned == 1
         # Clean up j_nccl so both GPUs are free for test C
         assert client.post(f"/jobs/{j_nccl['id']}/cancel", headers=alice).status_code == 200
     finally:

@@ -80,7 +80,11 @@ def test_a_request_starts_a_replica_that_answers_it(api):
     attempt = assignment["attempt_id"]
     api.event(node, attempt, status="RUNNING")
     claimed = claim(api, node, attempt)
-    assert claimed == {"requests": [{"id": queued.json()["id"], "input": {"prompt": "Hello"}}], "stop": False}
+    assert claimed == {
+        "requests": [{"id": queued.json()["id"], "input": {"prompt": "Hello"}}],
+        "cancelled_request_ids": [],
+        "stop": False,
+    }
     assert claim(api, node, attempt)["requests"] == []  # claimed once
     assert answer(api, node, attempt, {"id": queued.json()["id"], "output": {"text": "Hi!"}}) == [queued.json()["id"]]
 

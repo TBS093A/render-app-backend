@@ -363,8 +363,8 @@ def fail_attempt(
     current_vram_mb = group.min_gpu_memory_mb_override
     if current_vram_mb is None and attempt.server_id is not None:
         server = db.get(Server, attempt.server_id)
-        if server is not None and server.gpu_memory_mb:
-            current_vram_mb = int(server.gpu_memory_mb)
+        if server is not None and server.max_gpu_memory_mb:
+            current_vram_mb = int(server.max_gpu_memory_mb)
 
     decision = evaluate_retry(
         reason=reason,
@@ -396,14 +396,10 @@ def fail_attempt(
         group.retry_after_at = None
 
     if decision.fallback_min_vram_mb is not None:
-        has_larger = (
-            db.query(Server.id)
-            .filter(
-                Server.status == ServerStatus.ONLINE,
-                Server.gpu_memory_mb >= decision.fallback_min_vram_mb,
-            )
-            .first()
-            is not None
+        online_servers = db.query(Server).filter(Server.status == ServerStatus.ONLINE).all()
+        has_larger = any(
+            int(s.max_gpu_memory_mb or 0) >= int(decision.fallback_min_vram_mb)
+            for s in online_servers
         )
         if has_larger:
             group.min_gpu_memory_mb_override = max(

@@ -555,7 +555,14 @@ async def chat_completions(
             headers["X-XGPU-Revision-Id"] = revision_id
         return StreamingResponse(_sse_generator(), media_type="text/event-stream", headers=headers)
 
-    done_req = _wait_for(db, request_id, max_wait)
+    deadline = time.monotonic() + max_wait
+    while True:
+        db.expire_all()
+        done_req = db.get(EndpointRequest, request_id)
+        if done_req.status not in REQUEST_OPEN or time.monotonic() >= deadline:
+            break
+        db.rollback()
+        await asyncio.sleep(POLL_SECONDS)
     if revision_id:
         response.headers["X-XGPU-Revision-Id"] = revision_id
     if done_req.status in REQUEST_OPEN:
