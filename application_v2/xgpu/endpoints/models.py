@@ -54,12 +54,41 @@ class InferenceEndpoint(Base):
     last_request_at = Column(DateTime, nullable=True)
 
     replicas = relationship("Job", back_populates="endpoint")
+    revisions = relationship(
+        "EndpointRevision",
+        back_populates="endpoint",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+        order_by="EndpointRevision.revision_number",
+    )
     requests = relationship(
         "EndpointRequest",
         back_populates="endpoint",
         cascade="all, delete-orphan",
         passive_deletes=True,
     )
+
+
+class EndpointRevision(Base):
+    """Immutable versioned deployment of an InferenceEndpoint for canary rollouts & rollback."""
+
+    __tablename__ = "endpoint_revisions"
+    id = Column(String(36), primary_key=True, default=lambda: f"erev-{uuid.uuid4().hex[:12]}")
+    endpoint_id = Column(
+        String(36),
+        ForeignKey("inference_endpoints.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    revision_number = Column(Integer, nullable=False)
+    params = Column(JSON, nullable=False)
+    runtime_id = Column(String(64), nullable=False, default="simple-transformers")
+    traffic_weight = Column(Integer, nullable=False, default=0)
+    state = Column(String(32), nullable=False, default="WARMING_UP")
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    activated_at = Column(DateTime, nullable=True)
+
+    endpoint = relationship("InferenceEndpoint", back_populates="revisions")
 
 
 class EndpointRequest(Base):
@@ -70,6 +99,12 @@ class EndpointRequest(Base):
         ForeignKey("inference_endpoints.id", ondelete="CASCADE"),
         nullable=False,
     )
+    revision_id = Column(
+        String(36),
+        ForeignKey("endpoint_revisions.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
     status = Column(
         Enum(RequestStatus, name="request_status"),
         nullable=False,
@@ -77,6 +112,7 @@ class EndpointRequest(Base):
     )
     input = Column(JSON, nullable=False)
     output = Column(JSON, nullable=True)
+    stream_chunks = Column(JSON, nullable=True)
     error = Column(Text, nullable=True)
     attempt_id = Column(
         Integer,
@@ -93,3 +129,4 @@ class EndpointRequest(Base):
     )
 
     endpoint = relationship("InferenceEndpoint", back_populates="requests")
+

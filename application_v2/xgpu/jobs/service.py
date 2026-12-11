@@ -75,6 +75,7 @@ def submit_job(
     sweep_id: str | None = None,
     sweep_trial: int | None = None,
     endpoint_id: str | None = None,
+    revision_id: str | None = None,
 ) -> Job:
     from xgpu.scheduling.selectors import PlacementConstraints
     from xgpu.secrets.models import SecretRef
@@ -134,6 +135,7 @@ def submit_job(
         sweep_id=sweep_id,
         sweep_trial=sweep_trial,
         endpoint_id=endpoint_id,
+        revision_id=revision_id,
     )
     db.add(job)
     db.flush()
