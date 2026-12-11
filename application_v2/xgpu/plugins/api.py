@@ -108,6 +108,8 @@ class PluginInstallationResponse(BaseModel):
     operations: list[dict[str, Any]] = Field(default_factory=list)
     unmet_dependencies: list[dict[str, Any]] = Field(default_factory=list)
     enabled_dependents: list[str] = Field(default_factory=list)
+    # The plugin's dashboard section (manifest ``ui``): accent, icon, sections of declarative pages.
+    ui: dict[str, Any] | None = None
 
 
 class CapabilityInvokeSchema(BaseModel):
@@ -202,6 +204,7 @@ def _to_plugin_response(db: Session, row: PluginInstallation) -> PluginInstallat
         operations=[o.model_dump(mode="json") for o in manifest.operations],
         unmet_dependencies=check_dependencies_for_enable(db, manifest),
         enabled_dependents=find_enabled_dependents(db, row.plugin_id),
+        ui=manifest.ui.model_dump(mode="json") if manifest.ui else None,
     )
 
 
@@ -248,6 +251,7 @@ def _available_entry(release: PluginRelease, installed: dict[str, PluginInstalla
         "version": version,
         "kind": manifest.get("kind"),
         "description": manifest.get("description"),
+        "accent": manifest["ui"].get("accent") if isinstance(manifest.get("ui"), dict) else None,
         "installed_version": row.version if row else None,
         "installed_ref": row.source_ref if row else None,
         "state": row.state if row else None,
