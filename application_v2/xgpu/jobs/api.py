@@ -14,11 +14,12 @@ from xgpu.auth.deps import get_current_principal, require_principal, resolve_pri
 from xgpu.auth.principal import Principal
 from xgpu.authz.guards import load_editable, load_readable
 from xgpu.authz.policy import JOBS, can_read, visible
+from xgpu.compute.models import Server
 from xgpu.db import SessionLocal, get_db
 from xgpu.events.outbox import job_topic
 from xgpu.idempotency import submit_once
 from xgpu.jobs import service
-from xgpu.jobs.domain import JOB_TERMINAL, JobStatus
+from xgpu.jobs.domain import ATTEMPT_ACTIVE, JOB_TERMINAL, JobStatus
 from xgpu.jobs.models import Job
 from xgpu.pagination import Page, PageParams, paginate
 from xgpu.storage.base import Storage
@@ -57,9 +58,22 @@ class PlacementPlanRequestSchema(BaseModel):
     project_id: int | None = None
 
 
+class JobExecutorSchema(BaseModel):
+    server_id: int
+    server_name: str
+    site: str | None = None
+    gpu_uuids: list[str] = Field(default_factory=list)
+    active: bool = False
+
+
 class AttemptSchema(BaseModel):
     id: int
     server_id: int | None
+    server_name: str | None = None
+    server_site: str | None = None
+    allocated_gpu_uuids: list[str] = Field(default_factory=list)
+    allocated_cpu_cores: float = 0.0
+    allocated_ram_mb: int = 0
     status: str
     progress: float
     error: str | None
@@ -110,6 +124,7 @@ class JobSchema(BaseModel):
     pipeline_step: int | None = None
     sweep_id: str | None = None
     sweep_trial: int | None = None
+    executors: list[JobExecutorSchema] = Field(default_factory=list)
 
 
 class JobDetailSchema(JobSchema):
@@ -132,7 +147,109 @@ def _job_pending_summary(job: Job) -> tuple[str | None, str | None, datetime | N
     return first.pending_reason, first.pending_detail, last_attempt
 
 
-def _job_payload(job: Job) -> dict:
+def _load_servers_for_jobs(db: Session, jobs: list[Job]) -> dict[int, tuple[str, str | None]]:
+    """Batch-load ``(name, site)`` for every server referenced by attempts of ``jobs`` (zero N+1)."""
+    server_ids = {
+        attempt.server_id
+        for job in jobs
+        for task in job.tasks
+        for attempt in task.attempt_list
+        if attempt.server_id is not None
+    }
+    if not server_ids:
+        return {}
+    rows = db.query(Server.id, Server.name, Server.site).filter(Server.id.in_(server_ids)).all()
+    return {sid: (name, site) for sid, name, site in rows}
+
+
+def _job_executors(
+    job: Job,
+    server_lookup: dict[int, tuple[str, str | None]] | None = None,
+) -> list[JobExecutorSchema]:
+    lookup = server_lookup or {}
+    by_server: dict[int, dict[str, Any]] = {}
+    for task in job.tasks:
+        for attempt in task.attempt_list:
+            sid = attempt.server_id
+            if sid is None:
+                continue
+            info = lookup.get(sid)
+            if info is None and getattr(attempt, "server", None) is not None:
+                info = (attempt.server.name, attempt.server.site)
+            server_name, site = info if info is not None else (f"Node #{sid}", None)
+            entry = by_server.setdefault(
+                sid,
+                {
+                    "server_id": sid,
+                    "server_name": server_name,
+                    "site": site,
+                    "gpu_uuids": [],
+                    "active": False,
+                },
+            )
+            for uuid in attempt.allocated_gpu_uuids or []:
+                if uuid not in entry["gpu_uuids"]:
+                    entry["gpu_uuids"].append(uuid)
+            if attempt.status in ATTEMPT_ACTIVE:
+                entry["active"] = True
+    return [JobExecutorSchema(**entry) for entry in by_server.values()]
+
+
+def _serialize_attempt(
+    attempt,
+    server_lookup: dict[int, tuple[str, str | None]] | None = None,
+) -> AttemptSchema:
+    sid = attempt.server_id
+    server_name: str | None = None
+    server_site: str | None = None
+    if sid is not None:
+        info = (server_lookup or {}).get(sid)
+        if info is None and getattr(attempt, "server", None) is not None:
+            info = (attempt.server.name, attempt.server.site)
+        if info is not None:
+            server_name, server_site = info
+    return AttemptSchema(
+        id=attempt.id,
+        server_id=sid,
+        server_name=server_name,
+        server_site=server_site,
+        allocated_gpu_uuids=list(attempt.allocated_gpu_uuids or []),
+        allocated_cpu_cores=float(attempt.allocated_cpu_cores or 0.0),
+        allocated_ram_mb=int(attempt.allocated_ram_mb or 0),
+        status=attempt.status.value if hasattr(attempt.status, "value") else str(attempt.status),
+        progress=float(attempt.progress or 0.0),
+        error=attempt.error,
+        assigned_at=attempt.assigned_at,
+        started_at=attempt.started_at,
+        finished_at=attempt.finished_at,
+    )
+
+
+def _serialize_task(
+    task,
+    server_lookup: dict[int, tuple[str, str | None]] | None = None,
+) -> TaskSchema:
+    return TaskSchema(
+        id=task.id,
+        index=task.index,
+        group_id=task.group_id,
+        rank=task.rank,
+        spec=task.spec,
+        status=task.status.value if hasattr(task.status, "value") else str(task.status),
+        attempts=task.attempts,
+        progress=float(task.progress or 0.0),
+        error=task.error,
+        verifies_task_id=task.verifies_task_id,
+        verification=(
+            task.verification.value
+            if hasattr(task.verification, "value")
+            else task.verification
+        ),
+        attempt_list=[_serialize_attempt(a, server_lookup) for a in task.attempt_list],
+    )
+
+
+def _job_payload(job: Job, server_lookup: dict[int, tuple[str, str | None]] | None = None) -> dict:
     tasks = [t for t in job.tasks if not t.is_check]  # checks are not part of the job's progress
     progress = sum(t.progress for t in tasks) / len(tasks) if tasks else 0.0
     pending_reason, pending_detail, last_attempt = _job_pending_summary(job)
@@ -159,15 +276,25 @@ def _job_payload(job: Job) -> dict:
         "pipeline_step": job.pipeline_step,
         "sweep_id": job.sweep_id,
         "sweep_trial": job.sweep_trial,
+        "executors": _job_executors(job, server_lookup),
     }
 
 
-def job_summary(job: Job) -> JobSchema:
-    return JobSchema(**_job_payload(job))
+def job_summary(job: Job, server_lookup: dict[int, tuple[str, str | None]] | None = None) -> JobSchema:
+    return JobSchema(**_job_payload(job, server_lookup))
 
 
-def _detail(job: Job) -> JobDetailSchema:
-    return JobDetailSchema(**_job_payload(job), tasks=[TaskSchema.model_validate(t) for t in job.tasks])
+def _job_summaries_batch(db: Session, jobs: list[Job]) -> list[JobSchema]:
+    lookup = _load_servers_for_jobs(db, jobs)
+    return [job_summary(job, lookup) for job in jobs]
+
+
+def _detail(job: Job, db: Session | None = None) -> JobDetailSchema:
+    lookup = _load_servers_for_jobs(db, [job]) if db is not None else None
+    return JobDetailSchema(
+        **_job_payload(job, lookup),
+        tasks=[_serialize_task(t, lookup) for t in job.tasks],
+    )
 
 
 def _backing_user(principal: Principal):
@@ -271,7 +398,7 @@ def create_job(
             attributes={"job_id": job.id, "workload_type": job.workload_type},
             duration_ms=(time.perf_counter() - started_at) * 1000.0,
         )
-    return _detail(job)
+    return _detail(job, db)
 
 
 @router.get("/jobs", response_model=Page[JobSchema])
@@ -287,7 +414,12 @@ def list_jobs(
     query = visible(db, principal, JOBS, project_id=project_id)
     if status:
         query = query.filter(Job.status == status)
-    return paginate(query, params, Job.created_at.desc(), job_summary)
+    return paginate(
+        query,
+        params,
+        Job.created_at.desc(),
+        present_batch=lambda items: _job_summaries_batch(db, items),
+    )
 
 
 @router.get("/jobs/{job_id}", response_model=JobDetailSchema)
@@ -296,7 +428,7 @@ def get_job(
     principal: Principal = Depends(require_principal("jobs:read")),
     db: Session = Depends(get_db),
 ):
-    return _detail(load_readable(db, principal, JOBS, job_id))
+    return _detail(load_readable(db, principal, JOBS, job_id), db)
 
 
 @router.get("/jobs/{job_id}/placement")
@@ -321,7 +453,7 @@ def cancel_job(
     job = load_editable(db, principal, JOBS, job_id, for_update=True)
     service.cancel_job(db, job, datetime.utcnow())
     db.commit()
-    return _detail(job)
+    return _detail(job, db)
 
 
 @router.get("/jobs/{job_id}/attempts/{attempt_id}/log")

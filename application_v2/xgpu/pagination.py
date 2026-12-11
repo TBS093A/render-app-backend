@@ -34,7 +34,15 @@ def page_of(items: list, params: PageParams, present: Callable = lambda item: it
     return {"page": params.page, "limit": params.limit, "total_count": len(items), "items": [present(i) for i in chunk]}
 
 
-def paginate(query: SqlQuery, params: PageParams, order_by, present: Callable = lambda item: item) -> dict:
+def paginate(
+    query: SqlQuery,
+    params: PageParams,
+    order_by,
+    present: Callable = lambda item: item,
+    *,
+    present_batch: Callable[[list], list] | None = None,
+) -> dict:
     total = query.count()
     items = query.order_by(order_by).offset((params.page - 1) * params.limit).limit(params.limit).all()
-    return {"page": params.page, "limit": params.limit, "total_count": total, "items": [present(i) for i in items]}
+    presented = present_batch(items) if present_batch is not None else [present(i) for i in items]
+    return {"page": params.page, "limit": params.limit, "total_count": total, "items": presented}

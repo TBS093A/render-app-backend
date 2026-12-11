@@ -409,14 +409,24 @@ def host_telemetry_summary(
     store: Any = Depends(get_telemetry_store),
 ):
     """Host screen telemetry summary: CPU/RAM/GPU metrics (marking unsupported explicitly), alerts & logs (E3)."""
+    from xgpu.compute.runtime_state import extract_gpu_samples_from_metrics, fetch_active_workloads_by_server
+
     server = load_readable(db, principal, SERVERS, server_id)
     if server.project_id is not None:
         require_project_access(db, principal, server.project_id, write=False)
     metrics = server.last_metrics or {}
-    has_gpu = bool(server.gpu)
+    has_gpu = bool(server.gpu) or bool(metrics.get("gpus"))
     gpu_samples = store.query_gpu_history(project_id=server.project_id, server_id=server.id, limit=20)
+    if has_gpu and not gpu_samples:
+        gpu_samples = [
+            {"server_id": server.id, "project_id": server.project_id, **s.to_dict()}
+            for s in extract_gpu_samples_from_metrics(server, metrics, sampled_at=server.last_heartbeat_at)
+        ]
     recent_logs = store.query_logs(project_id=server.project_id, server_id=server.id, limit=25)
     recent_alerts = store.list_alerts(project_id=server.project_id, server_id=server.id, limit=25)
+    active_workloads = [
+        w.model_dump(mode="json") for w in fetch_active_workloads_by_server(db, [server.id]).get(server.id, [])
+    ]
     return {
         "server_id": server.id,
         "project_id": server.project_id,
@@ -429,6 +439,7 @@ def host_telemetry_summary(
             "ram_percent": metrics.get("ram_percent", "unsupported"),
             "gpu": gpu_samples if has_gpu else "unsupported",
         },
+        "active_workloads": active_workloads,
         "alerts": recent_alerts,
         "logs": recent_logs,
     }

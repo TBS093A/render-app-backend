@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 from xgpu.auth.deps import get_current_server
 from xgpu.compute.lifecycle import NodeLifecycleState
 from xgpu.compute.models import Server, ServerStatus
+from xgpu.compute.runtime_state import extract_gpu_samples_from_metrics, fetch_active_workloads_by_server
 from xgpu.config import get_settings
 from xgpu.db import get_db
 from xgpu.events.outbox import emit, server_topic
@@ -65,6 +66,26 @@ class AgentShutdownSchema(BaseModel):
 def _mark_alive(server: Server, now: datetime) -> None:
     server.last_heartbeat_at = now
     server.status = ServerStatus.ONLINE
+
+
+@router.get("/status")
+def agent_node_status(
+    server: Server = Depends(get_current_server),
+    db: Session = Depends(get_db),
+):
+    """Live node summary and active workloads for desktop tray / agent inspection."""
+    active = fetch_active_workloads_by_server(db, [server.id]).get(server.id, [])
+    return {
+        "server_id": server.id,
+        "name": server.name,
+        "status": server.status.value if hasattr(server.status, "value") else str(server.status),
+        "lifecycle_state": (server.lifecycle_state or NodeLifecycleState.SCHEDULABLE).value,
+        "site": server.site,
+        "tasks_limit": server.tasks_limit,
+        "last_heartbeat_at": server.last_heartbeat_at.isoformat() if server.last_heartbeat_at else None,
+        "last_metrics": server.last_metrics,
+        "active_workloads": [w.model_dump(mode="json") for w in active],
+    }
 
 
 @router.put("/self")
@@ -163,6 +184,7 @@ def _assignment_payload(db: Session, attempt: Attempt, storage: Storage) -> dict
 @router.post("/heartbeat")
 def heartbeat(
     data: HeartbeatSchema,
+    request: Request,
     server: Server = Depends(get_current_server),
     db: Session = Depends(get_db),
     storage: Storage = Depends(get_storage),
@@ -173,6 +195,15 @@ def heartbeat(
     if data.metrics is not None:
         server.last_metrics = data.metrics
         emit(db, server_topic(server.id), "server.metrics", server_id=server.id, metrics=data.metrics)
+        telemetry_store = getattr(request.app.state, "telemetry_store", None)
+        if telemetry_store is not None:
+            gpu_samples = extract_gpu_samples_from_metrics(server, data.metrics, sampled_at=now)
+            if gpu_samples:
+                telemetry_store.record_gpu_samples(
+                    server_id=server.id,
+                    project_id=server.project_id,
+                    samples=gpu_samples,
+                )
 
     running_ids = set(data.running_attempt_ids)
     reported, busy = {}, set()

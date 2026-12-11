@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -7,6 +7,21 @@ from xgpu.compute.lifecycle import NodeLifecycleState
 from xgpu.compute.models import ServerStatus, ServerType, WorkerType
 from xgpu.identity.models import UserRole
 from xgpu.scheduling.selectors import PoolAccessPolicy, PoolWorkloadKind, TaintEffect
+
+
+class ActiveWorkloadSchema(BaseModel):
+    attempt_id: int
+    job_id: str
+    task_id: int
+    task_index: int
+    workload_type: str
+    status: str
+    progress: float = 0.0
+    assigned_at: datetime | None = None
+    started_at: datetime | None = None
+    allocated_gpu_uuids: list[str] = Field(default_factory=list)
+    allocated_cpu_cores: float = 0.0
+    allocated_ram_mb: int = 0
 
 
 class TaintSchema(BaseModel):
@@ -124,6 +139,8 @@ class ServerResponseSchema(BaseModel):
     taints: list[dict] | None = None
     capabilities: list[str] | None = None
     last_heartbeat_at: datetime | None = None
+    last_metrics: dict[str, Any] | None = None
+    active_workloads: list[ActiveWorkloadSchema] = Field(default_factory=list)
     # result verification record: checks of this node's output on other nodes
     checks_passed: int = 0
     checks_failed: int = 0
