@@ -38,7 +38,14 @@ SERVER_WORKLOAD = "inference-server"
 
 
 def create_endpoint(
-    db: Session, storage: Storage, user: User, name: str, params: dict, **scaling
+    db: Session,
+    storage: Storage,
+    user: User,
+    name: str,
+    params: dict,
+    *,
+    project_id: int | None = None,
+    **scaling,
 ) -> InferenceEndpoint:
     """Validated by the replica workload itself, so an endpoint never holds params its replicas reject."""
     from xgpu.workloads import get_workload
@@ -49,6 +56,7 @@ def create_endpoint(
     now = datetime.utcnow()
     endpoint = InferenceEndpoint(
         user_id=user.id,
+        project_id=project_id,
         name=name,
         params=clean_params,
         **scaling,
@@ -435,6 +443,7 @@ def _spawn_replicas(
                     full_params,
                     endpoint_id=endpoint.id,
                     revision_id=revision_id,
+                    project_id=endpoint.project_id,  # replicas count against the project's budget
                 )
         except WorkloadError as exc:
             logger.warning("Endpoint %s cannot start a replica: %s", endpoint.id, exc)

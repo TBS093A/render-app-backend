@@ -13,3 +13,11 @@
    - `verify_dispatch_admission` runs at **final dispatch/start time** (both `/admission/v1/verify` and inside `xgpu/plugins/operations.py:submit_operation` for `admission_required=True` operations across REST and MCP).
    - Any post-scan change to tag (`:latest`), `artifact_digest`, `commit_sha`, `adapter_version`, `dependency_digest`, or `runtime_profile` fails closed (`403`).
    - `POST /admission/v1/advisories/revoke` matches newly published CVEs against stored SBOM components, transitions affected decisions to `REVOKED`, immediately blocks subsequent starts, and emits an explicit `drain_plan` for currently running instances.
+
+3. **Job images at dispatch (`xgpu/admission/images.py`)**:
+   - Every attempt's image is checked when the heartbeat hands it to a node, per `XGPU_IMAGE_ADMISSION`:
+     `off` (default), `digest` (any image must be `@sha256`-pinned) or `enforce` (`digest`, plus images the
+     user picks — `Workload.user_supplied_image`, e.g. `container-batch` — need an approved project
+     `AdmissionDecision` via `verify_dispatch_admission`; personal jobs cannot use such images).
+   - A denied attempt fails with `admission denied: …`, classified `VALIDATION_ERROR` (never retried).
+   - Turn on `digest` only after pinning every platform image (`XGPU_BLENDER_IMAGE`, `XGPU_INFERENCE_IMAGE`, …) by digest.

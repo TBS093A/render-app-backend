@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, R
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from xgpu.auth.deps import get_current_principal, require_principal, resolve_principal
+from xgpu.auth.deps import get_current_principal, principal_user, require_principal, resolve_principal
 from xgpu.auth.principal import Principal
 from xgpu.authz.guards import load_editable, load_readable
 from xgpu.authz.policy import JOBS, can_read, visible
@@ -353,12 +353,6 @@ def _detail(job: Job, db: Session | None = None) -> JobDetailSchema:
     )
 
 
-def _backing_user(principal: Principal):
-    if principal.user is None:
-        raise HTTPException(status_code=403, detail="Service account has no backing user owner")
-    return principal.user
-
-
 @router.get("/workloads")
 def list_workloads(principal: Principal = Depends(get_current_principal)):
     """Workload types; ``chains_from`` says which workloads each can follow in a pipeline and
@@ -388,7 +382,7 @@ def placement_plan(
 
     target_project_id = data.project_id if data.project_id is not None else principal.project_id
     require_project_access(db, principal, target_project_id, write=True)
-    user = _backing_user(principal)
+    user = principal_user(principal)
     try:
         return plan_job_placement(
             db,
@@ -419,7 +413,7 @@ def create_job(
     started_at = time.perf_counter()
     target_project_id = data.project_id if data.project_id is not None else principal.project_id
     require_project_access(db, principal, target_project_id, write=True)
-    user = _backing_user(principal)
+    user = principal_user(principal)
     placement_dict = data.placement.model_dump(exclude_none=True) if data.placement else None
     job = submit_once(
         db,

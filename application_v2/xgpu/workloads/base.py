@@ -114,6 +114,8 @@ class Workload(ABC):
     internal: ClassVar[bool] = False
     # Grace window (seconds) granted on preemption/drain to flush a durable checkpoint (T04).
     checkpoint_grace_seconds: ClassVar[int] = 0
+    # The user picks the image (not the operator): SEC08 then needs a project admission decision.
+    user_supplied_image: ClassVar[bool] = False
 
     def bind(self, previous: Job) -> dict:
         """Params taken from the result of ``previous`` (the step before this one in a pipeline)."""

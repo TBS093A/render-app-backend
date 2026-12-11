@@ -17,6 +17,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from xgpu.admission.images import ImageAdmissionDenied, ImageAdmissionMode, check_image_admission
 from xgpu.auth.deps import get_current_server
 from xgpu.compute.lifecycle import NodeLifecycleState
 from xgpu.compute.models import Server, ServerStatus
@@ -153,6 +154,13 @@ def _build_assignment(db: Session, attempt: Attempt, storage: Storage):
 def _assignment_payload(db: Session, attempt: Attempt, storage: Storage) -> dict:
     job, task, workload, assignment = _build_assignment(db, attempt, storage)
     settings = get_settings()
+    check_image_admission(
+        db,
+        mode=ImageAdmissionMode.parse(settings.image_admission),
+        image=assignment.image,
+        project_id=job.project_id,
+        user_supplied=workload.user_supplied_image,
+    )
     req = workload.requirements(workload.parse(job.params))
     payload = {
         "protocol_version": 2,
@@ -255,7 +263,10 @@ def heartbeat(
         if attempt.id in running_ids:
             continue
         attempt.lease_expires_at = lease_until
-        assignments.append(_assignment_payload(db, attempt, storage))
+        try:
+            assignments.append(_assignment_payload(db, attempt, storage))
+        except ImageAdmissionDenied as exc:  # SEC08: never hand the node an unadmitted image
+            service.fail_attempt(db, storage, attempt, now, f"admission denied: {exc}")
     server_id = server.id
     project_id = server.project_id
     lifecycle_value = (server.lifecycle_state or NodeLifecycleState.SCHEDULABLE).value

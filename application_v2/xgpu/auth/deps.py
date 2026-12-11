@@ -66,6 +66,13 @@ def require_principal(*required_scopes: str) -> Callable[..., Principal]:
     return _dependency
 
 
+def principal_user(principal: Principal) -> User:
+    """The user that owns what a principal creates (the human, or a service account's backing user)."""
+    if principal.user is None:
+        raise HTTPException(status_code=403, detail="Service account has no backing user owner")
+    return principal.user
+
+
 def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(get_db)) -> User:
     user = verify_token(token, db)
     if user is not None:

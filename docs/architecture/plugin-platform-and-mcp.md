@@ -11,7 +11,7 @@ Implements Stage E2 Core platform primitives adhering to ADRs A01–A05 & A07:
    - Health probing (`PluginTransport` port) separates missing (`404`), disabled, and crashed (`DEGRADED` / `UNREACHABLE`) without stopping running compute jobs.
 
 2. **PLG03 — Authenticated Capability Invocations & Bounded Delegation (`xgpu/plugins/delegation.py`)**:
-   - Short-lived HMAC-SHA256 delegation tokens (`xgpu_dlg_v1.*`) bind `aud` (target plugin), `project_id`, `correlation_id`, distinct `actor_type`/`actor_id` vs `caller_plugin_id`, and the strict scope intersection (`bound_scopes`).
+   - Short-lived HMAC-SHA256 delegation tokens (`xgpu_dlg_v1.*`) bind `aud` (target plugin), `project_id`, `correlation_id`, distinct `actor_type`/`actor_id` vs `caller_plugin_id`, and the strict scope intersection (`bound_scopes`). They are signed with `XGPU_DELEGATION_SECRET` (never `SECRET_KEY`); every plugin verifies them with the same value and refuses to start without it.
    - Declaring a plugin dependency NEVER grants permissions (e.g., `xgpu-harness` depending on `xgpu-infra` cannot invoke `infra.machine.destroy` without explicit capability declaration AND actor scope).
 
 3. **PLG04 — Unified Async Plugin Operations (`xgpu/plugins/operations.py`)**:

@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from typing import Iterable
 
 from xgpu.config import get_settings
+from xgpu.security.keys import KeyPurpose, resolve_key
 
 TOKEN_PREFIX = "xgpu_dlg_v1."
 
@@ -55,7 +56,7 @@ class DelegationClaims:
 
 
 def _signing_key(secret: str | None = None) -> bytes:
-    raw = secret if secret is not None else get_settings().secret_key
+    raw = secret if secret is not None else resolve_key(get_settings(), KeyPurpose.DELEGATION)
     return hashlib.sha256(f"xgpu-plugin-delegation-v1:{raw}".encode("utf-8")).digest()
 
 

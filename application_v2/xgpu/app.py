@@ -33,7 +33,9 @@ from xgpu.observability import (
     scheduler_lost,
     scheduler_passes,
 )
+from xgpu.admission.images import ImageAdmissionMode
 from xgpu.plugins.contract import CORE_API_VERSION
+from xgpu.security.keys import validate_production_keys
 from xgpu.storage.base import FakeStorage, Storage, build_storage
 
 logger = logging.getLogger("xgpu")
@@ -105,6 +107,8 @@ def create_app(
     health: HealthPort | None = None,
 ) -> FastAPI:
     settings = settings or get_settings()
+    validate_production_keys(settings)  # fail fast: missing, weak or reused keys in production
+    ImageAdmissionMode.parse(settings.image_admission)  # a typo in XGPU_IMAGE_ADMISSION fails startup
     import_all_models()
     loop_tracker = LoopTracker(stale_multiplier=settings.loop_stale_multiplier)
     startup_done = False
@@ -154,7 +158,7 @@ def create_app(
     from xgpu.security.sandbox import ExecutorSupervisor
     from xgpu.telemetry.sql_store import build_telemetry_store
 
-    app.state.secret_store = build_secret_store()
+    app.state.secret_store = build_secret_store(settings)
     app.state.telemetry_store = build_telemetry_store(settings)
     app.state.policy_broker = ToolPolicyBroker()
     app.state.executor_supervisor = ExecutorSupervisor()
